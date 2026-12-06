@@ -51,13 +51,12 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
-  try {
-    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 4000);
-    const base = process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1';
-    const r = await fetch(`${base.replace(/\/+$/, '')}/models`, { signal: ac.signal });
-    clearTimeout(t); const j = await r.json();
-    return { ok: r.status === 200, ids: (j.data ?? []).map((m) => m.id), base };
-  } catch (e) { return { ok: false, error: e.message }; }
+  // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
+  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const mc = resolveModelConfig({ allowDefault: false });
+  if (!mc.configured) return { ok: false, error: mc.hint };
+  const r = await probeModels(mc.baseURL, 4000);
+  return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
 /** 从 data-dir 独立解析真实指标（与 WO-005 基准同口径，含子任务 token / 压缩 / 淘汰 / 无进展） */
@@ -165,7 +164,7 @@ async function main() {
     for (const g of Object.keys(GROUPS)) for (const s of Object.keys(SIZES)) record(`${g}-${s}`, `${g}组/${s}档`, 'BLOCKED', '模型不可达');
     flush(); return;
   }
-  const env = { FEATHER_BASE: ma.base, FEATHER_MODEL: process.env.FEATHER_MODEL || ma.ids[0] };
+  const env = { FEATHER_BASE: ma.base, FEATHER_MODEL: ma.model || ma.ids[0] };
   log(`模型: ${ma.base} · ${env.FEATHER_MODEL}`);
 
   const agg = {}; // key `${g}${s}` → { ok:[], tok:[], req:[], wall:[], cached:[], delegate:0/1, dur:[] }

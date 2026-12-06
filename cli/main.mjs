@@ -26,6 +26,7 @@ import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool } from '../core/task.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
+import { resolveModelConfig } from '../scripts/model-config.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
@@ -83,12 +84,21 @@ function loadConfig(cliArgs) {
     }
   }
 
-  const baseURL = pick(cliArgs['base-url'], process.env.FEATHER_BASE, fileCfg.baseURL, 'http://127.0.0.1:8085/v1');
-  const model = pick(cliArgs.model, process.env.FEATHER_MODEL, fileCfg.model, '');
-  const apiKey = process.env.FEATHER_KEY || fileCfg.apiKey || '';
-  const contextWindow = Number(pick(cliArgs['context-window'], process.env.FEATHER_CONTEXT_WINDOW, fileCfg.contextWindow, 32768));
-  const maxOutputTokens = Number(cliArgs['max-output'] ?? fileCfg.maxOutputTokens ?? 4096);
-  const temperature = Number(cliArgs.temperature ?? fileCfg.temperature ?? 0);
+  // ── 模型配置统一解析（NRF-WO-007-A §3.1）──
+  // CLI 是产品入口，allowDefault=true：无有效配置时保留通用端点兜底（向后兼容），
+  // 与 scripts/* 共用同一解析优先级（cli > env > config）。
+  const mc = resolveModelConfig({
+    cliBase: cliArgs['base-url'],
+    cliModel: cliArgs.model,
+    allowDefault: true,
+  });
+  // context-window 仍支持 CLI/env 覆盖（mc 只取 config 文件的 contextWindow），保持原有优先级
+  const contextWindow = Number(pick(cliArgs['context-window'], process.env.FEATHER_CONTEXT_WINDOW, mc.contextWindow, 32768));
+  const maxOutputTokens = Number(cliArgs['max-output'] ?? fileCfg.maxOutputTokens ?? mc.maxOutputTokens);
+  const temperature = Number(cliArgs.temperature ?? fileCfg.temperature ?? mc.temperature);
+  const baseURL = mc.baseURL;
+  const model = mc.model;
+  const apiKey = mc.apiKey;
   const maxSteps = Number(cliArgs['max-steps'] ?? fileCfg.maxSteps ?? 12);
   const timeoutMs = Number(cliArgs.timeout ?? fileCfg.requestTimeout ?? 120000);
   // workspace 是"用户任务目录"，语义上就该是 cwd；dataDir 是"灵羽自己的数据"，必须跟着程序走
