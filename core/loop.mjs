@@ -101,21 +101,46 @@ function prefixHash(messages) {
 }
 
 /**
- * 对"结果语义"取哈希，用于无进展检测。
- * 【为什么必须先归一化再哈希】NRF-WO-005 §P3 实测发现：模型会原样重复同一条命令（参数逐字节相同），
- *   而命令结果的 stdout 逐字节相同，但工具回传的前导元数据里"耗时：NNNms""进程号：NNN"每次都不同。
- *   若直接对整段 content 取哈希，每次哈希都不同 → 无进展检测永远不触发 → 模型把同一条命令重复 8 次、
- *   烧掉 8 个模型请求后才撞步数上限（这正是"3253 多余 token"的主要来源之一）。
- *   归一化：剥掉易变的 耗时/进程号/空行 后再哈希，使"语义相同的重复结果"哈希一致 → 检测器能正确累计。
- *   注意：这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时）。
+ * 对"结果语义"取哈希，用于无进展检测（NRF-WO-006 §P4.1 审计后重写）。
+ *
+ * 【问题】NRF-WO-005 §P3 实测：模型原样重复同一条命令（参数逐字节相同），stdout 逐字节相同，
+ *   但工具回传的前导元数据里"耗时：NNNms""进程号：NNN"每次不同。若直接对整段 content 取哈希，
+ *   每次哈希都不同 → 无进展检测永不触发 → 模型重复 8 次才撞步数上限（"3253 多余 token"主因之一）。
+ *
+ * 【P4.1 审计结论】
+ *   1) 工具层（terminal.mjs）的输出语言是**固定中文**（标签 `进程号：`/`耗时：`/`退出码：` 硬编码），
+ *      不存在"中英切换"变体，因此旧版"只剥中文标签"在当前实现里不会因语言切换失效——但这是
+ *      依赖工具层实现细节的脆弱耦合：一旦某个工具用不同标签或英文，归一化就漏判。
+ *   2) 旧版按"特定行标签"剥元数据，属于**对展示文本的字符串猜测**，不同工具格式不一致时不可靠，
+ *      且"剥掉哪些行"与"保留哪些语义行"难以对应回原始输出（P4.1 明确指出的风险）。
+ *   3) 正确做法是**优先取工具结果里已有的结构化语义段**：execute_command 用 `--- stdout ---` /
+ *      `--- stderr ---` 明确分界，语义正文就在这些标记之间；命令/目录/进程号/退出码/耗时这些
+ *      前导行是元数据，天然落在标记之外，无需逐行猜测删除。
+ *
+ * 【实现】
+ *   - 若 content 含 `--- stdout ---` 或 `--- stderr ---` 标记 → **只保留标记内的语义正文**
+ *     （stdout + stderr 段），前导元数据整段排除。这是对"结构化语义字段"的利用，对格式变化稳健。
+ *   - 否则（fs 工具等无标记、content 即语义正文，如文件内容）→ 回退到剥已知易变行
+ *     （耗时/进程号/空行，含中英文变体以防未来工具层改标签），再哈希。
+ *   这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时/PID）。
  */
 function normalizeForProgress(content) {
   const s = String(content ?? '');
-  // 去掉易变元数据行：耗时 / 进程号 / 纯空白行；保留 stdout/stderr 语义正文
+  // 情形 1：execute_command 这类带 stdout/stderr 分界标记的结果 → 只取标记内语义正文
+  const stdOutM = s.match(/--- stdout ---\n([\s\S]*?)(?=\n--- stderr ---|\n⚠|$)/);
+  const stdErrM = s.match(/--- stderr ---\n([\s\S]*?)(?=\n⚠|$)/);
+  if (stdOutM || stdErrM) {
+    const out = (stdOutM?.[1] ?? '').trimEnd();
+    const err = (stdErrM?.[1] ?? '').trimEnd();
+    // 语义正文 = stdout + stderr（去掉命令/目录/PID/退出码/耗时等前导元数据）
+    return `${out}\n${err}`;
+  }
+  // 情形 2：无标记的结果（fs 工具等，content 即语义正文）→ 剥已知易变行 + 空行
   const lines = s.split('\n').map((l) => l.trimEnd()).filter((l) => {
-    if (/^\s*$/.test(l)) return false;              // 去空行
-    if (/耗时：/.test(l)) return false;             // 去易变耗时
-    if (/进程号：/.test(l)) return false;           // 去易变 PID
+    if (/^\s*$/.test(l)) return false;                       // 去空行
+    // 易变运行元数据（中英文变体，防未来工具层改标签）：耗时 / 进程号 / PID
+    if (/^(耗时|Duration|Elapsed)[：:]/i.test(l)) return false;
+    if (/^(进程号|PID|Process)[：:]/i.test(l)) return false;
     return true;
   });
   return lines.join('\n');
@@ -246,7 +271,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       // ── 构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
       let built;
       try {
-        built = buildContext({
+        // 【NRF-WO-006 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
+        built = await buildContext({
           systemPrompt,
           toolDefs,
           goal,
@@ -383,7 +409,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         return task;
       }
 
-      // ── 执行工具（串行，保序）
+      // ── 执行工具（串行，保序）──
+      // noProgressHits：本批中命中"同签名+同结果达阈值"的项，延迟到整批结算后统一纠偏/终止。
+      const noProgressHits = [];
       for (const call of resp.toolCalls) {
         if (signal?.aborted) break;
 
@@ -439,19 +467,56 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
         // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核）
         const rHash = resultHash(result.content);
-        const entry = progress.get(sig) ?? { count: 0, lastResult: null };
+        const entry = progress.get(sig) ?? { count: 0, lastResult: null, nudged: false };
         if (entry.lastResult === rHash) entry.count += 1;
         else entry.count = 1;
         entry.lastResult = rHash;
         progress.set(sig, entry);
 
+        // ── 无进展累计只在此记录；纠偏/终止延迟到整批工具结果结算后（见 for 循环之后）──
+        // 【为什么延迟】本批可能是模型一次发起的多个并行 tool_call（如 12 个 read_file）。
+        //   若在循环中途插入 user 纠偏消息，会把"assistant(tool_calls) + 本批 tool 结果"
+        //   拆成两组，导致后半批 tool 结果成为孤儿 → assertContextProtocol 报
+        //   PROTOCOL_INVALID（NRF-WO-006 §P5 真实压测发现的缺陷）。
+        //   因此：先把本批**所有** tool 结果按序写回 session.messages，再统一处理无进展。
         if (entry.count >= maxSameCallRepeats) {
+          noProgressHits.push({ sig, name: call.name, count: entry.count });
+        }
+      }
+
+      // ── 整批工具结果已结算 → 统一处理无进展（有限纠偏 / 安全终止）──
+      // 此刻 session.messages 里"assistant(tool_calls) + 全部本批 tool 结果"已完整成组，
+      // 再插入 user 纠偏消息不会拆散任何 tool 轮次，协议天然完整。
+      if (noProgressHits.length > 0) {
+        // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
+        const hit = noProgressHits[0];
+        const entry = progress.get(hit.sig) ?? { count: 0, lastResult: null, nudged: false };
+        if (!entry.nudged) {
+          entry.nudged = true;
+          entry.count = 0; // 重置计数，给一次恢复窗口
+          const nudge =
+            `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${entry.count + maxSameCallRepeats} 次，` +
+            `且每次结果完全相同（无新信息）。这是无效重复，不要再用相同方式重试。` +
+            `请基于已获得的结果继续：如果信息已足够，直接作答；如果仍需推进，换一种方法` +
+            `（不同的参数/工具/文件），而不是重复上一次的操作。`;
+          const nudgeMsg = { role: 'user', content: nudge };
+          session.messages.push(nudgeMsg);
+          session.events.append('message', { message: nudgeMsg });
+          emit('turn.nudge', {
+            taskId: task.id, step, signature: hit.sig,
+            repeats: entry.count + maxSameCallRepeats,
+          });
+          // 不 return：继续 while 循环，下一轮模型会看到这条提示
+          // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求；
+          //  纠偏提示并入下一轮本就必发的请求，且每个签名只纠偏一次（有限机会）。
+        } else {
+          // 纠偏后仍无进展 → 安全终止
           emit('turn.no_progress', {
-            taskId: task.id, step, signature: sig, repeats: entry.count, resultHash: rHash,
+            taskId: task.id, step, signature: hit.sig, repeats: entry.count,
           });
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
-            reason: `no_progress(repeated_${entry.count}x_same_result)`,
+            reason: `no_progress(repeated_${entry.count}x_same_result_after_correction)`,
           });
           return task;
         }

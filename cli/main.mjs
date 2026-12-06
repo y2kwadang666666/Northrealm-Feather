@@ -97,10 +97,23 @@ function loadConfig(cliArgs) {
   const lang = detectLang(cliArgs.lang === true ? undefined : cliArgs.lang ?? fileCfg.language);
   const commandPolicy = fileCfg.commandPolicy ?? { mode: 'deny-list' };
 
-  // ── NRF-WO-004 核心能力开关 ──
-  // 默认全开；基准对照组可用 --no-delegation / --no-working-set / --no-compaction 显式关闭
-  // （parseArgs 把 --no-x 解析成 { 'no-x': true }）。
-  const delegation = cliArgs['no-delegation'] ? false : (fileCfg.delegation !== false);
+  // ── 核心能力开关 ──
+  // delegation 为三态（NRF-WO-006 §P3.1 区分"能力存在"与"能力激活"）：
+  //   off  → 从不注册 delegate_task（对照组 A/C）
+  //   on   → 总是注册 delegate_task（对照组 D 全开，向后兼容旧 boolean true）
+  //   auto → 按需分层（模式 E）：任务启动时按目标文本做一次确定性判定，整会话保持稳定
+  //     —— 简单任务不注册（省常驻 schema token），复杂任务才注册（保留分层能力）。
+  // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存（§P3.2）。
+  // CLI 优先级：--no-delegation → off；--delegation <off|on|auto> 或 --delegation(无值=on) → 用 CLI 值；
+  // 否则回退配置文件 delegation；最后默认 on（能力可用）。
+  const delegationRaw = cliArgs['no-delegation']
+    ? 'off'
+    : (cliArgs.delegation !== undefined ? cliArgs.delegation : fileCfg.delegation);
+  const delegation =
+    delegationRaw === false ? 'off'
+    : delegationRaw === true ? 'on'
+    : delegationRaw === 'off' || delegationRaw === 'on' || delegationRaw === 'auto' ? delegationRaw
+    : 'on'; // 默认 on（能力可用），可用 auto 省简单任务成本
   const workingSet = cliArgs['no-working-set'] ? false : (fileCfg.workingSet !== false);
   const compaction = cliArgs['no-compaction'] ? false : (fileCfg.compaction !== false);
   // ── 最小命令授权（§P2.3）：--allow-commands "a,b,c" 用户显式授权的可信命令前缀 ──
@@ -220,6 +233,54 @@ function buildRunConfig(cfg, workspace) {
   };
 }
 
+/**
+ * 按需分层判定（NRF-WO-006 §P3.2 模式 E）。
+ *
+ * 【设计边界】遵守工作令全部禁令：
+ *   - 不调用模型判断是否分层（这里是纯文本启发式，零额外请求成本）。
+ *   - 不是"大量硬编码关键词规则"——只用**两个确定性信号**：目标长度 + 是否出现
+ *     "多目标/多对象"结构（中英文并列连接词或项目符号）。
+ *   - 判定在**任务启动时做一次**，整个会话内保持不变 → 工具集合会话内稳定，
+ *     不破坏 KV 前缀缓存（§P3.2"必须考虑动态工具集合对前缀缓存的影响"）。
+ *   - 能力可发现性（§P3.3）：复杂任务仍注册 delegate_task，模型仍可用分层；
+ *     简单任务不注册只是省掉常驻 schema，不会"丢失原始目标"（目标照常进入 user 消息）。
+ *
+ * 【为什么用这两个信号】
+ *   - 短目标（< 40 字）且无并列结构 → 典型单一任务（"读这个文件"、"写 fizzbuzz"），
+ *     拆分层只会徒增 schema 成本而无收益（WO-005 基准：简单任务全开多花 ~13%）。
+ *   - 长目标（≥ 40 字）或含"并且/和/以及/分别/多个/每个/..."等并列信号 → 任务本身已暗示
+ *     多个子目标，分层有真实收益（降低单上下文认知压力，§task.mjs 注释）。
+ *
+ * 【不破坏的能力】此判定只影响"delegate_task 是否出现在 tools 里"。即便误判为简单，
+ *   模型仍能用全部基础工具（fs/terminal）在单上下文内完成任务，不会失败——
+ *   只是少了一个可选的拆分手段。反之误判为复杂最多多花一点 schema token，无正确性风险。
+ *
+ * @param {string} goal 用户原始目标
+ * @returns {boolean} true=该任务值得分层（注册 delegate_task）；false=简单任务（不注册）
+ */
+export function shouldDelegate(goal) {
+  const g = String(goal ?? '').trim();
+  if (!g) return false;
+  const len = [...g].length; // 按码点计字（中文每字 1）
+  // 信号 1：明确的多目标/多对象结构。
+  // 【关键：区分"并列多目标"与"顺承单任务"】
+  //   - 并列（值得分层）：涉及**多个独立对象/子目标**——顿号枚举多个实体（a、b、c）、
+  //     量词+复数（两个模块/三个文件）、"分别"（对各自独立操作）、"各个/每个"、
+  //     英文 "X and Y modules"（and 两侧都是名词性对象）。
+  //   - 顺承（不值得分层）：单一动作流里的步骤——"写文件**并**运行它"、"读文件**然后**
+  //     告诉我"——这里的"并/然后"连接的是同一目标的先后步骤，不是独立子目标。
+  // 因此并列信号必须落在"多对象"上：顿号枚举、量词复数、"分别/各个/每个"，或英文
+  // "and/each/multiple/several" + 名词对象。单纯的"并/然后/and"顺承不算。
+  const hasMultiObject =
+    /、/.test(g)                              // 顿号枚举多个对象
+    || /(两个|三个|多个|若干|各个|每个|所有|全部|不同).{0,6}(模块|文件|函数|类|目录|组件|配置|任务|部分|章节)/.test(g)
+    || /\b(two|three|multiple|several|all|each|different|various)\s+\w*(module|file|function|class|dir|component|config|task|part|section)\b/i.test(g)
+    || /分别/.test(g);                          // 对各自独立操作
+  // 信号 2：足够长的目标（复杂任务的粗略代理；40 字以上才视为需要分层）
+  const isLong = len >= 40;
+  return hasMultiObject || isLong;
+}
+
 function printSummary(task, session, t) {
   process.stdout.write(
     `\n\n${stateColor(task.state)}=== ${t('run.summary', {
@@ -241,8 +302,18 @@ async function cmdRun(cfg, goal, opts, t) {
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
 
-  // ── NRF-WO-004 任务分层：注册 delegate_task（仅顶层 run；子任务经 core/task 不再递归）──
-  if (cfg.delegation) {
+  // ── 任务分层（NRF-WO-006 §P3.1）：按三态 delegation 决定是否注册 delegate_task ──
+  //   off  → 从不注册（对照组 A/C）
+  //   on   → 总是注册（对照组 D）
+  //   auto → 按需分层（模式 E）：启动时按目标文本判定一次，整会话稳定（不破坏前缀缓存）
+  // 子任务经 core/task 不再递归（depth>0 时 registerDelegationTool 直接返回）。
+  let delegationActive = false;
+  if (cfg.delegation === 'on') {
+    delegationActive = true;
+  } else if (cfg.delegation === 'auto') {
+    delegationActive = shouldDelegate(goal);
+  }
+  if (delegationActive) {
     registerDelegationTool(registry, {
       session,
       config: {

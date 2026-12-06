@@ -127,7 +127,7 @@ async function main() {
     const firstConstraintIdx = messages.findIndex((m) => m.content?.startsWith('CONSTRAINT-0'));
     if (firstConstraintIdx >= 0) messages[firstConstraintIdx] = { role: 'user', content: 'CONSTRAINT: report must be in Chinese. ' + 'req '.repeat(60) };
     const summarize = await makeSummarizer(cfg);
-    const built = buildContext({
+    const built = await buildContext({
       systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL: analyze all modules',
       messages, contextWindow: 8192, maxOutputTokens: 1024,
       options: { workingSet: true, recentUnits: 5, compaction: { summarize, budgetTokens: 1000 } },
@@ -148,7 +148,7 @@ async function main() {
     const messages3 = buildLongHistory({ toolCount: 40, constraintCount: 16, perToolChars: 3000, constraintChars: 2000 });
     let c3ok = false, c3detail = '未执行';
     try {
-      const built3 = buildContext({
+      const built3 = await buildContext({
         systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL',
         messages: messages3, contextWindow: 8192, maxOutputTokens: 512,
         options: { workingSet: true, recentUnits: 5, compaction: { summarize: stubSummarize, budgetTokens: 1000 } },
@@ -161,7 +161,7 @@ async function main() {
     // C4 多次压缩连续：再来一轮 buildContext（追加新工具轮）仍连续
     messages.push({ role: 'assistant', content: null, tool_calls: [{ id: 'cnew', name: 'read_file', arguments: { path: 'mod41.txt' } }] });
     messages.push({ role: 'tool', tool_call_id: 'cnew', content: 'Module 41: more data' });
-    const built2 = buildContext({
+    const built2 = await buildContext({
       systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL: analyze all modules',
       messages, contextWindow: 8192, maxOutputTokens: 1024,
       options: { workingSet: true, recentUnits: 5, compaction: { summarize, budgetTokens: 1000 } },
@@ -177,7 +177,7 @@ async function main() {
     const failingSummarize = async () => { throw new Error('summarizer backend down'); };
     let status = 'FAIL', detail = '未执行';
     try {
-      const built = buildContext({
+      const built = await buildContext({
         systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL: analyze',
         messages, contextWindow: 8192, maxOutputTokens: 1024,
         options: { workingSet: true, recentUnits: 5, compaction: { summarize: failingSummarize, budgetTokens: 1000 } },
@@ -210,7 +210,7 @@ async function main() {
     const summarize = await makeSummarizer(cfg);
     let built;
     try {
-      built = buildContext({
+      built = await buildContext({
         systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL: produce final report',
         messages, contextWindow: 8192, maxOutputTokens: 512,
         options: { workingSet: true, recentUnits: 5, compaction: { summarize, budgetTokens: 1000 } },
@@ -233,7 +233,7 @@ async function main() {
   {
     const messages = buildLongHistory({ toolCount: 60, constraintCount: 8, perToolChars: 3000, constraintChars: 1200 });
     const summarize = await makeSummarizer(cfg);
-    const built = buildContext({
+    const built = await buildContext({
       systemPrompt: 'You are Feather.', toolDefs, goal: 'GOAL: analyze',
       messages, contextWindow: 16384, maxOutputTokens: 1024,
       options: { workingSet: true, recentUnits: 5, compaction: { summarize, budgetTokens: 1000 } },

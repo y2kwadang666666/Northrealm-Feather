@@ -40,11 +40,15 @@ test('状态机：INTERRUPTED 可显式恢复', () => {
   assert.throws(() => assertTransition(TaskState.CANCELLED, TaskState.RUNNING), FeatherError);
 });
 
-test('Token 估算：保守（ceil chars/4）且标注 estimated', () => {
+test('Token 估算：分内容类型、偏保守、单调、标注 estimated（§P9.1 校准）', () => {
   assert.equal(estimateText('').tokens, 0);
-  assert.equal(estimateText('abcd').tokens, 1);
-  assert.equal(estimateText('abcde').tokens, 2);
+  // 单调性：更长的文本估算不会更小
+  assert.ok(estimateText('abcdefgh').tokens >= estimateText('abcd').tokens);
+  // 偏保守（宁多勿少）：CJK/数字等 token 密度高的内容，估算应 ≥ chars/4 旧值
+  assert.ok(estimateText('中文').tokens >= 1, 'CJK 估算应偏保守');
+  // 标注 estimated（是估算不是实测）
   assert.equal(estimateText('中文').source, 'estimated');
+  assert.equal(estimateText('abcd').source, 'estimated');
 });
 
 test('动态预算：随窗口缩放，不适用只适合大窗口的固定预留', () => {

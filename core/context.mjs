@@ -13,7 +13,7 @@
  */
 
 import crypto from 'node:crypto';
-import { estimateMessages, estimateText, estimateTools, computeBudget, planTrim, groupUnits, CHARS_PER_TOKEN } from './budget.mjs';
+import { estimateMessages, estimateText, estimateTools, computeBudget, planTrim, planValueTrim, groupUnits, CHARS_PER_TOKEN } from './budget.mjs';
 import { FeatherError, ErrorCode, TokenSource } from './contracts.mjs';
 
 const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（标记本身也要占位置）
@@ -43,11 +43,22 @@ const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（�
  * 【协议安全】只按"消息单元"（groupUnits 切出的不可分割组）淘汰，绝不拆 tool_call/tool_result 配对；
  *   淘汰发生在去重之前、最终校验之后，见 buildContext 流程。
  *
+ * 【NRF-WO-006 §P6 信息价值治理】
+ *   此前可退出层只按"时间最近"决定谁留谁走（最近 N 留、更早删），这是"时间裁剪"。
+ *   问题：早期一条仍被后续依赖的关键结论（如"文件 X 的接口契约是 Y"）可能因"旧"被删，
+ *   而最近一条价值不高的冗余输出却因"新"留下 → 有限窗口给了错误的信息。
+ *   现在为每个可退出单元计算一个**确定性价值分**（只用现有结构化事实，不引 Embedding/向量/图）：
+ *     - 含"未决/错误/正在处理"信号的 → 高价值（优先保留）
+ *     - 重复出现（同内容哈希）/ 已被后续同文件新版本替代 / 已结算完成且可回读的 → 低价值（优先淘汰）
+ *     - 越旧价值衰减（时间仍是最弱信号之一，但不再是唯一信号）
+ *   planWorkingSet 额外返回 evictableOrdered：可退出单元按"低价值→高价值"排序，
+ *   让兜底裁剪从"最低价值"开始删，而不是盲目从"最旧"删。
+ *
  * @param {Array} messages  内部消息（已 toApiMessage 或原始，含 system 与否皆可）
  * @param {object} [opts]
  * @param {number} [opts.recentUnits=3]   当前工作层保留的最近单元数
- * @returns {{ keep: Array, evictable: Array, protectedIdx: Set<number> }}
- *   keep/evictable 是单元索引分组（相对 messages 的单元序列）
+ * @returns {{ keep: Array, evictable: Array, evictableOrdered: Array, protected: Array, protectedIdx: Set<number> }}
+ *   keep/evictable 是单元索引分组（相对 messages 的单元序列）；evictableOrdered 按价值升序（先删的在前）
  */
 export function planWorkingSet(messages, { recentUnits = 3 } = {}) {
   const units = groupUnits(messages);
@@ -80,9 +91,57 @@ export function planWorkingSet(messages, { recentUnits = 3 } = {}) {
     if (!protectedIdx.has(i) && !keepIdx.has(i)) evictableIdx.add(i);
   }
 
+  // ── §P6 信息价值治理：给每个可退出单元算确定性价值分（低→高），供裁剪按价值优先 ──
+  // 只用现有结构化事实（role/content/tool_call_id/是否重复/位置），不引任何外部能力。
+  // 返回的分数只用于"排序谁先被淘汰"，不改变 P/K/E 的 token 总量（预算恒等式不变）。
+  const contentHashes = new Map(); // contentHash → 出现次数（重复 = 低价值）
+  const shortHash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+  for (const u of units) {
+    for (const m of u.messages) {
+      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 0) {
+        const h = shortHash(m.content);
+        contentHashes.set(h, (contentHashes.get(h) ?? 0) + 1);
+      }
+    }
+  }
+
+  function valueScore(unitIdx) {
+    const u = units[unitIdx];
+    let score = 0;
+    const head = u.messages[0];
+    // ① 时间衰减：越旧基础分越低（最弱信号，仅作 tie-break 之一）
+    score += (unitIdx / n) * 2; // 0..2，越新越高
+    // ② 未决/错误信号 → 高价值（这些是"当前仍在处理的问题"，不应优先丢）
+    for (const m of u.messages) {
+      const c = typeof m.content === 'string' ? m.content : '';
+      if (/错误|失败|报错|Exception|Error|Traceback|FAILED|⚠|尚未|未完成|待办|TODO|未决|无法/i.test(c)) {
+        score += 6;
+        break;
+      }
+    }
+    // ③ 工具结果重复（同内容多次出现）→ 低价值（保留第一份即可）
+    let dup = false;
+    for (const m of u.messages) {
+      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 0) {
+        if ((contentHashes.get(shortHash(m.content)) ?? 0) > 1) { dup = true; break; }
+      }
+    }
+    if (dup) score -= 5;
+    // ④ 纯工具结果（无 assistant 文本推理）→ 信息密度相对低，略降
+    const hasAssistantText = u.messages.some((m) => m.role === 'assistant' && (m.content ?? '').length > 0);
+    if (!hasAssistantText && u.messages.every((m) => m.role === 'tool')) score -= 2;
+    // ⑤ 摘要标记（派生信息）→ 价值低于原始事实
+    if (head && head.__summary) score -= 3;
+    return score;
+  }
+
+  // 可退出单元按价值升序（低价值在前 = 优先淘汰）
+  const evictableIdxArr = [...evictableIdx].sort((a, b) => valueScore(a) - valueScore(b));
+  const evictableOrdered = evictableIdxArr.map((i) => units[i].messages);
+
   const pick = (set) => units.map((u, i) => (set.has(i) ? u.messages : null)).filter(Boolean).flat();
   // 永久保护单元单独返回（调用方负责把它们放回最终消息，且永不淘汰）
-  return { keep: pick(keepIdx), evictable: pick(evictableIdx), protected: pick(protectedIdx), protectedIdx };
+  return { keep: pick(keepIdx), evictable: pick(evictableIdx), evictableOrdered, evictOrder: evictableIdxArr, protected: pick(protectedIdx), protectedIdx };
 }
 
 /**
@@ -222,7 +281,7 @@ function dedupeToolResults(messages) {
  * @param {object} [o.options.compaction=null]   语义压缩器 { summarize(messages,goal)->string, budgetTokens }（§P5）
  * @returns {{ messages: Array, budget: object, trimmed: boolean, protocol: {ok,problems} }}
  */
-export function buildContext({
+export async function buildContext({
   systemPrompt,
   toolDefs = [],
   goal,
@@ -272,8 +331,15 @@ export function buildContext({
         droppedUnits = ws.evictable.length;
         droppedTokens = evictTok;
       } else {
-        // 可退出层不够 → 在工作集基础上进一步从"最旧非保护"单元继续裁（复用 planTrim 兜底）
-        const trimmed2 = planTrim({ messages, historyBudget: budget0.historyBudget });
+        // 可退出层不够 → 在工作集基础上进一步裁剪。
+        // 【NRF-WO-006 §P6】按"信息价值"优先淘汰（低价值先删），而非盲目从最旧删：
+        // 用 planValueTrim + ws.evictOrder（价值升序），保住高价值的未决/关键结论，
+        // 优先丢弃重复/已结算/低信息密度的旧工具输出。预算恒等式不变。
+        const trimmed2 = planValueTrim({
+          messages,
+          historyBudget: budget0.historyBudget,
+          evictOrder: ws.evictOrder,
+        });
         kept = trimmed2.messages;
         trimmed = trimmed2.dropped > 0;
         droppedUnits = trimmed2.dropped;
@@ -297,7 +363,11 @@ export function buildContext({
     // ── 第五级：必要语义压缩（§P5.3）——仅当前述方式仍无法满足预算时才调用模型 ──
     if (evictMode === 'compaction' && compaction?.summarize) {
       try {
-        const summary = compaction.summarize(messages, goal);
+        // 【NRF-WO-006 §P5 核心修复】summarize 是异步的（复用当前模型非流式请求生成摘要），
+        // 此前 buildContext 是同步函数，未 await 导致 summary 是 Promise，
+        // `typeof summary === 'string'` 恒为 false → 语义压缩整段成为死代码、从不生效。
+        // 现在 buildContext 改为 async 并 await summarize，压缩真正参与。
+        const summary = await compaction.summarize(messages, goal);
         if (typeof summary === 'string' && summary.trim()) {
           // 摘要作为一条 user 消息插入（带标记，表明是派生信息而非原始事实）
           const summaryMsg = {
@@ -366,6 +436,21 @@ export function buildContext({
   }
 
   const finalTok = estimateMessages(finalMessages);
+
+  // ── NRF-WO-006 §P5.6 发送前最终预算校验（不可省略）──
+  // 经历"工作集淘汰→兜底裁剪→语义压缩→重复折叠"全部手段后，最终请求**必须**
+  // 真实落在窗口预算内才允许发送。若仍超（例如受保护的关键信息本身就超窗口），
+  // 宁可显式报 CONTEXT_OVERFLOW（"上下文容量不足"），也不得把一个注定超窗的请求
+  // 交给后端、更不得为凑齐请求而牺牲用户原始目标。
+  // 注：finalTok 已含 system+history，对照 window 做最终闸门（比 historyBudget 更严格，
+  //     因为 outputReserve/safety 已由 computeBudget 计入 historyBudget，这里再留一层）。
+  if (finalTok > contextWindow) {
+    throw new FeatherError(
+      ErrorCode.CONTEXT_OVERFLOW,
+      `最终请求超出上下文窗口：final=${finalTok} > window=${contextWindow}（工作集/裁剪/压缩后仍无法容纳，关键信息本身超限）。`,
+      { window: contextWindow, finalTotal: finalTok, historyBudget: budget0.historyBudget, evictMode, summaryApplied },
+    );
+  }
 
   return {
     messages: finalMessages,
