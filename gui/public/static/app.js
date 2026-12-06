@@ -55,6 +55,8 @@ const I18N = {
     stReq: '最近请求', stTtft: '首字延迟', stResp: '响应耗时', stTokens: 'Token', stReqs: '请求数',
     dash: '—', noData: '暂无数据', notTruncated: '否', truncated: '是',
     recent: '最近',
+    appended: '已追加到当前任务（下一轮上下文立即生效）',
+    appendFailed: '追加失败：任务可能已结束',
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -84,6 +86,8 @@ const I18N = {
     stReq: 'Last request', stTtft: 'TTFT', stResp: 'Response', stTokens: 'Tokens', stReqs: 'Requests',
     dash: '—', noData: 'No data', notTruncated: 'No', truncated: 'Yes',
     recent: 'Recent',
+    appended: 'Appended to the running task — effective from the next context build',
+    appendFailed: 'Append failed: the task may have already finished',
   },
 };
 
@@ -702,6 +706,20 @@ function setTaskStatus(text, cls) {
   taskStatus.className = 'task-status ' + (cls || '');
 }
 
+let flashTimer = null;
+/**
+ * 短暂提示（追加成功/失败），随后恢复为"执行中"。
+ * 用于让用户确认"追加已生效"，同时不污染对话历史。
+ */
+function flashTaskStatus(text) {
+  if (!taskStatus) return;
+  setTaskStatus(text, 'running');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    if (isRunning) setTaskStatus(t('running'), 'running');
+  }, 1800);
+}
+
 // ── Chat ──
 async function sendMessage() {
   const msg = chatInput.value.trim();
@@ -716,14 +734,19 @@ async function sendMessage() {
   if (!isRunning) {
     await runChatTask(msg);
   } else {
+    // 有任务运行中：直接追加进当前任务（不是排队等任务结束）。
+    // /api/inject 写入 events.jsonl + 运行中 session 的 messages 数组；
+    // Agent Loop 每个 step 都重新 buildContext，因此下一个 step 立即生效。
     try {
-      await fetch('/api/inject', {
+      const r = await fetch('/api/inject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: currentSessionId, message: msg }),
       });
+      flashTaskStatus(r.ok ? t('appended') : t('appendFailed'));
     } catch (e) {
       console.error('inject:', e);
+      flashTaskStatus(t('appendFailed'));
     }
   }
 }
