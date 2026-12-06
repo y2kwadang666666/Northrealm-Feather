@@ -23,7 +23,8 @@ import crypto from 'node:crypto';
 import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs';
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext } from './context.mjs';
-import { chatStreamWithRetry, toOpenAITools } from '../models/gateway.mjs';
+import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
+import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -385,6 +386,37 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         );
       } catch (e) {
         emit('model.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
+        // ── NRF-WO-008 §P2：区分"暂时性服务不可用"与"不可恢复错误"──
+        // 暂时性异常（ECONNREFUSED/RESET/超时/SSE中断/429/5xx）→ 进入 WAITING 等待服务恢复，
+        //   而非直接 FAILED。服务恢复后自动继续（复用现有 resumeTask 逻辑）。
+        // 不可恢复异常（401/403/模型ID不存在/格式错误/用户取消）→ 保持原行为。
+        if (isRetryableCode(e.code, e.detail) && e.code !== ErrorCode.MODEL_RATE_LIMIT) {
+          // 暂时性服务不可用：进入 WAITING，等待模型服务恢复
+          const monitor = getHealthMonitor(
+            config.model?.baseURL ?? config.baseURL ?? '',
+            config.model?.model ?? config.modelId ?? ''
+          );
+          monitor.markFailure(e.code, e.detail);
+          emit('task.waiting', {
+            taskId: task.id, step,
+            reason: 'MODEL_UNAVAILABLE',
+            modelState: monitor.state,
+            detail: e.message,
+          });
+          transitionTask(task, TaskState.WAITING, {
+            events: session.events,
+            reason: `model_unavailable:${e.code ?? 'error'}`,
+          });
+          return task;
+        }
+        // 限流（429）：短暂降级，仍可重试（不进入长期等待）
+        if (e.code === ErrorCode.MODEL_RATE_LIMIT) {
+          const monitor = getHealthMonitor(
+            config.model?.baseURL ?? config.baseURL ?? '',
+            config.model?.model ?? config.modelId ?? ''
+          );
+          monitor.markFailure(e.code, e.detail);
+        }
         transitionTask(task, e.code === ErrorCode.CANCELLED ? TaskState.CANCELLED : TaskState.FAILED, {
           events: session.events,
           reason: `model:${e.code ?? 'error'}`,
@@ -393,6 +425,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       }
 
       usageTotal.requests += 1;
+      // ── NRF-WO-008 §P1：正常请求成功 → 更新健康状态（零额外探测）──
+      {
+        const monitor = getHealthMonitor(
+          config.model?.baseURL ?? config.baseURL ?? '',
+          config.model?.model ?? config.modelId ?? ''
+        );
+        monitor.markSuccess();
+      }
       const u = resp.usage ?? {};
       // ── NRF-WO-005 §P2.2：完整成本口径。后端实测字段（若提供）+ reasoning/cached（若提供）──
       if (u.total_tokens) {
@@ -692,10 +732,14 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
  */
 export async function resumeTask({ session, task, registry, config, signal, onEvent }) {
   const emit = makeEmit(session, onEvent);
-  if (task.state !== TaskState.INTERRUPTED) {
+  // NRF-WO-008 §P2：除 INTERRUPTED 外，也接受 WAITING（模型服务不可用等待）状态
+  const isWaitingModelUnavailable =
+    task.state === TaskState.WAITING &&
+    task.stopReason?.startsWith('model_unavailable');
+  if (task.state !== TaskState.INTERRUPTED && !isWaitingModelUnavailable) {
     throw new FeatherError(
       ErrorCode.INTERNAL,
-      `只能续作 INTERRUPTED 状态的任务，当前为 ${task.state}（终态任务不允许回到 RUNNING）`,
+      `只能续作 INTERRUPTED 或 WAITING(model_unavailable) 状态的任务，当前为 ${task.state}（终态任务不允许回到 RUNNING）`,
       { taskId: task.id, state: task.state },
     );
   }

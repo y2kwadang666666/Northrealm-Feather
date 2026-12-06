@@ -48,7 +48,7 @@ export function transitionTask(task, to, opt = {}) {
   task.state = to;
   task.updatedAt = new Date().toISOString();
   if (to === TaskState.COMPLETED) task.stopReason = opt.reason ?? 'completed';
-  else if (to === TaskState.FAILED || to === TaskState.INTERRUPTED || to === TaskState.CANCELLED) {
+  else if (to === TaskState.FAILED || to === TaskState.INTERRUPTED || to === TaskState.CANCELLED || to === TaskState.WAITING) {
     task.stopReason = opt.reason ?? to.toLowerCase();
   }
 

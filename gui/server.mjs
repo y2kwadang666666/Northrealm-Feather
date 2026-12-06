@@ -30,6 +30,8 @@ import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
+import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
+import { resumeTask } from '../core/loop.mjs';
 import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -82,6 +84,9 @@ function sseInit(res) {
     'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
   });
   res.write(': connected\n\n');
+  // 注册到广播列表（模型状态变化时推送给所有客户端）
+  sseClients.add(res);
+  res.on('close', () => sseClients.delete(res));
 }
 
 function sseSend(res, event, data) {
@@ -171,6 +176,13 @@ const server = http.createServer(async (req, res) => {
         maxOutputTokens: config.maxOutputTokens,
         maxSteps: cfg.maxSteps || 12,
       });
+      return;
+    }
+
+    // ── API: 模型服务状态（NRF-WO-008 §P4）──
+    if (pathname === '/api/model-status' && req.method === 'GET') {
+      const snap = healthMonitor?.snapshot() ?? { state: 'UNCONFIGURED' };
+      json(res, 200, { ...snap, allMonitors: allMonitorsSnapshot() });
       return;
     }
 
@@ -276,9 +288,63 @@ function readBody(req) {
   });
 }
 
+// ── NRF-WO-008 §P1/P2/P4：模型服务健康监测 + 任务自动恢复 ──
+// 监测器状态变化时：① SSE 广播给所有已连接客户端 ② 自动恢复 WAITING 任务
+const sseClients = new Set(); // 所有活跃的 SSE 响应（用于广播模型状态）
+
+function broadcastModelEvent(evt) {
+  for (const res of sseClients) {
+    try {
+      sseSend(res, evt.type, evt.data);
+    } catch { /* 客户端已断开 */ }
+  }
+}
+
+// 创建健康监测器（复用 config 中的 baseURL/model）
+let healthMonitor = null;
+if (config.baseURL) {
+  healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
+    broadcastModelEvent(evt);
+    // 服务恢复 → 自动继续 WAITING 任务
+    if (evt.type === 'model.recovered') {
+      autoResumeWaitingTasks();
+    }
+  });
+}
+
+// 自动恢复所有 WAITING 状态的任务（模型服务恢复后触发）
+async function autoResumeWaitingTasks() {
+  for (const [sid, session] of sessions) {
+    for (const task of session.tasks ?? []) {
+      if (task.state !== 'WAITING') continue;
+      if (task.stopReason?.startsWith('user-cancel')) continue; // 用户取消的任务不自动恢复
+      try {
+        const registry = createRegistry();
+        await resumeTask({
+          session, task, registry,
+          config: {
+            maxSteps: 12,
+            temperature: 0,
+            maxOutputTokens: config.maxOutputTokens,
+            contextWindow: config.contextWindow,
+            timeoutMs: config.timeoutMs || 120000,
+            workspace: createWorkspaceGuard(WORKSPACE),
+          },
+          onEvent: (e) => broadcastModelEvent(e),
+        });
+      } catch (e) {
+        // 恢复失败不阻塞其他任务
+      }
+    }
+  }
+}
+
 server.listen(PORT, HOST, () => {
   console.log(`Feather GUI: http://${HOST}:${PORT}`);
   console.log(`  model: ${config.model} @ ${config.baseURL}`);
   console.log(`  workspace: ${WORKSPACE}`);
   console.log(`  data: ${DATA_DIR}`);
+  if (healthMonitor) {
+    console.log(`  model health: ${healthMonitor.state}`);
+  }
 });
