@@ -23,6 +23,7 @@ import crypto from 'node:crypto';
 import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs';
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext } from './context.mjs';
+import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-intent.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 
@@ -309,14 +310,26 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
       task.stepIndex += 1;
       const step = task.stepIndex;
+      // NRF-WO-009-C：本 step 会重新构建上下文、读取 session.messages，
+      //   因此注入的内容从此刻起被"消费"；清零标志供收尾判定使用。
+      session.injectedSinceLastStep = false;
       emit('step.started', { taskId: task.id, step });
 
       // ── 构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
       let built;
       try {
+        // NRF-WO-009-C：执行期间用户提出了问题 → 在系统提示里要求本轮先回答。
+        // 【为什么放在这里】每 step 重建上下文时重新判定，问题被回答后（后续出现
+        //   assistant 消息）findPendingQuestion 自然返回 null，提示自动消失，
+        //   不需要额外维护"已答"状态字段。
+        const pendingQ = findPendingQuestion(session.messages);
+        const stepSystemPrompt = pendingQ
+          ? `${systemPrompt}\n\n${pendingQuestionHint()}`
+          : systemPrompt;
+
         // 【NRF-WO-006 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
         built = await buildContext({
-          systemPrompt,
+          systemPrompt: stepSystemPrompt,
           toolDefs,
           goal,
           messages: session.messages.map(toApiMessage),
@@ -476,7 +489,34 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       session.events.append('message', { message: assistantMsg });
 
       // ── 无工具调用 → 完成
+      // NRF-WO-009-C：收尾前检查"注入后未被任何 step 消费"的追加消息。
+      // 【为什么在这里拦截】用户的问题可能在模型最后一次请求之后才注入，
+      //   若不处理，任务直接 COMPLETED，问题被静默吞掉（实测出现过）。
+      // 【判据】session.injectedSinceLastStep 由 GUI 的 /api/inject 置位，
+      //   drive() 每个 step 开始时清零。收尾时若仍为 true，说明注入之后
+      //   **没有任何 step 看到过它**，必须补一轮回答。
+      // 【安全边界】只补一次（task.pendingQuestionAnswered），不会形成新循环。
       if (resp.toolCalls.length === 0) {
+        const lastUser = [...session.messages].reverse()
+          .find((m) => m && m.role === 'user' && !m._source);
+        if (session.injectedSinceLastStep && lastUser && !task.pendingQuestionAnswered) {
+          task.pendingQuestionAnswered = true;
+          session.injectedSinceLastStep = false;
+          const ask = {
+            role: 'user',
+            content: pendingQuestionHint() + '\n\n待回答的问题：' + lastUser.content,
+            _source: 'system-priority-question',
+          };
+          session.messages.push(ask);
+          session.events.append('message', { message: ask });
+          emit('task.question_priority', {
+            taskId: task.id,
+            step,
+            question: String(lastUser.content).slice(0, 200),
+          });
+          continue; // 再跑一轮，专门回答这个问题
+        }
+
         task.result = resp.content;
         emit('step.finished', { taskId: task.id, step, outcome: 'completed' });
         transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: 'completed' });
