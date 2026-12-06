@@ -1,0 +1,19 @@
+{
+  "name": "northrealm-feather",
+  "version": "0.0.1",
+  "description": "Northrealm Feather — a general-purpose, resource-friendly open-source Agent Harness. Let your ideas take flight.",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE (pending)",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "feather": "./cli/main.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "start": "node cli/main.mjs"
+  },
+  "dependencies": {},
+  "private": true
+}

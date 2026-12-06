@@ -1,0 +1,19 @@
+# NRF · 忽略规则
+node_modules/
+*.log
+.feather/
+sessions/
+artifacts/
+tmp/
+.env
+.env.*
+feather.local.json
+# 模型与大型产物
+*.gguf
+*.safetensors
+*.bin
+# 系统
+.DS_Store
+Thumbs.db
+# 测试临时目录
+tests/.tmp/
