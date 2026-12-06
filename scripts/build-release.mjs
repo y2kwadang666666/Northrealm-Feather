@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { copyDir, dirStats } from './lib/fsx.mjs';
 
@@ -29,7 +29,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 const version = pkg.version ?? '0.0.0';
 
-const APP_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime'];
+const APP_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime', 'gui'];
 
 function log(msg) { process.stdout.write(`${msg}\n`); }
 function fail(msg) { process.stderr.write(`\n[构建失败] ${msg}\n`); process.exit(1); }
@@ -122,7 +122,7 @@ fs.writeFileSync(
 );
 
 step('复制启动脚本与提示');
-for (const f of ['Start.cmd', 'Doctor.cmd']) {
+for (const f of ['Start.cmd', 'Start-GUI.cmd', 'Doctor.cmd']) {
   const src = path.join(repoRoot, 'release', f);
   if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
   fs.copyFileSync(src, path.join(outDir, f));
@@ -168,9 +168,9 @@ fs.writeFileSync(path.join(outDir, 'Northrealm-Feather.portable'), `version=${ve
 
 // ── 6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
 const verify = [];
-function check(name, fn) {
+async function check(name, fn) {
   try {
-    const detail = fn();
+    const detail = await fn();
     verify.push({ name, ok: true, detail });
     log(`  ✅ ${name} — ${detail}`);
   } catch (e) {
@@ -189,13 +189,15 @@ const cleanEnv = {
   FEATHER_LANG: 'zh',
 };
 
-check('内置运行时版本', () => {
+// 自检步骤顺序执行（含 async GUI 启动检查），统一包进 async IIFE
+(async () => {
+await check('内置运行时版本', () => {
   const r = spawnSync(nodeDst, ['--version'], { encoding: 'utf8', env: cleanEnv });
   if (r.status !== 0) throw new Error(`退出码 ${r.status}`);
   return r.stdout.trim();
 });
 
-check('CLI 可启动（清空 PATH + 模型离线）', () => {
+await check('CLI 可启动（清空 PATH + 模型离线）', () => {
   const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), '--version'], { encoding: 'utf8', env: cleanEnv });
   if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${r.stderr?.slice(0, 200)}`);
   const out = `${r.stdout || ''}`.trim().split('\n')[0];
@@ -203,7 +205,7 @@ check('CLI 可启动（清空 PATH + 模型离线）', () => {
   return out;
 });
 
-check('doctor 在模型离线时仍正常退出', () => {
+await check('doctor 在模型离线时仍正常退出', () => {
   const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], { encoding: 'utf8', env: cleanEnv });
   if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${r.stderr?.slice(0, 300)}`);
   if (!/不可达|unreachable/.test(r.stdout)) throw new Error('未如实报告模型服务不可达');
@@ -212,7 +214,7 @@ check('doctor 在模型离线时仍正常退出', () => {
   return '已如实报告离线，且程序根 = 发行包根';
 });
 
-check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
+await check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
   // 关键：必须去掉 FEATHER_HOME，否则来源就是 env，测不到便携标记这条路径
   const envNoHome = { ...cleanEnv };
   delete envNoHome.FEATHER_HOME;
@@ -227,7 +229,7 @@ check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
   return 'source=portable-marker（未设 FEATHER_HOME，从 cwd=C:\\Windows 启动）';
 });
 
-check('Start.cmd 经 cmd.exe 真实启动', () => {
+await check('Start.cmd 经 cmd.exe 真实启动', () => {
   const r = spawnSync('cmd', ['/c', path.join(outDir, 'Start.cmd'), '--version'], {
     encoding: 'utf8',
     env: cleanEnv,
@@ -240,7 +242,7 @@ check('Start.cmd 经 cmd.exe 真实启动', () => {
   return '退出码 0，中文显示正常';
 });
 
-check('数据目录跟随程序而非 cwd', () => {
+await check('数据目录跟随程序而非 cwd', () => {
   const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], {
     encoding: 'utf8',
     env: cleanEnv,
@@ -251,39 +253,73 @@ check('数据目录跟随程序而非 cwd', () => {
   return expect;
 });
 
-// ── 7. 清单
-const stats = dirStats(outDir);
-const manifest = {
-  product: 'Northrealm Feather',
-  productZh: '北境灵羽',
-  version,
-  platform: 'win-x64',
-  builtAt: new Date().toISOString(),
-  gitHead: gitHead(),
-  runtime: {
-    kind: 'bundled-node',
-    version: nodeVer,
-    source: nodeBin,
-    sha256: nodeSha,
-    license: 'MIT',
-  },
-  entry: { start: 'Start.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs' },
-  homeMarker: 'Northrealm-Feather.portable',
-  files: stats.files,
-  bytes: stats.bytes,
-  verification: verify,
-  zeroNpmDependencies: true,
-  requiresInstall: false,
-};
-fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+// ── NRF-WO-008 §P11：GUI 绿色启动自检 ──
+// 模型未配置/离线时 GUI 仍能启动（HTTP 服务起来，浏览器可打开）。
+// 这里用"启动 GUI 服务器 → 请求 / → 关闭"的方式真实验证，而非只看目录存在。
+await check('GUI 绿色启动（模型未配置 + 离线）', () => {
+  const port = 13999 + Math.floor(Math.random() * 100);
+  const env = { ...cleanEnv, FEATHER_GUI_PORT: String(port) };
+  const child = spawn(nodeDst, [path.join(appDir, 'gui', 'server.mjs')], { env, stdio: 'pipe' });
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      reject(new Error('GUI 启动超时'));
+    }, 15000);
+    const poll = setInterval(() => {
+      if (!stdout.includes('Feather GUI:')) return;
+      clearInterval(poll);
+      fetch(`http://127.0.0.1:${port}/`)
+        .then((resp) => {
+          const status = resp.status;
+          return resp.text().then((body) => ({ status, body }));
+        })
+        .then(({ status, body }) => {
+          clearTimeout(timer);
+          try { child.kill(); } catch {}
+          if (status === 200 && body.includes('Feather')) resolve(`HTTP 200, ${body.length}B`);
+          else reject(new Error(`GUI 首页异常: status=${status}`));
+        })
+        .catch((e) => { clearTimeout(timer); try { child.kill(); } catch {}; reject(e); });
+    }, 500);
+  });
+});
 
-// ── 8. 汇总
-const failed = verify.filter((v) => !v.ok);
-log(`\n发行包: ${outDir}`);
-log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);
-log(`运行时: ${nodeVer} · sha256 ${nodeSha.slice(0, 16)}…`);
-if (failed.length) {
-  log(`\n自检失败 ${failed.length} 项 —— 构建不通过`);
-  process.exit(1);
-}
-log('自检全部通过\n');
+  // ── 7. 清单
+  const stats = dirStats(outDir);
+  const manifest = {
+    product: 'Northrealm Feather',
+    productZh: '北境灵羽',
+    version,
+    platform: 'win-x64',
+    builtAt: new Date().toISOString(),
+    gitHead: gitHead(),
+    runtime: {
+      kind: 'bundled-node',
+      version: nodeVer,
+      source: nodeBin,
+      sha256: nodeSha,
+      license: 'MIT',
+    },
+    entry: { start: 'Start.cmd', gui: 'Start-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
+    homeMarker: 'Northrealm-Feather.portable',
+    files: stats.files,
+    bytes: stats.bytes,
+    verification: verify,
+    zeroNpmDependencies: true,
+    requiresInstall: false,
+  };
+  fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+  // ── 8. 汇总
+  const failed = verify.filter((v) => !v.ok);
+  log(`\n发行包: ${outDir}`);
+  log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);
+  log(`运行时: ${nodeVer} · sha256 ${nodeSha.slice(0, 16)}…`);
+  if (failed.length) {
+    log(`\n自检失败 ${failed.length} 项 —— 构建不通过`);
+    process.exit(1);
+  }
+  log('自检全部通过\n');
+})();
