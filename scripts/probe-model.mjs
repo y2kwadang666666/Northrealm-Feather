@@ -8,10 +8,15 @@
  *
  * 用法：
  *   FEATHER_BASE=https://api.example.com/v1 FEATHER_MODEL=my-model FEATHER_KEY=xxx node scripts/probe-model.mjs
- *   仅探测本机：FEATHER_BASE=http://127.0.0.1:8000/v1 FEATHER_MODEL=xxx node scripts/probe-model.mjs
+ *   仅探测本机：FEATHER_BASE=http://127.0.0.1:8085/v1 FEATHER_MODEL=xxx node scripts/probe-model.mjs
+ *   （不设 FEATHER_BASE 时默认探测 8085，与 cli 入口 cli/main.mjs 的实际默认一致）
  */
 
-const BASE = process.env.FEATHER_BASE || 'http://127.0.0.1:8000/v1';
+// ── 默认端点与产品入口 cli/main.mjs 保持一致（8085）。
+// 此前硬编码 8000，与产品入口(8085)及其他所有 verify 脚本都不一致，
+// 导致"服务不可达"的误判（端口转发/配置不一致时把客户端默认值当成了真实端点）。
+// 见 NRF-WO-007 §P10.5：不得因探测失败就判模型假死，必须用产品实际调用链端点探测。
+const BASE = process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1';
 const MODEL = process.env.FEATHER_MODEL || '';
 const KEY = process.env.FEATHER_KEY || '';
 
