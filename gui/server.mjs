@@ -1,0 +1,284 @@
+/**
+ * 【做什么】Feather GUI 服务器：Node 内置 HTTP + SSE，复用统一 Agent Core（runTask）。
+ *   双栏聊天界面：左侧会话管理，右侧聊天及任务执行。
+ * 【为什么存在】NRF-WO-007-B §10：最小可用 GUI，不等待核心算法研究结束。
+ *   禁止建立第二套 Agent Loop；禁止浏览器端自行执行核心任务调度。
+ * 【如何实现】
+ *   - HTTP 服务监听 127.0.0.1（默认端口 3000，可配置）。
+ *   - 静态文件：gui/public/ 下的 HTML/CSS/JS。
+ *   - SSE 端点 /api/chat：接收 {sessionId, message}，创建/复用 session，
+ *     调用 runTask（与 CLI 完全同一套 Core），通过 SSE 流式推送事件。
+ *   - 会话管理：/api/sessions 列出/创建/删除会话。
+ *   - 模型配置：/api/config 获取/更新模型配置（复用 runtime/model-config）。
+ *   - 安全：Host/Origin 校验，仅允许 127.0.0.1 访问。
+ * 【与谁关联】core/loop.mjs（runTask）、runtime/model-config.mjs、storage/session.mjs、tools/*。
+ * 【不可破坏的约定】
+ *   - 不引入 Electron / 大型前端框架 / 第三方 npm 依赖。
+ *   - 本地服务默认仅监听 127.0.0.1。
+ *   - 无私人模型配置/密钥暴露到前端。
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { runTask } from '../core/loop.mjs';
+import { createSessionStore } from '../storage/session.mjs';
+import { createToolRegistry } from '../tools/registry.mjs';
+import { registerFsTools } from '../tools/fs.mjs';
+import { registerTerminalTools } from '../tools/terminal.mjs';
+import { createWorkspaceGuard } from '../runtime/paths.mjs';
+import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
+import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// ── 配置 ──
+const config = resolveModelConfig({});
+const HOME = resolveHome().home;
+const HP = homePaths(HOME);
+const DATA_DIR = HP.dataDir;
+const PORT = Number(process.env.FEATHER_GUI_PORT || 3000);
+const HOST = '127.0.0.1';
+
+// ── 存储 ──
+const store = createSessionStore(DATA_DIR);
+const sessions = new Map(); // id → session object
+
+// ── 工作目录（GUI 默认使用程序根）──
+const WORKSPACE = path.resolve(__dirname, '..');
+
+function createRegistry() {
+  const registry = createToolRegistry({
+    maxOutputChars: 8000,
+    artifactDir: path.join(DATA_DIR, 'artifacts'),
+  });
+  registerFsTools(registry, createWorkspaceGuard(WORKSPACE));
+  registerTerminalTools(registry, createWorkspaceGuard(WORKSPACE));
+  return registry;
+}
+
+// ── 安全：Host/Origin 校验 ──
+function checkOrigin(req) {
+  const origin = req.headers.origin || req.headers.referer || '';
+  if (origin && !origin.startsWith(`http://${HOST}`) && !origin.startsWith(`http://localhost`)) {
+    return false;
+  }
+  return true;
+}
+
+function json(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': `http://${HOST}:${PORT}` });
+  res.end(JSON.stringify(data));
+}
+
+function sseInit(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
+  });
+  res.write(': connected\n\n');
+}
+
+function sseSend(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+// ── 路由 ──
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
+        'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      });
+      res.end();
+      return;
+    }
+
+    if (!checkOrigin(req)) {
+      json(res, 403, { error: 'origin denied' });
+      return;
+    }
+
+    const url = new URL(req.url, `http://${HOST}:${PORT}`);
+    const pathname = url.pathname;
+
+    // ── 静态文件 ──
+    if (pathname === '/' || pathname === '/index.html') {
+      const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
+    if (pathname.startsWith('/static/')) {
+      const file = path.join(PUBLIC_DIR, pathname.slice(8));
+      if (fs.existsSync(file)) {
+        const ext = path.extname(file);
+        const types = { '.css': 'text/css', '.js': 'application/javascript', '.json': 'application/json' };
+        res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain' });
+        res.end(fs.readFileSync(file));
+        return;
+      }
+    }
+
+    // ── API: 会话列表 ──
+    if (pathname === '/api/sessions' && req.method === 'GET') {
+      const list = store.list ? store.list() : [];
+      json(res, 200, { sessions: list });
+      return;
+    }
+
+    // ── API: 创建会话 ──
+    if (pathname === '/api/sessions' && req.method === 'POST') {
+      const body = await readBody(req);
+      const session = store.create({
+        workspace: WORKSPACE,
+        model: {
+          baseURL: config.baseURL,
+          model: config.model,
+          contextWindow: config.contextWindow,
+          maxOutputTokens: config.maxOutputTokens,
+        },
+      });
+      session.artifactDir = store.artifactDirOf(session.id);
+      sessions.set(session.id, session);
+      json(res, 201, { id: session.id });
+      return;
+    }
+
+    // ── API: 删除会话 ──
+    if (pathname.startsWith('/api/sessions/') && req.method === 'DELETE') {
+      const id = pathname.split('/').pop();
+      sessions.delete(id);
+      json(res, 200, { ok: true });
+      return;
+    }
+
+    // ── API: 模型配置 ──
+    if (pathname === '/api/config' && req.method === 'GET') {
+      const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
+      const models = listConfiguredModels(cfg);
+      json(res, 200, {
+        models,
+        activeModel: cfg.activeModel || (models[0]?.name),
+        contextWindow: config.contextWindow,
+        maxOutputTokens: config.maxOutputTokens,
+        maxSteps: cfg.maxSteps || 12,
+      });
+      return;
+    }
+
+    // ── API: 模型连接测试 ──
+    if (pathname === '/api/config/test' && req.method === 'POST') {
+      const body = await readBody(req);
+      const base = body.baseURL || config.baseURL;
+      const model = body.modelId || config.model;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        const resp = await fetch(`${base.replace(/\/$/, '')}/models`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        const j = await resp.json();
+        const ids = (j.data || []).map((m) => m.id);
+        json(res, 200, { ok: true, base, model, ids, found: ids.includes(model) });
+      } catch (e) {
+        json(res, 200, { ok: false, base, model, error: e.message });
+      }
+      return;
+    }
+
+    // ── API: 聊天（SSE 流式）──
+    if (pathname === '/api/chat' && req.method === 'POST') {
+      const body = await readBody(req);
+      const { sessionId, message } = body;
+      if (!message) {
+        json(res, 400, { error: 'message required' });
+        return;
+      }
+
+      sseInit(res);
+      let heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
+
+      try {
+        let session = sessions.get(sessionId);
+        if (!session) {
+          session = store.create({
+            workspace: WORKSPACE,
+            model: {
+              baseURL: config.baseURL,
+              model: config.model,
+              contextWindow: config.contextWindow,
+              maxOutputTokens: config.maxOutputTokens,
+            },
+          });
+          session.artifactDir = store.artifactDirOf(session.id);
+          sessions.set(session.id, session);
+        }
+
+        const registry = createRegistry();
+        sseSend(res, 'session', { id: session.id });
+
+        const task = await runTask({
+          session,
+          goal: message,
+          registry,
+          config: {
+            maxSteps: 12,
+            temperature: 0,
+            maxOutputTokens: config.maxOutputTokens,
+            contextWindow: config.contextWindow,
+            timeoutMs: config.timeoutMs || 120000,
+            workspace: createWorkspaceGuard(WORKSPACE),
+          },
+          onEvent: (e) => {
+            sseSend(res, e.type, e.data);
+            if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') {
+              sseSend(res, 'delta', { text: e.data.delta });
+            }
+          },
+        });
+
+        sseSend(res, 'done', {
+          state: task.state,
+          stopReason: task.stopReason || '',
+          usage: task.usage || null,
+        });
+      } catch (e) {
+        sseSend(res, 'error', { message: e.message });
+      } finally {
+        clearInterval(heartbeat);
+        res.end();
+      }
+      return;
+    }
+
+    // ── 404 ──
+    json(res, 404, { error: 'not found' });
+  } catch (e) {
+    json(res, 500, { error: e.message });
+  }
+});
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; });
+    req.on('end', () => {
+      try { resolve(JSON.parse(data || '{}')); }
+      catch { resolve({}); }
+    });
+  });
+}
+
+server.listen(PORT, HOST, () => {
+  console.log(`Feather GUI: http://${HOST}:${PORT}`);
+  console.log(`  model: ${config.model} @ ${config.baseURL}`);
+  console.log(`  workspace: ${WORKSPACE}`);
+  console.log(`  data: ${DATA_DIR}`);
+});
