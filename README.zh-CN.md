@@ -37,7 +37,7 @@
 - **注意力控制**：每次模型请求都经过统一的上下文构建器，执行 Token 预算、保护用户目标与约束、折叠重复的工具输出；只有在确定性裁剪无法满足预算时，才回退到语义摘要。
 - **可靠执行**：七态任务模型、副作用安全恢复（未结算的工具调用绝不盲目重放）、取消时终止子进程树、命令策略在运行前拒绝危险命令。
 - **模型服务韧性**：灵羽把模型服务视为可来可去的外部能力。本地模型服务短暂离线时，运行中的任务进入等待状态而非失败；服务以有限退避重新探测，恢复后任务自动继续。连接失败不会拖垮整个程序。
-- **网页聊天界面**：内置聊天 GUI（Node HTTP + 服务端事件流），提供会话管理、流式响应、实时工具状态、模型连接状态与深浅色主题——无 Electron、无框架、无登录。
+- **网页聊天界面**：内置聊天 GUI（Node HTTP + 服务端事件流），提供会话管理、流式响应、实时工具状态、文件工作区与 Markdown 阅读、模型连接状态与深浅色主题——无 Electron、无框架、无登录。
 - **多模型配置**：可配置多个模型端点并在运行时切换。当前模型、连接状态与能力在 CLI 与 GUI 间共享。
 - **会话持久化**：会话以追加式事件日志存储；任务中断后可恢复，已完成的工作得以保留。
 - **便携部署**：单个文件夹，内置 Node.js 运行时。无安装程序、无包管理器、无需管理员权限。
@@ -86,6 +86,7 @@ Start.cmd log <会话号>              # 查看会话事件日志
 
 ```
 cli/main.mjs                 入口：run / resume / chat / sessions / log / doctor
+gui/server.mjs               网页聊天界面（HTTP + SSE），复用同一 Agent 核心
   core/loop.mjs              Agent 循环：构建上下文 → 调用模型 → 执行工具 → 继续
     core/context.mjs         上下文构建器（预算、工作集、去重、压缩回退）
     core/budget.mjs          Token 估算与预算规划
@@ -98,6 +99,8 @@ cli/main.mjs                 入口：run / resume / chat / sessions / log / doc
   core/task.mjs              任务分层（隔离上下文的子任务）
   runtime/paths.mjs          工作空间路径守卫（Fail-Closed）
   runtime/policy.mjs         命令权限策略（deny-list，Fail-Closed）
+  runtime/model-config.mjs   模型配置（多端点，CLI/GUI 共享）
+  runtime/model-health.mjs   模型服务可用性与恢复监测
 ```
 
 完整的模块契约——状态、数据结构、错误语义与上下文分层规则——见 [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md)。
@@ -115,7 +118,7 @@ cli/main.mjs                 入口：run / resume / chat / sessions / log / doc
 ## 路线图
 
 - 语义压缩在持续上下文压力下的调优。
-- 桌面界面（当前为 CLI 形态）。
+- 更丰富的 GUI 能力：附件、拖放图片、按模型推理选项。
 - 长时连续运行与泄漏检测。
 - 同条件下的对照基准。
 
