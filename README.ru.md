@@ -9,6 +9,15 @@
 `Открытый код` · `Лёгкий` · `Ресурсоэффективный` · `Локальные модели в первую очередь`
 
 </div>
+<p>
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-%3E%3D22-purple.svg">
+  <img alt="Dependencies" src="https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg">
+  <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
+  <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
+  <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
+</p>
+
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
