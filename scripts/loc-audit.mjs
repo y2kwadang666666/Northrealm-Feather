@@ -94,7 +94,7 @@ function sumCat(cat) {
 }
 
 function main() {
-  console.log('=== Feather Core 代码规模审计（NRF-WO-003）===\n');
+  console.log('=== Feather Core 代码规模审计（长期治理工具）===\n');
   const order = ['core', 'tool', 'cli', 'i18n', 'script', 'test'];
   const rows = order.map(sumCat);
   for (const r of rows) {
@@ -104,7 +104,7 @@ function main() {
   const core = rows[0];
   console.log('\n=== 汇总 ===');
   console.log(`Core Physical LOC     = ${core.phys}`);
-  console.log(`Core Effective LOC    = ${core.effective}   (目标 ≤1000，硬上限 1500)`);
+  console.log(`Core Effective LOC    = ${core.effective}`);
   console.log(`Core Comment LOC      = ${core.comment}`);
   console.log(`Core Blank LOC        = ${core.blank}`);
   console.log(`Built-in Tool LOC     = ${rows[1].effective}`);
@@ -117,11 +117,10 @@ function main() {
   console.log(`Total Production LOC  = ${totalProd}  (core+tool+cli+i18n 有效行)`);
   console.log(`Total Repo Source LOC = ${totalAll}  (+script+test 有效行)`);
 
-  // 硬上限判定
-  console.log('\n=== 判定 ===');
-  if (core.effective <= 1000) console.log(`Core effective ${core.effective} ≤ 1000 → 目标达成`);
-  else if (core.effective <= 1500) console.log(`Core effective ${core.effective} 在 1001–1500 警戒区 → 必须说明并优化`);
-  else console.log(`Core effective ${core.effective} > 1500 → 架构验收不通过`);
+  // NRF-WO-004：固定行数上限已废止。本脚本只报告规模事实，不做 pass/fail 判定。
+  // 复杂度治理由每轮报告"新增代码实际价值 + 规模变化"承担（见 docs/internal/AGENTS.md §1.2）。
+  console.log('\n=== 说明 ===');
+  console.log(`核心有效 ${core.effective} 行。无固定行数上限；本轮须报告相对上一轮的规模变化与新增复杂度的实际价值。`);
 }
 
 main();
