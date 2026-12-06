@@ -124,16 +124,22 @@ function prefixHash(messages) {
  *     （耗时/进程号/空行，含中英文变体以防未来工具层改标签），再哈希。
  *   这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时/PID）。
  */
-function normalizeForProgress(content) {
+export function normalizeForProgress(content) {
   const s = String(content ?? '');
-  // 情形 1：execute_command 这类带 stdout/stderr 分界标记的结果 → 只取标记内语义正文
+  // 情形 1：execute_command 这类带 stdout/stderr 分界标记的结果 → 取标记内语义正文 + 退出码
   const stdOutM = s.match(/--- stdout ---\n([\s\S]*?)(?=\n--- stderr ---|\n⚠|$)/);
   const stdErrM = s.match(/--- stderr ---\n([\s\S]*?)(?=\n⚠|$)/);
   if (stdOutM || stdErrM) {
     const out = (stdOutM?.[1] ?? '').trimEnd();
     const err = (stdErrM?.[1] ?? '').trimEnd();
-    // 语义正文 = stdout + stderr（去掉命令/目录/PID/退出码/耗时等前导元数据）
-    return `${out}\n${err}`;
+    // ── NRF-WO-007 §P2.1 退出码语义保留 ──
+    // 旧实现把退出码与耗时/PID 一起当作"前导元数据"丢弃 → 相同 stdout + 退出码 0 与退出码 1
+    //   被识别为"相同结果"，违反"不同执行结果不能等价"。退出码是**业务语义**（命令成功/失败），
+    //   不是易变遥测；耗时/PID 才是遥测。最小兼容修复：把退出码行纳入哈希，不改工具协议结构。
+    //   命令/目录/进程号/耗时仍剥离（它们对"是否重复"无业务意义）。
+    const exitM = s.match(/退出码：([^\n]+)/);
+    const exitPart = exitM ? `\n退出码：${exitM[1].trim()}` : '';
+    return `${out}\n${err}${exitPart}`;
   }
   // 情形 2：无标记的结果（fs 工具等，content 即语义正文）→ 剥已知易变行 + 空行
   const lines = s.split('\n').map((l) => l.trimEnd()).filter((l) => {
@@ -146,7 +152,7 @@ function normalizeForProgress(content) {
   return lines.join('\n');
 }
 
-function resultHash(text) {
+export function resultHash(text) {
   return crypto.createHash('sha256').update(normalizeForProgress(text)).digest('hex').slice(0, 12);
 }
 
@@ -238,6 +244,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
   const maxSteps = config.maxSteps ?? 12;
   const maxSameCallRepeats = config.maxSameCallRepeats ?? 3;
+  // ── NRF-WO-007 §P2.3 任务级纠偏总预算 ──
+  // 单签名只纠偏一次（entry.nudged），但多个签名各纠偏一次仍可能多次纠偏。
+  // 加一个"整个任务最多纠偏 N 次"的总预算（默认 2），超限直接安全终止，
+  // 防止纠偏本身成为无限循环的新来源。
+  const maxTaskNudges = config.maxTaskNudges ?? 2;
+  let taskNudges = 0;
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' };
   // ── NRF-WO-005 §P4.3：把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
   //   并累加，使"子任务 token 计入整个任务总成本"（§P3.6/G25）。
@@ -491,32 +503,41 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
         const hit = noProgressHits[0];
         const entry = progress.get(hit.sig) ?? { count: 0, lastResult: null, nudged: false };
-        if (!entry.nudged) {
+        // ── NRF-WO-007 §P2.3 双保险：单签名只纠偏一次 + 任务级总预算 ──
+        if (!entry.nudged && taskNudges < maxTaskNudges) {
           entry.nudged = true;
+          taskNudges += 1;
           entry.count = 0; // 重置计数，给一次恢复窗口
           const nudge =
-            `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${entry.count + maxSameCallRepeats} 次，` +
+            `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${maxSameCallRepeats} 次，` +
             `且每次结果完全相同（无新信息）。这是无效重复，不要再用相同方式重试。` +
             `请基于已获得的结果继续：如果信息已足够，直接作答；如果仍需推进，换一种方法` +
             `（不同的参数/工具/文件），而不是重复上一次的操作。`;
-          const nudgeMsg = { role: 'user', content: nudge };
+          // 【NRF-WO-007 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
+          //   但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
+          //   持久化到 session.messages 时保留 _source 标记，恢复/审计时可区分"系统纠偏"与"真实用户输入"。
+          const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
           session.messages.push(nudgeMsg);
-          session.events.append('message', { message: nudgeMsg });
+          session.events.append('message', { message: { role: nudgeMsg.role, content: nudgeMsg.content, _source: 'system-nudge' } });
           emit('turn.nudge', {
             taskId: task.id, step, signature: hit.sig,
-            repeats: entry.count + maxSameCallRepeats,
+            repeats: maxSameCallRepeats,
+            taskNudges, maxTaskNudges,
           });
           // 不 return：继续 while 循环，下一轮模型会看到这条提示
           // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求；
-          //  纠偏提示并入下一轮本就必发的请求，且每个签名只纠偏一次（有限机会）。
+          //  纠偏提示并入下一轮本就必发的请求，且每个签名只纠偏一次 + 任务总预算封顶（有限机会）。
         } else {
-          // 纠偏后仍无进展 → 安全终止
+          // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
           emit('turn.no_progress', {
             taskId: task.id, step, signature: hit.sig, repeats: entry.count,
+            budgetExhausted: taskNudges >= maxTaskNudges,
           });
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
-            reason: `no_progress(repeated_${entry.count}x_same_result_after_correction)`,
+            reason: entry.nudged
+              ? `no_progress(repeated_${entry.count}x_same_result_after_correction)`
+              : `no_progress(task_nudge_budget_exhausted(${taskNudges}/${maxTaskNudges}))`,
           });
           return task;
         }

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { planWorkingSet, assertContextProtocol, buildContext } from '../core/context.mjs';
 import { groupUnits } from '../core/budget.mjs';
+import { normalizeForProgress, resultHash } from '../core/loop.mjs';
 
 // ───────────────────────────────────────────────
 // P4.3 活跃工作集
@@ -205,4 +206,61 @@ test('P5.1: 多个后续用户约束全部受保护', () => {
   const protText = ws.protected.map((m) => m.content ?? '').join('\n');
   assert.ok(protText.includes('GOAL A') && protText.includes('CONSTRAINT B') && protText.includes('CONSTRAINT C'),
     '所有用户消息（目标+后续约束）都必须受保护');
+});
+
+// ───────────────────────────────────────────────
+// NRF-WO-007 §P2.1 结构化无进展：退出码语义保留
+// ───────────────────────────────────────────────
+// 【军规前置断言】本测试影响 FEATURES 的 E01 Agent Loop / E03 Step Manager / E09 Retry Controller。
+// 【为什么存在】旧 normalizeForProgress 把 execute_command 的退出码与耗时/PID 一起当作"前导元数据"
+//   丢弃 → 相同 stdout + 退出码 0 与退出码 1 被识别为"相同结果"，违反"不同执行结果不能等价"。
+//   退出码是业务语义（命令成功/失败），不是易变遥测；耗时/PID 才是遥测。
+// 【不可破坏的约定】命令/目录/进程号/耗时仍剥离（对"是否重复"无业务意义）；
+//   不得用通用正则删除用户文件正文中的 PID/耗时/进程号（那些只作用于工具结果的结构化元数据行）。
+
+function cmdResult({ command, exitCode, pid, durMs, stdout = 'SAME-OUTPUT' }) {
+  return [
+    `命令：${command}`,
+    `目录：.`,
+    `进程号：${pid}`,
+    `退出码：${exitCode}`,
+    `耗时：${durMs}ms`,
+    `\n--- stdout ---\n${stdout}`,
+  ].join('\n');
+}
+
+test('§P2.1 相同 stdout + 不同退出码 → 不同哈希（业务语义不等价）', () => {
+  const r0 = cmdResult({ command: 'node test.js', exitCode: 0, pid: 1111, durMs: 50 });
+  const r1 = cmdResult({ command: 'node test.js', exitCode: 1, pid: 2222, durMs: 90 });
+  // 同一命令、同一 stdout，只有退出码不同（PID/耗时也故意不同）
+  assert.notEqual(resultHash(r0), resultHash(r1),
+    '相同 stdout 但退出码 0 vs 1 必须判为不同结果（旧实现会因剥掉退出码而误判相同）');
+});
+
+test('§P2.1 相同 stdout + 相同退出码（PID/耗时不同）→ 相同哈希（遥测剥离）', () => {
+  const a = cmdResult({ command: 'node test.js', exitCode: 0, pid: 1111, durMs: 50 });
+  const b = cmdResult({ command: 'node test.js', exitCode: 0, pid: 2222, durMs: 90 });
+  assert.equal(resultHash(a), resultHash(b),
+    '相同命令+相同 stdout+相同退出码，PID/耗时不同仍应判为相同（易变遥测被剥离）');
+});
+
+test('§P2.1 相同命令 + 不同 stdout + 相同退出码 → 不同哈希（语义正文不同）', () => {
+  const a = cmdResult({ command: 'ls', exitCode: 0, pid: 1, durMs: 5, stdout: 'fileA.txt' });
+  const b = cmdResult({ command: 'ls', exitCode: 0, pid: 1, durMs: 5, stdout: 'fileB.txt' });
+  assert.notEqual(resultHash(a), resultHash(b), '不同 stdout 正文必须判为不同结果');
+});
+
+test('§P2.1 命令/目录行不影响结果判定（对"是否重复"无业务意义）', () => {
+  // 同一命令不同工作目录、同一 stdout+退出码 → 仍应判为相同（目录是上下文信息，不是结果语义）
+  const a = `命令：node t.js\n目录：.\n进程号：1\n退出码：0\n耗时：5ms\n\n--- stdout ---\nOK`;
+  const b = `命令：node t.js\n目录：sub\n进程号：2\n退出码：0\n耗时：8ms\n\n--- stdout ---\nOK`;
+  assert.equal(resultHash(a), resultHash(b), '同命令同输出同退出码，目录/PID/耗时不同仍判相同');
+});
+
+test('§P2.1 normalizeForProgress 不破坏 fs 工具等无标记结果（情形2回归）', () => {
+  // fs 工具结果无 stdout/stderr 标记 → 走情形2：剥耗时/PID 行，保留其余正文
+  const fsResult = '文件 f.txt 内容：HELLO\n耗时：3ms\n进程号：999';
+  const norm = normalizeForProgress(fsResult);
+  assert.ok(norm.includes('HELLO'), '正文语义必须保留');
+  assert.ok(!/耗时/.test(norm) && !/进程号/.test(norm), '耗时/PID 易变行必须剥离');
 });
