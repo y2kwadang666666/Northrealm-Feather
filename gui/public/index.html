@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Northrealm Feather</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="sidebar-header">
+      <h1>Feather</h1>
+      <button id="btn-new-session" title="New Session">＋</button>
+    </div>
+    <div id="session-list"></div>
+    <div class="sidebar-footer">
+      <button id="btn-settings" title="Settings">⚙ Settings</button>
+      <button id="btn-theme" title="Toggle Theme">◐</button>
+    </div>
+  </aside>
+  <main id="main">
+    <header id="chat-header">
+      <span id="model-badge"></span>
+      <span id="conn-status" class="conn-status"></span>
+    </header>
+    <div id="chat-messages"></div>
+    <div id="input-area">
+      <textarea id="chat-input" placeholder="Type a message… (Enter to send, Shift+Enter for newline)" rows="3"></textarea>
+      <div id="input-actions">
+        <button id="btn-send" disabled>Send</button>
+        <button id="btn-stop" disabled>Stop</button>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="settings-panel" class="hidden">
+  <div class="settings-content">
+    <h2>Model Settings</h2>
+    <div id="model-list"></div>
+    <div class="setting-row">
+      <label>Active Model:</label>
+      <select id="select-model"></select>
+    </div>
+    <div class="setting-row">
+      <button id="btn-test-conn">Test Connection</button>
+      <span id="test-result"></span>
+    </div>
+    <button id="btn-close-settings">Close</button>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
