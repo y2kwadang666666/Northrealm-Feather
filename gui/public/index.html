@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,12 +11,13 @@
   <aside id="sidebar">
     <div class="sidebar-header">
       <h1>Feather</h1>
-      <button id="btn-new-session" title="New Session">＋</button>
+      <button id="btn-new-session" title="新建会话">＋</button>
     </div>
     <div id="session-list"></div>
     <div class="sidebar-footer">
-      <button id="btn-settings" title="Settings">⚙ Settings</button>
-      <button id="btn-theme" title="Toggle Theme">◐</button>
+      <button id="btn-lang" title="Switch Language">EN</button>
+      <button id="btn-settings" title="设置">⚙ 设置</button>
+      <button id="btn-theme" title="切换主题">◐</button>
     </div>
   </aside>
   <main id="main">
@@ -24,29 +25,30 @@
       <span id="model-badge"></span>
       <span id="conn-status" class="conn-status"></span>
     </header>
+    <div id="task-status" class="task-status"></div>
     <div id="chat-messages"></div>
     <div id="input-area">
-      <textarea id="chat-input" placeholder="Type a message… (Enter to send, Shift+Enter for newline)" rows="3"></textarea>
+      <textarea id="chat-input" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" rows="3"></textarea>
       <div id="input-actions">
-        <button id="btn-send" disabled>Send</button>
-        <button id="btn-stop" disabled>Stop</button>
+        <button id="btn-send" disabled>发送</button>
+        <button id="btn-stop" disabled>停止</button>
       </div>
     </div>
   </main>
 </div>
 <div id="settings-panel" class="hidden">
   <div class="settings-content">
-    <h2>Model Settings</h2>
+    <h2 id="model-settings-title">模型设置</h2>
     <div id="model-list"></div>
     <div class="setting-row">
-      <label>Active Model:</label>
+      <label id="active-model-label">当前模型:</label>
       <select id="select-model"></select>
     </div>
     <div class="setting-row">
-      <button id="btn-test-conn">Test Connection</button>
+      <button id="btn-test-conn">测试连接</button>
       <span id="test-result"></span>
     </div>
-    <button id="btn-close-settings">Close</button>
+    <button id="btn-close-settings">关闭</button>
   </div>
 </div>
 <script src="/static/app.js"></script>

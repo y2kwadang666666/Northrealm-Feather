@@ -190,3 +190,32 @@ body {
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+/* ── 模型连接状态 ── */
+.conn-status { font-size: 12px; color: var(--text-secondary); }
+.conn-status.online { color: var(--success); }
+.conn-status.connecting { color: var(--accent); }
+.conn-status.offline { color: var(--error); }
+.conn-status.error { color: var(--error); font-weight: 600; }
+
+/* ── 任务状态栏（NRF-WO-008 §P4.2）── */
+.task-status {
+  font-size: 12px; padding: 4px 16px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  min-height: 28px;
+}
+.task-status:empty { display: none; }
+.task-status.running { color: var(--accent); }
+.task-status.waiting { color: #d97706; }
+.task-status.done { color: var(--success); }
+.task-status.error { color: var(--error); }
+
+/* ── 系统状态消息（不进入对话历史）── */
+.msg.system {
+  text-align: center; font-size: 12px;
+  color: var(--text-secondary);
+  padding: 6px 16px; margin: 8px 16px;
+  background: var(--bg-secondary);
+  border-radius: 6px;
+}
