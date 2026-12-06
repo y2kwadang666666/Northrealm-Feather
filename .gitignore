@@ -17,3 +17,6 @@ feather.local.json
 Thumbs.db
 # 测试临时目录
 tests/.tmp/
+
+# 内部台账：仅本地保留，不进入开源仓库
+docs/FEATURES.md
