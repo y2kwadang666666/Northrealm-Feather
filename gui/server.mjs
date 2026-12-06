@@ -38,7 +38,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ── 配置 ──
-const config = resolveModelConfig({});
+// NRF-WO-009 P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
+let config = resolveModelConfig({});
 const HOME = resolveHome().home;
 const HP = homePaths(HOME);
 const DATA_DIR = HP.dataDir;
@@ -123,15 +124,20 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.startsWith('/static/')) {
       // NRF-WO-008 §P8 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
-      const file = path.resolve(PUBLIC_DIR, '.' + pathname.slice(7));
+      // NRF-WO-009-B P1 根因修复：原实现 `'.' + pathname.slice(7)` 把 '/static/style.css'
+      //   切成 './style.css' → 解析到 gui/public/style.css（不存在）→ CSS/JS 全部 404。
+      //   '/static/' 是 8 个字符；正确做法是保留完整 pathname（'.' + '/static/style.css'
+      //   → './static/style.css'），或按 slice('/static/'.length) 取相对路径。
+      //   此处统一用完整 pathname，路径穿越防护仍由下方 startsWith 校验保证。
+      const file = path.resolve(PUBLIC_DIR, '.' + pathname);
       if (!file.startsWith(PUBLIC_DIR + path.sep) && file !== PUBLIC_DIR) {
         json(res, 403, { error: 'forbidden' });
         return;
       }
-      if (fs.existsSync(file)) {
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) {
         const ext = path.extname(file);
-        const types = { '.css': 'text/css', '.js': 'application/javascript', '.json': 'application/json' };
-        res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain' });
+        const types = { '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
+        res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain; charset=utf-8' });
         res.end(fs.readFileSync(file));
         return;
       }
@@ -161,6 +167,39 @@ const server = http.createServer(async (req, res) => {
       session.artifactDir = store.artifactDirOf(session.id);
       sessions.set(session.id, session);
       json(res, 201, { id: session.id });
+      return;
+    }
+
+    // ── API: 获取会话历史消息（NRF-WO-009 P0-4 修复：浏览器刷新后恢复聊天历史）──
+    if (pathname.startsWith('/api/sessions/') && req.method === 'GET') {
+      const id = pathname.split('/').pop();
+      if (!id || id === 'new') {
+        json(res, 404, { error: 'not found' });
+        return;
+      }
+      try {
+        const opened = store.open(id);
+        if (!opened) {
+          json(res, 404, { error: 'session not found' });
+          return;
+        }
+        // 提取消息列表（user/assistant/tool 角色）
+        const msgs = opened.messages.map((m) => ({
+          role: m.role || 'assistant',
+          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+        }));
+        json(res, 200, {
+          id: opened.id,
+          messages: msgs,
+          lastTask: opened.lastTask ? {
+            id: opened.lastTask.id,
+            state: opened.lastTask.state,
+            stopReason: opened.lastTask.stopReason || '',
+          } : null,
+        });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
       return;
     }
 
@@ -206,16 +245,78 @@ const server = http.createServer(async (req, res) => {
       }
       cfg.activeModel = body.activeModel;
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      // NRF-WO-009 P0-1 修复：刷新进程内 config，确保新任务使用新模型
+      config = resolveModelConfig({ cliName: body.activeModel });
       // 更新健康监测器（切换到新模型的 baseURL/model）
       const newModel = models.find((m) => m.name === body.activeModel);
-      if (newModel && newModel.baseURL !== config.baseURL) {
+      if (newModel) {
+        const newBase = newModel.baseURL;
+        if (newBase !== config.baseURL) {
+          healthMonitor?.stop();
+          healthMonitor = getHealthMonitor(newBase, newModel.modelId, (evt) => {
+            broadcastModelEvent(evt);
+            if (evt.type === 'model.recovered') autoResumeWaitingTasks();
+          });
+        }
+      }
+      json(res, 200, { ok: true, activeModel: cfg.activeModel });
+      return;
+    }
+
+    // ── API: 保存/更新模型（NRF-WO-009-A 模型 CRUD）──
+    if (pathname === '/api/config/save-model' && req.method === 'POST') {
+      const body = await readBody(req);
+      const { model, idx } = body;
+      if (!model?.name || !model?.baseURL || !model?.modelId) {
+        json(res, 400, { error: 'name, baseURL, modelId required' });
+        return;
+      }
+      const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
+      if (!Array.isArray(cfg.models)) cfg.models = [];
+      // idx >= 0 → 更新；idx < 0 或 undefined → 新增
+      if (typeof idx === 'number' && idx >= 0 && idx < cfg.models.length) {
+        // 更新：保留原 apiKey（如果新提交未提供）
+        if (!model.apiKey) model.apiKey = cfg.models[idx].apiKey || '';
+        cfg.models[idx] = model;
+      } else {
+        cfg.models.push(model);
+      }
+      fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      // 刷新进程内 config
+      config = resolveModelConfig({});
+      json(res, 200, { ok: true });
+      return;
+    }
+
+    // ── API: 删除模型（NRF-WO-009-A 模型 CRUD）──
+    if (pathname === '/api/config/delete-model' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!body.name) {
+        json(res, 400, { error: 'name required' });
+        return;
+      }
+      const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
+      const before = cfg.models?.length || 0;
+      cfg.models = (cfg.models || []).filter((m) => m.name !== body.name);
+      if (cfg.models.length === before) {
+        json(res, 404, { error: 'model not found' });
+        return;
+      }
+      // 如果删除的是当前激活模型，切到第一个可用模型
+      if (cfg.activeModel === body.name) {
+        cfg.activeModel = cfg.models[0]?.name || '';
+      }
+      fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      config = resolveModelConfig({});
+      // 更新健康监测器
+      if (config.baseURL) {
         healthMonitor?.stop();
-        healthMonitor = getHealthMonitor(newModel.baseURL, newModel.modelId, (evt) => {
+        healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
           broadcastModelEvent(evt);
           if (evt.type === 'model.recovered') autoResumeWaitingTasks();
         });
       }
-      json(res, 200, { ok: true, activeModel: cfg.activeModel });
+      json(res, 200, { ok: true });
       return;
     }
 
@@ -242,6 +343,33 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         json(res, 200, { ok: false, base, model, error: e.message });
       }
+      return;
+    }
+
+    // ── API: 运行期间追加指令（NRF-WO-009 P0-3 修复：等待/运行期间插话持久化）──
+    if (pathname === '/api/inject' && req.method === 'POST') {
+      const body = await readBody(req);
+      const { sessionId, message } = body;
+      if (!sessionId || !message) {
+        json(res, 400, { error: 'sessionId and message required' });
+        return;
+      }
+      // 查找已有 session（内存或磁盘）
+      let session = sessions.get(sessionId);
+      if (!session) {
+        try { session = store.open(sessionId); } catch { /* not found */ }
+      }
+      if (!session) {
+        json(res, 404, { error: 'session not found' });
+        return;
+      }
+      // 写入事件日志（持久化）+ 内存消息
+      const userMsg = { role: 'user', content: message };
+      session.events.append('message', { message: userMsg });
+      session.messages.push(userMsg);
+      // 广播给所有 SSE 客户端
+      broadcastModelEvent({ type: 'message.injected', data: { sessionId, message } });
+      json(res, 200, { ok: true, injected: message });
       return;
     }
 
@@ -365,28 +493,38 @@ if (config.baseURL) {
 }
 
 // 自动恢复所有 WAITING 状态的任务（模型服务恢复后触发）
+// NRF-WO-009 P0-2 修复：从 store 读取 lastTask（而非内存 Map 中的空数组），
+// 确保进程重启后 WAITING 任务也能被自动恢复。
 async function autoResumeWaitingTasks() {
-  for (const [sid, session] of sessions) {
-    for (const task of session.tasks ?? []) {
-      if (task.state !== 'WAITING') continue;
-      if (task.stopReason?.startsWith('user-cancel')) continue; // 用户取消的任务不自动恢复
-      try {
-        const registry = createRegistry();
-        await resumeTask({
-          session, task, registry,
-          config: {
-            maxSteps: 12,
-            temperature: 0,
-            maxOutputTokens: config.maxOutputTokens,
-            contextWindow: config.contextWindow,
-            timeoutMs: config.timeoutMs || 120000,
-            workspace: createWorkspaceGuard(WORKSPACE),
-          },
-          onEvent: (e) => broadcastModelEvent(e),
-        });
-      } catch (e) {
-        // 恢复失败不阻塞其他任务
-      }
+  const list = store.list(100);
+  for (const meta of list) {
+    let session;
+    try { session = store.open(meta.id); } catch { continue; }
+    const task = session.lastTask;
+    if (!task) continue;
+    // 只恢复 WAITING(model_unavailable) 任务；用户取消/已完成/进行中 不恢复
+    if (task.state !== 'WAITING') continue;
+    if (task.stopReason?.startsWith('user-cancel')) continue;
+    if (!task.stopReason?.startsWith('model_unavailable')) continue;
+    try {
+      const registry = createRegistry();
+      await resumeTask({
+        session, task, registry,
+        config: {
+          maxSteps: config.maxSteps || 12,
+          temperature: 0,
+          maxOutputTokens: config.maxOutputTokens,
+          contextWindow: config.contextWindow,
+          timeoutMs: config.timeoutMs || 120000,
+          workspace: createWorkspaceGuard(WORKSPACE),
+        },
+        onEvent: (e) => broadcastModelEvent(e),
+      });
+      // 广播恢复事件给所有 SSE 客户端
+      broadcastModelEvent({ type: 'task.resumed', data: { taskId: task.id, sessionId: meta.id } });
+    } catch (e) {
+      // 恢复失败不阻塞其他任务
+      broadcastModelEvent({ type: 'task.resume_failed', data: { taskId: task.id, error: e.message } });
     }
   }
 }
@@ -399,4 +537,59 @@ server.listen(PORT, HOST, () => {
   if (healthMonitor) {
     console.log(`  model health: ${healthMonitor.state}`);
   }
+  // NRF-WO-009 P1：启动时扫描并恢复 WAITING 任务
+  //   场景 A（正常退出→重启）：WAITING 任务保持 WAITING 状态
+  //   场景 C/D/E（模型离线/恢复时重启）：根据模型当前状态决定恢复策略
+  //   场景 F（用户取消）：CANCELLED 是终态，不受影响
+  startupRecoverWaitingTasks();
 });
+
+/**
+ * NRF-WO-009 P1：启动时恢复 WAITING 任务。
+ * 扫描所有会话的 lastTask，找到 WAITING(model_unavailable) 状态的任务，
+ * 根据模型服务当前状态决定是否立即恢复：
+ *   - 模型可用 → 立即 resume
+ *   - 模型不可用 → 保持 WAITING（healthMonitor 恢复后会自动触发 autoResumeWaitingTasks）
+ * 防重复：跳过已在 sessions Map 中活跃的任务。
+ */
+async function startupRecoverWaitingTasks() {
+  const list = store.list(200);
+  let recovered = 0;
+  for (const meta of list) {
+    let session;
+    try { session = store.open(meta.id); } catch { continue; }
+    const task = session.lastTask;
+    if (!task || task.state !== 'WAITING') continue;
+    if (!task.stopReason?.startsWith('model_unavailable')) continue;
+    // 防重复：如果该 session 已在内存中活跃，跳过
+    if (sessions.has(meta.id)) continue;
+    sessions.set(meta.id, session);
+    // 模型可用 → 立即恢复
+    if (healthMonitor?.state === 'AVAILABLE' || config.baseURL === '') {
+      try {
+        const registry = createRegistry();
+        await resumeTask({
+          session, task, registry,
+          config: {
+            maxSteps: config.maxSteps || 12,
+            temperature: 0,
+            maxOutputTokens: config.maxOutputTokens,
+            contextWindow: config.contextWindow,
+            timeoutMs: config.timeoutMs || 120000,
+            workspace: createWorkspaceGuard(WORKSPACE),
+          },
+          onEvent: (e) => broadcastModelEvent(e),
+        });
+        recovered++;
+        console.log(`  [startup-recover] task ${task.id} in session ${meta.id} resumed (model available)`);
+      } catch (e) {
+        console.warn(`  [startup-recover] task ${task.id} resume failed: ${e.message}`);
+      }
+    } else {
+      console.log(`  [startup-recover] task ${task.id} in session ${meta.id} kept WAITING (model ${healthMonitor?.state ?? 'UNCONFIGURED'})`);
+    }
+  }
+  if (recovered > 0) {
+    console.log(`  [startup-recover] ${recovered} task(s) recovered at startup`);
+  }
+}
