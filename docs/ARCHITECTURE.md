@@ -7,24 +7,39 @@
 ## 1. 运行时形态
 
 单进程 CLI（Node.js ≥ 22，ESM，**零第三方依赖**）。没有服务端、没有守护进程、没有数据库服务。
-所有会话数据落在本地目录（默认 `.feather/`）。
+
+**发行形态是绿色包**：自带 Node 运行时，解压后 `Start.cmd` 启动，不需要用户安装任何运行环境。
+程序根由 `runtime/appRoot.mjs` 推导（`FEATHER_HOME` > 便携标记 > 代码位置），**不使用 cwd**；
+配置在 `<程序根>/config/`，数据在 `<程序根>/data/`，日志在 `<程序根>/logs/`。
 
 ```
-cli/main.mjs                      唯一入口：run / chat / sessions / log / doctor
+cli/main.mjs                      唯一入口：run / resume / chat / sessions / log / doctor
    │
-   ├── core/loop.mjs              Agent Loop（step 驱动整个闭环）
-   │      ├── core/context.mjs    Context Builder（每次请求必经）
+   ├── core/loop.mjs              Agent Loop（step 驱动整个闭环）+ resumeTask（安全续作）
+   │      ├── core/context.mjs    Context Builder（每次请求必经；含重复结果折叠）
    │      │      └── core/budget.mjs       估算 / 动态预算 / 确定性裁剪
    │      ├── core/state.mjs      任务状态机（受控迁移 + 事件）
-   │      ├── models/gateway.mjs  Model Gateway（SSE 流式 + 工具增量）
-   │      ├── tools/registry.mjs  工具注册 / 校验 / 超时 / 输出预算
+   │      ├── models/gateway.mjs  Model Gateway（SSE 流式 + 工具增量 + 错误分类 + 有限重试）
+   │      ├── tools/registry.mjs  工具注册 / 校验 / 超时 / 取消 / 输出预算 / 内容哈希归档
    │      │      ├── tools/fs.mjs      list/read/write/edit/search/read_output
-   │      │      └── tools/terminal.mjs execute_command
-   │      └── storage/session.mjs 会话持久化（meta + events.jsonl + artifacts）
+   │      │      └── tools/terminal.mjs execute_command（可取消、杀进程树、过权限策略）
+   │      └── storage/session.mjs 会话持久化（meta + events.jsonl + artifacts）+ findTask
    │             └── core/events.mjs       append-only JSONL 事件存储
    │
    ├── runtime/paths.mjs          工作空间边界守卫（Fail-Closed）
+   ├── runtime/policy.mjs         命令权限策略（deny-list，Fail-Closed，非沙箱）
+   ├── runtime/appRoot.mjs        程序根推导（配置/数据/日志定位）
    └── core/contracts.mjs         状态枚举 / 错误码 / 结构化错误
+   └── core/i18n.mjs              中英文 UI 文案（zh / en，零依赖）
+```
+
+构建与验收（不属于运行时依赖）：
+
+```
+scripts/build-release.mjs        组装绿色发行包 + 内置运行时 + 自检（6 项）
+scripts/lib/fsx.mjs              递归复制（绕开本机不可用的 fs.cpSync）
+scripts/acceptance.mjs           T01–T14 可重复验收
+scripts/probe-model.mjs          模型服务探测（PASS/FAIL + 证据）
 ```
 
 ---

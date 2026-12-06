@@ -13,7 +13,10 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "start": "node cli/main.mjs",
-    "doctor": "node cli/main.mjs doctor"
+    "doctor": "node cli/main.mjs doctor",
+    "release": "node scripts/build-release.mjs",
+    "probe": "node scripts/probe-model.mjs",
+    "accept": "node scripts/acceptance.mjs"
   },
   "dependencies": {},
   "private": true

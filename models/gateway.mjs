@@ -109,7 +109,12 @@ export async function chatStream({
     signal?.removeEventListener('abort', onExternalAbort);
     let snippet = '';
     try { snippet = (await res.text()).slice(0, 300); } catch { /* 忽略 */ }
-    throw new FeatherError(ErrorCode.MODEL_HTTP_ERROR, `模型返回 HTTP ${res.status}`, { status: res.status, body: snippet });
+    const retryAfter = res.headers.get('retry-after');
+    throw new FeatherError(classifyHttpStatus(res.status), `模型返回 HTTP ${res.status}`, {
+      status: res.status,
+      body: snippet,
+      retryAfter: retryAfter ? Number(retryAfter) || retryAfter : undefined,
+    });
   }
 
   const ctype = res.headers.get('content-type') || '';
@@ -262,7 +267,32 @@ export async function chatStream({
 }
 
 /**
- * 带有限重试的包装：只对"可重试"错误（不可达/超时/5xx）重试，不对 4xx 与取消重试。
+ * HTTP 状态 → 结构化错误码。
+ * 【为什么细分】旧实现把所有非 2xx 都当 MODEL_HTTP_ERROR，导致 401（密钥错）也会被重试，
+ *   既浪费请求又掩盖真因。分类后只有"可恢复"的才重试（WO-002 P2.3）。
+ */
+export function classifyHttpStatus(status) {
+  if (status === 401 || status === 403) return ErrorCode.MODEL_AUTH_ERROR;
+  if (status === 404) return ErrorCode.MODEL_NOT_FOUND;
+  if (status === 429) return ErrorCode.MODEL_RATE_LIMIT;
+  if (status === 400 || status === 413 || status === 422) return ErrorCode.MODEL_BAD_REQUEST;
+  return ErrorCode.MODEL_HTTP_ERROR; // 5xx 与其余
+}
+
+/** 哪些错误允许有限重试（其余一律直接反馈给用户） */
+export function isRetryableCode(code, detail) {
+  if (code === ErrorCode.MODEL_UNAVAILABLE || code === ErrorCode.MODEL_TIMEOUT) return true;
+  if (code === ErrorCode.MODEL_RATE_LIMIT) return true;
+  // 流中断可以重试：部分输出会被整体丢弃，不会造成半截工具调用被执行
+  if (code === ErrorCode.MODEL_BAD_STREAM) return true;
+  if (code === ErrorCode.MODEL_HTTP_ERROR && Number(detail?.status ?? 0) >= 500) return true;
+  return false;
+}
+
+/**
+ * 带有限重试的包装：只对"可重试"错误重试，不对 4xx / 取消 / 参数错误重试。
+ * 【请求冻结】重试直接复用同一个 opts（含不可变的 messages）——不重建上下文、不重新组装请求。
+ * 【退避】优先尊重后端 Retry-After；否则 300ms × attempt。
  */
 export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}) {
   let attempt = 0;
@@ -270,14 +300,15 @@ export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}
     try {
       return await chatStream(opts);
     } catch (e) {
-      const retryable =
-        e.code === ErrorCode.MODEL_UNAVAILABLE ||
-        e.code === ErrorCode.MODEL_TIMEOUT ||
-        (e.code === ErrorCode.MODEL_HTTP_ERROR && e.detail?.status >= 500);
-      if (!retryable || attempt >= maxRetries) throw e;
+      if (!isRetryableCode(e.code, e.detail) || attempt >= maxRetries) throw e;
       attempt += 1;
-      onRetry?.({ attempt, code: e.code, message: e.message });
-      await new Promise((r) => setTimeout(r, 300 * attempt));
+      const waitMs = Number(e.detail?.retryAfter) > 0
+        ? Math.min(Number(e.detail.retryAfter) * 1000, 5000)
+        : 300 * attempt;
+      onRetry?.({ attempt, code: e.code, message: e.message, waitMs, status: e.detail?.status });
+      await new Promise((r) => setTimeout(r, waitMs));
+      // 取消必须能打断退避等待，否则用户点了停止还要等几秒
+      if (opts.signal?.aborted) throw new FeatherError(ErrorCode.CANCELLED, '重试等待期间被取消');
     }
   }
 }

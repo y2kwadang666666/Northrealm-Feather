@@ -136,6 +136,45 @@ export function createSessionStore(dataDir) {
       .slice(0, limit);
   }
 
+  /**
+   * 在所有会话里查找某个任务（续作入口用）。
+   * 【为什么不在 open() 里返回全部任务】会话只保留"最近任务"，续作需要按 ID 精确查找历史任务。
+   * 【副作用】命中会话会调用 open()，从而触发"上次 RUNNING → INTERRUPTED"的恢复标记，这是正确的。
+   * @returns {{session:object, task:object}|null}
+   */
+  function findTask(taskId) {
+    if (!fs.existsSync(sessionsDir)) return null;
+    const ids = fs.readdirSync(sessionsDir).filter((n) => fs.statSync(path.join(sessionsDir, n)).isDirectory());
+    for (const id of ids) {
+      const evFile = path.join(dirOf(id), 'events.jsonl');
+      if (!fs.existsSync(evFile)) continue;
+      const { events: all } = createEventStore(evFile).readAll();
+      const created = all.find((e) => e.type === 'task.created' && e.data?.task?.id === taskId);
+      if (!created) continue;
+
+      const session = open(id);
+      if (!session) continue;
+
+      // 必须用 open() 之后的事件重放：open() 可能刚追加了"RUNNING → INTERRUPTED"的恢复事件，
+      // 用调用前的旧数组会拿到 RUNNING，导致续作被"只能续作 INTERRUPTED"错误拒绝。
+      const { events: fresh } = session.events.readAll();
+
+      const task = { ...created.data.task };
+      for (const ev of fresh) {
+        if (ev.type === 'task.state' && ev.data?.taskId === taskId) {
+          task.state = ev.data.to;
+          task.stopReason = ev.data.reason;
+          if (typeof ev.data.stepIndex === 'number') task.stepIndex = ev.data.stepIndex;
+        }
+        if (ev.type === 'task.completed' && ev.data?.taskId === taskId && ev.data.result !== undefined) {
+          task.result = ev.data.result;
+        }
+      }
+      return { session, task };
+    }
+    return null;
+  }
+
   /** 追加一条消息（写事件 + 内存同步） */
   function addMessage(session, message) {
     session.messages.push(message);
@@ -143,5 +182,5 @@ export function createSessionStore(dataDir) {
     return message;
   }
 
-  return { root, sessionsDir, artifactsRoot, create, open, list, addMessage, artifactDirOf };
+  return { root, sessionsDir, artifactsRoot, create, open, list, addMessage, artifactDirOf, findTask };
 }

@@ -148,22 +148,89 @@ test('HTTP 500 → MODEL_HTTP_ERROR 且不重试 4xx', async () => {
   await srv.close();
 });
 
-test('HTTP 400 视为不可重试', async () => {
+test('HTTP 400 归类为 MODEL_BAD_REQUEST 且不可重试', async () => {
   const srv = await startServer((req, res) => {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'bad request' }));
   });
 
   let retried = false;
-  await assert.rejects(
-    () => chatStreamWithRetry(
-      { baseURL: srv.baseURL, model: 'm', messages: [] },
-      { maxRetries: 2, onRetry: () => { retried = true; } },
-    ),
-    (e) => e.code === 'MODEL_HTTP_ERROR',
-  );
-  assert.equal(retried, false, '4xx 不应重试');
-  await srv.close();
+  try {
+    await assert.rejects(
+      () => chatStreamWithRetry(
+        { baseURL: srv.baseURL, model: 'm', messages: [] },
+        { maxRetries: 2, onRetry: () => { retried = true; } },
+      ),
+      // 契约变更（WO-002 P2.3）：4xx 不再统一为 MODEL_HTTP_ERROR，而是细分错误码
+      (e) => e.code === 'MODEL_BAD_REQUEST',
+    );
+    assert.equal(retried, false, '4xx 不应重试');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('HTTP 401 归类为 MODEL_AUTH_ERROR 且不可重试', async () => {
+  const srv = await startServer((req, res) => {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'invalid key' }));
+  });
+  let retried = false;
+  try {
+    await assert.rejects(
+      () => chatStreamWithRetry(
+        { baseURL: srv.baseURL, model: 'm', messages: [] },
+        { maxRetries: 2, onRetry: () => { retried = true; } },
+      ),
+      (e) => e.code === 'MODEL_AUTH_ERROR',
+    );
+    assert.equal(retried, false, '密钥错误重试没有意义，必须直接反馈');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('HTTP 429 可重试，且重试次数受上限约束', async () => {
+  let hits = 0;
+  const srv = await startServer((req, res) => {
+    hits += 1;
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0' });
+    res.end(JSON.stringify({ error: 'rate limited' }));
+  });
+  let retried = 0;
+  try {
+    await assert.rejects(
+      () => chatStreamWithRetry(
+        { baseURL: srv.baseURL, model: 'm', messages: [] },
+        { maxRetries: 1, onRetry: () => { retried += 1; } },
+      ),
+      (e) => e.code === 'MODEL_RATE_LIMIT',
+    );
+    assert.equal(retried, 1, '应重试 1 次');
+    assert.equal(hits, 2, '总请求数 = 首次 + 1 次重试');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('HTTP 503 可重试，最终归类 MODEL_HTTP_ERROR', async () => {
+  const srv = await startServer((req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'unavailable' }));
+  });
+  let retried = 0;
+  try {
+    await assert.rejects(
+      () => chatStreamWithRetry(
+        { baseURL: srv.baseURL, model: 'm', messages: [] },
+        { maxRetries: 1, onRetry: () => { retried += 1; } },
+      ),
+      (e) => e.code === 'MODEL_HTTP_ERROR' && e.detail?.status === 503,
+    );
+    assert.equal(retried, 1);
+  } finally {
+    await srv.close();
+  }
 });
 
 test('请求超时 → MODEL_TIMEOUT', async () => {

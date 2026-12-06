@@ -56,7 +56,9 @@ export function transitionTask(task, to, opt = {}) {
     taskId: task.id,
     from,
     to,
-    reason: task.stopReason,
+    // 非终态迁移（READY→RUNNING 等）没有 stopReason，必须用调用方给的 reason，
+    // 否则审计链上会留下 reason:undefined 的断点（缺陷 D4）
+    reason: opt.reason ?? task.stopReason,
     stepIndex: task.stepIndex,
   });
 

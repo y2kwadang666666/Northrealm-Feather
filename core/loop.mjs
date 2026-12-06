@@ -1,18 +1,25 @@
 /**
- * 【做什么】Agent Loop：驱动 收输入 → 建会话 → 建任务 → 构建上下文 → 调模型 → 执行工具 → 回填 → 继续 的完整闭环。
+ * 【做什么】Agent Loop：驱动 收输入 → 建会话 → 建任务 → 构建上下文 → 调模型 → 执行工具 → 回填 → 继续 的完整闭环，
+ *   并提供"被中断任务的续作"入口（resumeTask）。
  * 【为什么存在】P3 的核心。没有它，灵羽只是一个 API 封装；有了它，才有"持续工作"的能力。
+ *   续作要解决的是：进程崩了/被杀之后，已完成的工作不能重做、未知副作用不能瞎猜。
  * 【如何实现】
  *   - 每次迭代 = 一个 step：Context Builder 组装 → gateway 流式调用 → 解析工具调用 → 串行执行 → 回填 tool 消息 → 下一 step。
  *   - 终止：无工具调用 → COMPLETED；步数耗尽 → FAILED(step_budget)；取消 → CANCELLED；异常 → FAILED。
- *   - 无进展检测：连续 N 次完全相同的工具调用视为无效循环，主动终止并如实说明。
- *   - 所有阶段写事件（model.request / tool.call / tool.result / usage），供恢复与审计。
+ *   - 无进展检测：同一工具+同一参数+**同一结果**连续 N 次才判无效循环（结果变了 = 正常复核，不误杀）。
+ *   - 请求冻结：同一 step 内的重试复用同一份已构建消息（不重建上下文）；每次请求记录前缀哈希，供缓存观测。
+ *   - 续作：只接 INTERRUPTED；若事件日志里存在"有 tool.call 无 tool.result"的悬挂调用，
+ *     说明副作用未知 → 拒绝自动续作，保持 INTERRUPTED 交人工核验。
+ *   - 所有阶段写事件（model.request / tool.call / tool.result / usage / task.completed），供恢复与审计。
  * 【与谁关联】调用 core/{context,state,contracts}、models/gateway、tools/registry、storage/session。
  * 【不可破坏的约定】
  *   - 达到步数上限绝不允许伪造成 COMPLETED。
  *   - OUTCOME_UNKNOWN 的工具结果不得自动重试。
  *   - 工具结果必须按模型给出的顺序回填，且每个 tool_call 必须有对应 tool 消息。
+ *   - 悬挂工具调用（有调用无结果）绝不能自动重放 —— 这是副作用保护的最后一道闸。
  */
 
+import crypto from 'node:crypto';
 import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs';
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext } from './context.mjs';
@@ -37,14 +44,32 @@ function toApiMessage(m) {
   return { role: m.role, content: m.content ?? '' };
 }
 
-/** 稳定的系统提示：不含时间戳，保证 KV Cache 前缀可复用 */
-export function defaultSystemPrompt(toolNames) {
+/**
+ * 稳定的系统提示：不含时间戳、不含会话 ID，保证 KV Cache 前缀可复用。
+ * 【为什么写平台与 shell】真实运行发现：模型在 Windows 上会发 `find`/`head` 这类 POSIX 命令，
+ *   命令必然失败，然后它开始反复"再找找"，白白烧掉步数预算。
+ *   平台信息在同一次运行内是常量，写进固定前缀不会破坏缓存复用。
+ * 【为什么强调"读到就答"】同一轮真实运行里，模型读完目标文件仍在 list_directory / search_files。
+ *   明确写"信息已足够就作答"，比事后加轮数惩罚更省 token。
+ */
+export function defaultSystemPrompt(toolNames, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const shellHint = platform === 'win32'
+    ? 'This machine runs Windows. The shell is cmd.exe. POSIX tools such as find, grep, head, cat, ls, sed, awk may NOT exist — use the provided file tools instead of those commands.'
+    : 'This machine runs a POSIX-like shell. Prefer the provided file tools over raw shell commands when possible.';
+
   return [
     'You are Feather, a general-purpose coding agent running in a local workspace.',
+    '',
+    'Environment:',
+    `- ${shellHint}`,
+    '- The workspace root is the current directory ("."). All tool paths are relative to it.',
     '',
     'Rules:',
     '- Use the provided tools to inspect and modify the workspace. Never invent file contents.',
     '- Prefer one concrete tool call at a time; verify the result before the next action.',
+    '- If a tool already returned the information the user asked for, answer immediately. Do not keep searching for the same thing.',
+    '- Do not retry the same call with the same arguments expecting a different result.',
     '- Paths must be relative to the workspace root.',
     '- When the task is done, reply with a short summary of what actually changed on disk.',
     '- If a tool result is unknown or a command timed out, verify the real state instead of repeating the call.',
@@ -62,34 +87,34 @@ function toolCallSignature(call) {
 }
 
 /**
- * 执行一次任务。
- * @param {object} o
- * @param {object} o.session   storage/session 返回的会话对象
- * @param {string} o.goal      用户原始目标
- * @param {object} o.registry  tools/registry
- * @param {object} o.config    { contextWindow, maxOutputTokens, temperature, maxSteps, timeoutMs, maxSameCallRepeats }
- * @param {AbortSignal} [o.signal]
- * @param {(e:object)=>void} [o.onEvent]  实时事件（CLI 渲染用）
- * @returns {Promise<object>} task
+ * 前缀哈希：对消息序列的前 8KB 序列化内容取 sha256。
+ * 【用途】P5.2 请求稳定性观测——前缀哈希变化即代表推理后端无法复用已有 KV 前缀。
+ * 【边界】这只是"逻辑前缀是否相同"的代理指标，**不是**物理 KV 命中率；报告中不得混用。
  */
-export async function runTask({ session, goal, registry, config, signal, onEvent }) {
+function prefixHash(messages) {
+  try {
+    const s = JSON.stringify(messages).slice(0, 8192);
+    return crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+  } catch {
+    return 'unhashable';
+  }
+}
+
+function resultHash(text) {
+  return crypto.createHash('sha256').update(String(text ?? '')).digest('hex').slice(0, 12);
+}
+
+/**
+ * 执行驱动核心（runTask 与 resumeTask 共用，禁止各写一套循环）。
+ * @param {object} o
+ * @param {object} o.task       已存在的 task（状态必须是可运行态）
+ * @param {boolean} o.isResume  是否续作（影响事件与首条 user 消息处理）
+ */
+async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false }) {
   const emit = (type, data) => {
     session.events.append(type, data);
     onEvent?.({ type, data });
   };
-
-  const task = createTask({ sessionId: session.id, goal });
-  session.events.append('task.created', { task: { ...task } });
-  emit('task.state', { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' });
-
-  // 用户目标作为第一条 user 消息（若会话中尚无）
-  if (!session.messages.some((m) => m.role === 'user')) {
-    const userMsg = { role: 'user', content: goal };
-    session.messages.push(userMsg);
-    session.events.append('message', { message: userMsg });
-  }
-
-  transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
 
   const toolDefs = registry.list();
   const apiTools = toOpenAITools(toolDefs);
@@ -99,8 +124,9 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
   const maxSameCallRepeats = config.maxSameCallRepeats ?? 3;
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' };
   const toolStats = { calls: 0, failures: 0, unknown: 0 };
-  const repeatCounter = new Map();
   const taskStarted = performance.now();
+  // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
+  const progress = new Map();
 
   try {
     while (true) {
@@ -123,7 +149,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
       const step = task.stepIndex;
       emit('step.started', { taskId: task.id, step });
 
-      // ── 构建上下文
+      // ── 构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
       let built;
       try {
         built = buildContext({
@@ -144,15 +170,19 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
         step,
         budget: built.budget,
         messageCount: built.messages.length,
+        trimmed: built.trimmed,
       });
 
-      // ── 调模型
+      // ── 调模型（同一 step 内重试复用同一份 messages = 请求冻结）
+      const reqId = `${task.id}#${step}`;
+      const pHash = prefixHash(built.messages);
       emit('model.request', {
-        taskId: task.id, step,
+        taskId: task.id, step, reqId,
         model: session.meta.model?.model,
         messages: built.messages.length,
         tools: apiTools.length,
         estimatedTokens: built.budget.finalTotal,
+        prefixHash: pHash,
       });
 
       let resp;
@@ -172,7 +202,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
           },
           {
             maxRetries: 1,
-            onRetry: (r) => emit('model.retry', { taskId: task.id, step, ...r }),
+            onRetry: (r) => emit('model.retry', { taskId: task.id, step, reqId, ...r }),
           },
         );
       } catch (e) {
@@ -194,7 +224,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
       }
 
       emit('model.done', {
-        taskId: task.id, step,
+        taskId: task.id, step, reqId,
         finishReason: resp.finishReason,
         ttftMs: resp.ttftMs,
         durationMs: resp.durationMs,
@@ -202,6 +232,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
         toolCalls: resp.toolCalls.length,
         usage: resp.usage,
         badFrames: resp.badFrames,
+        prefixHash: pHash,
       });
       emit('usage', { taskId: task.id, step, ...usageTotal });
 
@@ -221,6 +252,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
         task.result = resp.content;
         emit('step.finished', { taskId: task.id, step, outcome: 'completed' });
         transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: 'completed' });
+        emit('task.completed', { taskId: task.id, result: resp.content });
         emit('task.metrics', {
           taskId: task.id,
           durationMs: Math.round(performance.now() - taskStarted),
@@ -236,8 +268,6 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
         if (signal?.aborted) break;
 
         const sig = toolCallSignature(call);
-        const repeats = (repeatCounter.get(sig) ?? 0) + 1;
-        repeatCounter.set(sig, repeats);
 
         emit('tool.call', {
           taskId: task.id, step,
@@ -250,6 +280,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
           workspace: config.workspace,
           signal,
           artifactDir: session.artifactDir,
+          commandPolicy: config.commandPolicy,
         });
 
         if (result.outcome === ToolOutcome.FAILED) toolStats.failures += 1;
@@ -262,6 +293,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
           durationMs: result.durationMs,
           truncated: result.truncated,
           artifact: result.artifact ? true : false,
+          dedup: result.dedup ?? false,
           error: result.error,
         });
 
@@ -273,14 +305,21 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });
 
-        // 无进展检测
-        if (repeats >= maxSameCallRepeats) {
+        // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核）
+        const rHash = resultHash(result.content);
+        const entry = progress.get(sig) ?? { count: 0, lastResult: null };
+        if (entry.lastResult === rHash) entry.count += 1;
+        else entry.count = 1;
+        entry.lastResult = rHash;
+        progress.set(sig, entry);
+
+        if (entry.count >= maxSameCallRepeats) {
           emit('turn.no_progress', {
-            taskId: task.id, step, signature: sig, repeats,
+            taskId: task.id, step, signature: sig, repeats: entry.count, resultHash: rHash,
           });
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
-            reason: `no_progress(repeated_${repeats}x)`,
+            reason: `no_progress(repeated_${entry.count}x_same_result)`,
           });
           return task;
         }
@@ -296,7 +335,89 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
   } catch (e) {
     const fe = e instanceof FeatherError ? e : new FeatherError(ErrorCode.INTERNAL, e.message ?? String(e));
     emit('task.error', { taskId: task.id, error: fe.toJSON() });
-    transitionTask(task, TaskState.FAILED, { events: session.events, reason: `internal:${fe.code}` });
+    // 若当前状态已不可再迁移（例如已被标 CANCELLED），不要因迁移异常掩盖真实错误
+    try {
+      transitionTask(task, TaskState.FAILED, { events: session.events, reason: `internal:${fe.code}` });
+    } catch {
+      task.stopReason = `internal:${fe.code}`;
+    }
     return task;
   }
+}
+
+/**
+ * 开始一个新任务。
+ * @param {object} o
+ * @param {object} o.session   storage/session 返回的会话对象
+ * @param {string} o.goal      用户原始目标
+ * @param {object} o.registry  tools/registry
+ * @param {object} o.config    { contextWindow, maxOutputTokens, temperature, maxSteps, timeoutMs, maxSameCallRepeats }
+ * @param {AbortSignal} [o.signal]
+ * @param {(e:object)=>void} [o.onEvent]  实时事件（CLI 渲染用）
+ * @returns {Promise<object>} task
+ */
+export async function runTask({ session, goal, registry, config, signal, onEvent }) {
+  const task = createTask({ sessionId: session.id, goal });
+  session.events.append('task.created', { task: { ...task } });
+  onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
+
+  // 用户目标作为第一条 user 消息（若会话中尚无）
+  if (!session.messages.some((m) => m.role === 'user')) {
+    const userMsg = { role: 'user', content: goal };
+    session.messages.push(userMsg);
+    session.events.append('message', { message: userMsg });
+  }
+
+  transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
+
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false });
+}
+
+/**
+ * 续作一个被中断的任务。
+ * 【拒绝条件】事件日志里存在"有 tool.call 但没有对应 tool.result"的悬挂调用 → 副作用未知 → 拒绝。
+ * 【为什么拒绝而不是重试】一条可能已改过文件的命令，重放一次就是第二次改；宁可交给人看。
+ * @returns {Promise<object>} task（拒绝时状态仍为 INTERRUPTED，stopReason 说明原因）
+ */
+export async function resumeTask({ session, task, registry, config, signal, onEvent }) {
+  const emit = (type, data) => {
+    session.events.append(type, data);
+    onEvent?.({ type, data });
+  };
+
+  if (task.state !== TaskState.INTERRUPTED) {
+    throw new FeatherError(
+      ErrorCode.INTERNAL,
+      `只能续作 INTERRUPTED 状态的任务，当前为 ${task.state}（终态任务不允许回到 RUNNING）`,
+      { taskId: task.id, state: task.state },
+    );
+  }
+
+  // 1) 悬挂工具调用检测（副作用保护闸）
+  const { events: all } = session.events.readAll();
+  const called = new Map();
+  const resolved = new Set();
+  for (const ev of all) {
+    if (ev.type === 'tool.call' && ev.data?.id) called.set(ev.data.id, ev.data);
+    if (ev.type === 'tool.result' && ev.data?.id) resolved.add(ev.data.id);
+  }
+  const dangling = [...called.keys()].filter((id) => !resolved.has(id));
+  if (dangling.length) {
+    const first = called.get(dangling[0]);
+    task.stopReason = `resume_refused:outcome_unknown(${dangling.join(',')})`;
+    emit('resume.refused', {
+      taskId: task.id,
+      reason: 'outcome_unknown',
+      tool: first?.name,
+      danglingCalls: dangling,
+    });
+    return task;
+  }
+
+  // 2) 恢复上下文：目标取 task.goal；历史消息由 open() 重放得到
+  const goal = task.goal || '';
+  emit('resume.started', { taskId: task.id, fromStep: task.stepIndex, events: all.length });
+  transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'resume' });
+
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: true });
 }
