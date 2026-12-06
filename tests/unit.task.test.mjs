@@ -110,7 +110,7 @@ test('protocol: 跨 step 重复 tool_call id 但成对 → 不算协议错（交
 // P5.5 语义压缩失败 → 回退裁剪，不崩溃
 // ───────────────────────────────────────────────
 
-test('compaction failure: 摘要器抛错 → buildContext 回退到裁剪并成功', () => {
+test('compaction failure: 摘要器抛错 → buildContext 回退到裁剪并成功', async () => {
   // 造一个超预算的历史（很多长消息）
   const messages = [{ role: 'user', content: 'GOAL keep me' }];
   for (let i = 0; i < 40; i++) {
@@ -122,7 +122,7 @@ test('compaction failure: 摘要器抛错 → buildContext 回退到裁剪并成
 
   let built;
   try {
-    built = buildContext({
+    built = await buildContext({
       systemPrompt: 'sys',
       toolDefs: [],
       goal: 'GOAL keep me',
@@ -141,14 +141,14 @@ test('compaction failure: 摘要器抛错 → buildContext 回退到裁剪并成
   assert.ok(built.budget.summaryApplied === false);
 });
 
-test('compaction failure: 窗口够大 → 摘要失败后仍能用裁剪成功构建', () => {
+test('compaction failure: 窗口够大 → 摘要失败后仍能用裁剪成功构建', async () => {
   const messages = [{ role: 'user', content: 'GOAL keep me' }];
   for (let i = 0; i < 12; i++) {
     messages.push({ role: 'assistant', content: null, tool_calls: [{ id: `c${i}`, name: 'read_file', arguments: { path: `f${i}` } }] });
     messages.push({ role: 'tool', tool_call_id: `c${i}`, content: 'y'.repeat(800) });
   }
   const failingCompactor = { summarize: async () => { throw new Error('timeout'); } };
-  const built = buildContext({
+  const built = await buildContext({
     systemPrompt: 'sys',
     toolDefs: [],
     goal: 'GOAL keep me',

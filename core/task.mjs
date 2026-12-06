@@ -166,16 +166,20 @@ export function registerDelegationTool(registry, {
 
   registry.register({
     name: 'delegate_task',
+    // 【NRF-WO-006 §P3.2 精简】工具描述直接影响每次请求的 schema token（约 +300–500 token/请求 ×
+    //   每任务多请求）。原描述约 200 字，压缩为一句英文 + 3 个参数，显著降低常驻 schema 成本，
+    //   同时保留"何时用/何时不用"的边界语义，避免模型对简单任务也乱拆。能力不变，只是更省。
     description:
-      '把一个有明确、自包含目标的子任务交给独立上下文执行（干净上下文，不继承当前对话历史）。' +
-      '仅用于：目标可清晰边界化、且单独处理能降低认知负担的情形（如"只定位故障"、"只实现某函数并自测"、"只独立验证"）。' +
-      '不要为简单或无法清晰边界化的工作使用。子任务完成后返回结果摘要与文件引用。',
+      'Delegate a self-contained subtask to a clean, isolated context (does not inherit this conversation). ' +
+      'Use only when the subtask has a clear, bounded goal and isolating it reduces cognitive load ' +
+      '(e.g. locate a fault, implement+test one function, independently verify). Do not use for trivial work. ' +
+      'Returns a result summary and file references.',
     parameters: {
       type: 'object',
       properties: {
-        goal: { type: 'string', description: '子任务的具体目标（自包含、可独立完成）' },
-        constraints: { type: 'string', description: '子任务必须遵守的约束（继承自主任务，可选）' },
-        context: { type: 'string', description: '子任务需要的最小必要背景（文件引用/关键事实，可选；不要灌入完整历史）' },
+        goal: { type: 'string', description: 'The subtask goal: self-contained and independently completable.' },
+        constraints: { type: 'string', description: 'Constraints the subtask must follow (optional).' },
+        context: { type: 'string', description: 'Minimal background the subtask needs: file refs / key facts (optional).' },
       },
       required: ['goal'],
     },
