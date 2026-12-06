@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { planWorkingSet, assertContextProtocol, buildContext } from '../core/context.mjs';
 import { groupUnits } from '../core/budget.mjs';
-import { normalizeForProgress, resultHash } from '../core/loop.mjs';
+import { normalizeForProgress, resultHash, detectABLoop } from '../core/loop.mjs';
 
 // ───────────────────────────────────────────────
 // P4.3 活跃工作集
@@ -263,4 +263,69 @@ test('§P2.1 normalizeForProgress 不破坏 fs 工具等无标记结果（情形
   const norm = normalizeForProgress(fsResult);
   assert.ok(norm.includes('HELLO'), '正文语义必须保留');
   assert.ok(!/耗时/.test(norm) && !/进程号/.test(norm), '耗时/PID 易变行必须剥离');
+});
+
+// ───────────────────────────────────────────────
+// NRF-WO-007-A §3.5 无进展收口：A→B→A→B 循环识别
+// ───────────────────────────────────────────────
+// 【军规前置断言】影响 E01 Agent Loop / E03 Step Manager / E09 Retry Controller。
+// 【为什么存在】旧无进展只检测"同一签名连续重复"，漏判"两个不同签名交替且各自结果不变"
+//   的 A→B→A→B 循环（如反复读文件A/读文件B，各结果不变=原地打转）。
+// 【不可破坏的约定】detectABLoop 只读序列做纯判定，不改状态；结果变化=有效复核不算循环。
+
+test('§3.5 A→B→A→B 且各自结果不变 → 命中循环', () => {
+  const seq = [
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:B', rHash: 'hB' },
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:B', rHash: 'hB' },
+  ];
+  assert.ok(detectABLoop(seq), 'A,B,A,B 各自结果未变必须判为循环');
+});
+
+test('§3.5 A→B→A→B 但 A 的结果变了 → 不命中（有效复核）', () => {
+  const seq = [
+    { sig: 'read_file:A', rHash: 'hA1' },
+    { sig: 'read_file:B', rHash: 'hB' },
+    { sig: 'read_file:A', rHash: 'hA2' },  // A 的结果变了
+    { sig: 'read_file:B', rHash: 'hB' },
+  ];
+  assert.equal(detectABLoop(seq), null, 'A 结果变化=有效复核，不算循环');
+});
+
+test('§3.5 单一签名重复（非交替）→ 不命中（由 progress.count 处理）', () => {
+  const seq = [
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:A', rHash: 'hA' },
+  ];
+  assert.equal(detectABLoop(seq), null, '同签名连续重复是单签名无进展，不是 A→B 循环');
+});
+
+test('§3.5 相邻两条同签名 → 不命中', () => {
+  const seq = [
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:A', rHash: 'hA' },
+    { sig: 'read_file:B', rHash: 'hB' },
+    { sig: 'read_file:B', rHash: 'hB' },
+  ];
+  assert.equal(detectABLoop(seq), null, 'A,A,B,B 不是交替循环');
+});
+
+test('§3.5 序列不足 4 条 → 不命中', () => {
+  assert.equal(detectABLoop([{ sig: 'a', rHash: '1' }, { sig: 'b', rHash: '2' }]), null);
+  assert.equal(detectABLoop([]), null);
+  assert.equal(detectABLoop(null), null);
+});
+
+test('§3.5 正常重复（结果每次变化）序列 → 不命中循环', () => {
+  // 合理轮询：同一签名但结果每次变化（如轮询进程状态 100→200→300→400）
+  const seq = [
+    { sig: 'poll_status', rHash: 'r100' },
+    { sig: 'poll_status', rHash: 'r200' },
+    { sig: 'poll_status', rHash: 'r300' },
+    { sig: 'poll_status', rHash: 'r400' },
+  ];
+  assert.equal(detectABLoop(seq), null, '结果每次变化的轮询是正常重复，不是循环');
 });

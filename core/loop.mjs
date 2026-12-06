@@ -157,6 +157,26 @@ export function resultHash(text) {
 }
 
 /**
+ * 【做什么】检测 A→B→A→B 式循环：最近序列里两个**不同**签名交替出现，且各自的结果哈希保持不变。
+ * 【为什么存在】NRF-WO-007-A §3.5 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
+ *   但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
+ *   旧逻辑因"签名不同"而漏判。本函数在签名结果序列上检测这种交替循环。
+ * 【判定】取最近 4 条 [a,b,c,d]：a.sig≠b.sig 且 a.sig===c.sig 且 b.sig===d.sig
+ *   且 a.rHash===c.rHash 且 b.rHash===d.rHash（各自结果未变）→ 命中。
+ * 【不可破坏的约定】只读序列做纯判定，不改任何状态；返回命中的 4 条或 null。
+ * @param {{sig:string,rHash:string}[]} seq  最近的签名结果序列（最多 8 条）
+ * @returns {Array|null}
+ */
+export function detectABLoop(seq) {
+  if (!Array.isArray(seq) || seq.length < 4) return null;
+  const [a, b, c, d] = seq.slice(-4);
+  if (a.sig === b.sig) return null;          // 相邻两条同签名 → 不是交替
+  if (a.sig !== c.sig || b.sig !== d.sig) return null; // 不是 A,B,A,B 模式
+  if (a.rHash !== c.rHash || b.rHash !== d.rHash) return null; // 各自结果必须未变（变了=有效复核）
+  return [a, b, c, d];
+}
+
+/**
  * 事件发射器：写事件日志 + 透传给实时渲染（CLI）。
  * 【为什么抽出来】drive() 与 resumeTask() 此前各自重复定义了一份完全相同的 emit 闭包，
  *   抽成单一工厂后，"事件只从一个地方发出"这条不变量由代码结构保证，而非靠自觉。
@@ -258,6 +278,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   const taskStarted = performance.now();
   // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
   const progress = new Map();
+  // ── NRF-WO-007-A §3.5 无进展收口：两个增强（最小实现，不建独立行为分析系统）──
+  // ① 签名结果序列（最近 N 次工具调用的 {sig, rHash}），用于检测 A→B→A→B 式循环。
+  //    旧逻辑只检测"同一签名连续重复"，无法识别两个签名交替循环（如反复 read_file A / read_file B，
+  //    各自结果都不变）——那种"看似在换文件、实则原地打转"的行为会被漏判。
+  const sigResultSeq = [];
+  const SEQ_LEN = 8;
+  // ② 纠偏基线：纠偏发生时刻各命中签名的结果哈希集合。下一轮若这些签名仍只产出基线内的
+  //    结果哈希（即纠偏没带来任何新信息），判"纠偏无效"→ 安全终止，而非继续纠偏。
+  //    这比"纠偏后重置 count 再数 N 次"更直接：看纠偏是否真的改变了结果。
+  let nudgeBaseline = null; // { [sig]: Set<rHash> }
 
   try {
     while (true) {
@@ -477,13 +507,20 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });
 
-        // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核）
+        // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核 = 正常重复/轮询）
+        // 【§3.5 正常重复 vs 无效重复】结果哈希变化（entry.lastResult !== rHash）→ count 重置为 1，
+        //   即"每次调用都产出新信息"是**有效**重复（合理轮询/复核），不累计、不纠偏。
+        //   只有"同签名且结果完全不变"连续达阈值才是**无效**重复（原地打转）。
         const rHash = resultHash(result.content);
         const entry = progress.get(sig) ?? { count: 0, lastResult: null, nudged: false };
         if (entry.lastResult === rHash) entry.count += 1;
         else entry.count = 1;
         entry.lastResult = rHash;
         progress.set(sig, entry);
+
+        // §3.5 ① 记录签名结果序列（供 A→B→A 循环检测）
+        sigResultSeq.push({ sig, rHash });
+        if (sigResultSeq.length > SEQ_LEN) sigResultSeq.shift();
 
         // ── 无进展累计只在此记录；纠偏/终止延迟到整批工具结果结算后（见 for 循环之后）──
         // 【为什么延迟】本批可能是模型一次发起的多个并行 tool_call（如 12 个 read_file）。
@@ -499,47 +536,100 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       // ── 整批工具结果已结算 → 统一处理无进展（有限纠偏 / 安全终止）──
       // 此刻 session.messages 里"assistant(tool_calls) + 全部本批 tool 结果"已完整成组，
       // 再插入 user 纠偏消息不会拆散任何 tool 轮次，协议天然完整。
-      if (noProgressHits.length > 0) {
-        // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
-        const hit = noProgressHits[0];
-        const entry = progress.get(hit.sig) ?? { count: 0, lastResult: null, nudged: false };
-        // ── NRF-WO-007 §P2.3 双保险：单签名只纠偏一次 + 任务级总预算 ──
-        if (!entry.nudged && taskNudges < maxTaskNudges) {
-          entry.nudged = true;
-          taskNudges += 1;
-          entry.count = 0; // 重置计数，给一次恢复窗口
-          const nudge =
-            `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${maxSameCallRepeats} 次，` +
-            `且每次结果完全相同（无新信息）。这是无效重复，不要再用相同方式重试。` +
-            `请基于已获得的结果继续：如果信息已足够，直接作答；如果仍需推进，换一种方法` +
-            `（不同的参数/工具/文件），而不是重复上一次的操作。`;
-          // 【NRF-WO-007 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
-          //   但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
-          //   持久化到 session.messages 时保留 _source 标记，恢复/审计时可区分"系统纠偏"与"真实用户输入"。
-          const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
-          session.messages.push(nudgeMsg);
-          session.events.append('message', { message: { role: nudgeMsg.role, content: nudgeMsg.content, _source: 'system-nudge' } });
-          emit('turn.nudge', {
-            taskId: task.id, step, signature: hit.sig,
-            repeats: maxSameCallRepeats,
-            taskNudges, maxTaskNudges,
-          });
-          // 不 return：继续 while 循环，下一轮模型会看到这条提示
-          // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求；
-          //  纠偏提示并入下一轮本就必发的请求，且每个签名只纠偏一次 + 任务总预算封顶（有限机会）。
-        } else {
-          // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
-          emit('turn.no_progress', {
-            taskId: task.id, step, signature: hit.sig, repeats: entry.count,
-            budgetExhausted: taskNudges >= maxTaskNudges,
-          });
+      // ── §3.5 ② 纠偏后实际进展验证 ──
+      // 若上轮发生过纠偏（nudgeBaseline 非空），检查本轮各命中签名是否仍只产出基线内的结果。
+      // 全部在基线内 = 纠偏没带来任何新信息 = "纠偏无效" → 安全终止（不再纠偏）。
+      if (nudgeBaseline && noProgressHits.length === 0) {
+        // 无新命中但需核验纠偏后结果是否变化：取本轮所有工具结果的哈希，与基线比对
+        const thisRoundHashes = new Set(sigResultSeq.map((x) => x.rHash));
+        const baselineAll = new Set();
+        for (const s of Object.values(nudgeBaseline)) for (const h of s) baselineAll.add(h);
+        // 本轮结果哈希若全部 ⊆ 基线，说明纠偏后模型仍在产出纠偏前的相同结果（无进展）
+        const noNewInfo = baselineAll.size > 0 && [...thisRoundHashes].every((h) => baselineAll.has(h));
+        if (noNewInfo) {
+          emit('turn.no_progress', { taskId: task.id, step, reason: 'correction_no_effect' });
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
-            reason: entry.nudged
-              ? `no_progress(repeated_${entry.count}x_same_result_after_correction)`
-              : `no_progress(task_nudge_budget_exhausted(${taskNudges}/${maxTaskNudges}))`,
+            reason: 'no_progress(correction_had_no_effect:results_unchanged_after_nudge)',
           });
           return task;
+        }
+        nudgeBaseline = null; // 纠偏后确实产生了新结果 → 清除基线，恢复正常判定
+      }
+
+      if (noProgressHits.length > 0) {
+        // ── §3.5 ① A→B→A→B 式循环检测 ──
+        // 单签名重复已被上面的 entry.count 捕获；这里检测"两个不同签名交替且各自结果不变"的循环。
+        // 模式：最近 4 次序列呈 [A, B, A, B]（A≠B，且 A 的两处 rHash 相同、B 的两处 rHash 相同）。
+        const loopCycle = detectABLoop(sigResultSeq);
+        if (loopCycle) {
+          // A→B→A 循环：两个工具在相同结果间来回切换，整体无进展
+          if (taskNudges < maxTaskNudges) {
+            taskNudges += 1;
+            // 记录基线供下一轮进展验证
+            nudgeBaseline = {};
+            for (const { sig, rHash } of sigResultSeq) {
+              (nudgeBaseline[sig] ??= new Set()).add(rHash);
+            }
+            const names = [...new Set(loopCycle.map((x) => x.name))].join(' / ');
+            const nudge =
+              `[系统提示 · 循环纠偏] 你在 ${names} 之间反复切换且结果不变（A→B→A→B 式原地打转），` +
+              `这种来回切换没有产生新信息。请停止切换，基于已获得的全部结果直接给出结论，` +
+              `或换一种与它们不同的推进方式（不要回到已尝试过的调用）。`;
+            const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
+            session.messages.push(nudgeMsg);
+            session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-nudge' } });
+            emit('turn.nudge', { taskId: task.id, step, reason: 'ab_loop', taskNudges, maxTaskNudges });
+          } else {
+            emit('turn.no_progress', { taskId: task.id, step, reason: 'ab_loop_budget_exhausted' });
+            transitionTask(task, TaskState.FAILED, {
+              events: session.events,
+              reason: `no_progress(ab_loop_after_nudge_budget(${taskNudges}/${maxTaskNudges}))`,
+            });
+            return task;
+          }
+        } else {
+          // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
+          const hit = noProgressHits[0];
+          const entry = progress.get(hit.sig) ?? { count: 0, lastResult: null, nudged: false };
+          // ── NRF-WO-007 §P2.3 双保险：单签名只纠偏一次 + 任务级总预算 ──
+          if (!entry.nudged && taskNudges < maxTaskNudges) {
+            entry.nudged = true;
+            taskNudges += 1;
+            entry.count = 0; // 重置计数，给一次恢复窗口
+            // §3.5 ② 记录纠偏基线（本签名当前结果哈希），下一轮核验纠偏是否带来新结果
+            nudgeBaseline = { [hit.sig]: new Set([entry.lastResult]) };
+            const nudge =
+              `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${maxSameCallRepeats} 次，` +
+              `且每次结果完全相同（无新信息）。这是无效重复，不要再用相同方式重试。` +
+              `请基于已获得的结果继续：如果信息已足够，直接作答；如果仍需推进，换一种方法` +
+              `（不同的参数/工具/文件），而不是重复上一次的操作。`;
+            // 【NRF-WO-007 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
+            //   但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
+            const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
+            session.messages.push(nudgeMsg);
+            session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-nudge' } });
+            emit('turn.nudge', {
+              taskId: task.id, step, signature: hit.sig,
+              repeats: maxSameCallRepeats,
+              taskNudges, maxTaskNudges,
+            });
+            // 不 return：继续 while 循环，下一轮模型会看到这条提示
+            // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求。
+          } else {
+            // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
+            emit('turn.no_progress', {
+              taskId: task.id, step, signature: hit.sig, repeats: entry.count,
+              budgetExhausted: taskNudges >= maxTaskNudges,
+            });
+            transitionTask(task, TaskState.FAILED, {
+              events: session.events,
+              reason: entry.nudged
+                ? `no_progress(repeated_${entry.count}x_same_result_after_correction)`
+                : `no_progress(task_nudge_budget_exhausted(${taskNudges}/${maxTaskNudges}))`,
+            });
+            return task;
+          }
         }
       }
 
