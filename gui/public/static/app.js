@@ -68,7 +68,8 @@ const I18N = {
     kindTask: '任务',
     kindCancel: '取消',
     kindPause: '暂停',
-    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件',
+    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭',
+    attach: '附件（即将推出）',
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -111,7 +112,8 @@ const I18N = {
     kindTask: 'Task',
     kindCancel: 'Cancel',
     kindPause: 'Pause',
-    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file',
+    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close',
+    attach: 'Attach (coming soon)',
   },
 };
 
@@ -204,13 +206,21 @@ function applyI18n() {
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
   // 标签栏对话标签（NRF-WO-009-D）
-  const tabChatLabel = $('#tab-chat-label');
-  if (tabChatLabel) tabChatLabel.textContent = t('tabChat');
-  else {
-    // 标签栏可能已重渲染，更新 data-tab="chat" 的标签
-    const chatTab = tabList?.querySelector('[data-tab="chat"] .tab-label');
-    if (chatTab) chatTab.textContent = t('tabChat');
+  const chatTab = tabList?.querySelector('[data-tab="chat"] .tab-label');
+  if (chatTab) chatTab.textContent = t('tabChat');
+  // 文档工具栏刷新按钮标题
+  const btnRefresh = $('#btn-doc-refresh');
+  if (btnRefresh) btnRefresh.title = t('docReload');
+  // 附件按钮（占位：禁用 + i18n 标题）
+  const btnAttach = $('#btn-attach');
+  if (btnAttach) {
+    btnAttach.title = t('attach');
+    btnAttach.disabled = true;
+    btnAttach.style.opacity = '0.35';
+    btnAttach.style.cursor = 'not-allowed';
   }
+  const attachHint = $('#attachment-hint .attach-text');
+  if (attachHint) attachHint.textContent = t('attach');
   // Re-render sessions with i18n
   loadSessions();
 }
@@ -256,6 +266,11 @@ async function init() {
   // Verification helper: `?panel=open` forces the status panel open (narrow viewports).
   if (new URLSearchParams(location.search).get('panel') === 'open') {
     panelExpanded = true;
+  }
+  // Verification helper: `?file=<path>` opens a file in the workspace tab (headless screenshots).
+  const urlFile = new URLSearchParams(location.search).get('file');
+  if (urlFile) {
+    openFileTab(urlFile);
   }
 
   // 状态面板轮询（NRF-WO-009-C）
@@ -821,7 +836,7 @@ function renderTabBar() {
     const active = activeTab === path ? ' active' : '';
     html += `<div class="tab-item${active}" data-tab="${esc(path)}">
       <span class="tab-label" title="${esc(info.name)}">${esc(info.name)}</span>
-      <button class="tab-close" data-close="${esc(path)}" title="Close">&times;</button>
+      <button class="tab-close" data-close="${esc(path)}" title="${esc(t('docClose'))}">&times;</button>
     </div>`;
   }
   tabList.innerHTML = html;
@@ -842,16 +857,22 @@ function renderTabBar() {
 
 /** 从后端加载文件内容并渲染 */
 async function loadDocContent(filePath) {
+  // 加载反馈
+  docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
+  docContent.className = 'doc-content';
   try {
     const r = await fetch('/api/file?path=' + encodeURIComponent(filePath));
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
-      docContent.textContent = d.error || 'Failed to load file';
-      docContent.className = 'doc-content markdown-body doc-error';
+      const errMsg = d.error || t('docError');
+      docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
+      docContent.className = 'doc-content';
       return;
     }
     const data = await r.json();
     docPath.textContent = data.path;
+    const btnRefresh = $('#btn-doc-refresh');
+    if (btnRefresh) btnRefresh.title = t('docReload');
     docContent.className = 'doc-content markdown-body';
     if (data.name.toLowerCase().endsWith('.md') || data.name.toLowerCase().endsWith('.markdown')) {
       docContent.innerHTML = renderMarkdown(data.content);
@@ -861,7 +882,8 @@ async function loadDocContent(filePath) {
     }
     docContent.scrollTop = 0;
   } catch (e) {
-    docContent.textContent = 'Error: ' + e.message;
+    docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(e.message)}</div></div>`;
+    docContent.className = 'doc-content';
   }
 }
 
