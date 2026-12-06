@@ -85,6 +85,27 @@ In practice:
 - Built around the constraints people actually have: limited VRAM, quantized weights, small KV cache, 8K–32K windows.
 - Three core engines: **execution logic**, **task hierarchy**, **attention control**.
 
+## Ships as a green program
+
+> **Unzip. Double-click. That is the entire installation.**
+
+No `npm install`. No Python. No Java. No database server. No daemon. No container. No admin rights. No PATH surgery. No registry writes.
+
+Feather ships **its own pinned Node.js runtime inside the folder**. A single script starts it, always using the runtime it brought with it — whatever Node version you happen to have installed is irrelevant, and is never used.
+
+| | Typical agent framework | **Feather** |
+|---|---|---|
+| Install steps | clone → install deps → configure runtime | **unzip** |
+| Runtime you must provide | Node / Python + package manager | **none — bundled** |
+| External services | often a DB or a daemon | **none** |
+| Move the folder elsewhere | breaks paths, loses history | **keeps config and history** |
+| Model service offline | app fails to start | **app still starts; sessions, config, logs still usable** |
+| Third-party app dependencies | dozens | **zero** |
+
+It also runs from a Chinese path, a path with spaces, another drive, or any working directory — paths are derived from **where the program lives**, never from where you happened to launch it.
+
+---
+
 ## What Feather is not
 
 - Not a chat client wrapped around a model API.
@@ -141,23 +162,45 @@ The constraints local-AI users actually face, and what Feather has to solve for 
 
 ## Status
 
-> **Phase 0 — Architecture and engineering setup.**
-> **There is no runnable agent yet. No functional claim is made on this page until it has real running evidence.**
+> **Phase 01–02: a runnable core exists, and it already ships as a green program.**
+> Every capability below has real running evidence. Nothing is claimed here before it runs.
 
-This README grows together with the code. Every capability listed here will be added only after it actually runs and passes verification — not when it is merely planned.
+**Verified by actually running it**
+
+| Capability | Evidence |
+|---|---|
+| Real model calls, streaming, tool calling | real 27B model via vLLM; TTFT and backend token usage recorded per request |
+| Multi-step agent loop | 3-step and 5-step tasks completed end to end; step budget enforced, never faked as success |
+| Real file & shell tools | files written to disk and independently re-checked; command exit codes recorded |
+| Cancellation that actually stops | child **process tree** verified dead by PID after cancel |
+| Timeout that actually stops | same, after timeout |
+| Safe resume | after a hard kill mid-command, resume **refuses** to replay the unresolved call |
+| Command policy | dangerous commands rejected before spawn (`TOOL_DENIED`) |
+| Green distribution | bundled runtime, empty PATH, offline model, Chinese+space path, moved folder |
+| Automated verification | 50 unit/integration tests, 14 acceptance cases |
+
+**Not yet there (stated, not hidden)**
+
+- No semantic compaction — only deterministic trimming and byte-identical deduplication.
+- No step-level resume — recovery is task-level.
+- **No OS-level sandbox.** `execute_command` runs with your privileges; the command policy is string-level interception, not isolation.
+- 32K Q4 KV behaviour is **not** verified: only the harness's own logical window limit has been tested.
+- No desktop UI yet.
 
 | Phase | Focus | Status |
 |---|---|---|
-| 00 | Architecture, tech stack, module boundaries, baselines | **in progress** |
-| 01 | Agent core: model calls, execution loop, streaming, base tools, task state | planned |
-| 02 | Execution reliability: persistence, error classes, retries, cancel, recovery | planned |
-| 03 | Task hierarchy: decomposition, context isolation, result hand-back | planned |
-| 04 | Attention control: token budget, admission, pruning, compaction, recovery | planned |
-| 05 | Low-resource tuning: 32K windows, small models, quantization, cache reuse | planned |
-| 06 | Minimal product surface: CLI/UI, model config, sessions, run status | planned |
-| 07 | Long-run stress: endurance, fault injection, leak detection | planned |
-| 08 | Benchmarking against comparable harnesses, under identical conditions | planned |
-| 09 | Open-source release: source, license, packages, docs, test reports | planned |
+| 00 | Architecture, tech stack, module boundaries, baselines | **done** |
+| 01 | Agent core: model calls, execution loop, streaming, base tools, task state | **runnable** |
+| 02 | Execution reliability: persistence, error classes, retries, cancel, recovery | **runnable** (6 of 8 fault-injection boundaries untested) |
+| 03 | Task hierarchy: decomposition, context isolation, result hand-back | not started |
+| 04 | Attention control: token budget, admission, pruning, compaction, recovery | **partial** (no semantic compaction) |
+| 05 | Low-resource tuning: 32K windows, small models, quantization, cache reuse | not started |
+| 06 | Minimal product surface (desktop UI), model config, sessions | CLI only |
+| 07 | Long-run stress: endurance, fault injection, leak detection | not started |
+| 08 | Benchmarking against comparable harnesses, under identical conditions | not started |
+| 09 | Open-source release: license, packages, docs, test reports | package exists; license pending |
+
+This README grows with the code. A capability appears here only after it runs and passes verification — not when it is planned.
 
 ---
 
