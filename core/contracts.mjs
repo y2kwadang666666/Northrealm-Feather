@@ -1,0 +1,114 @@
+/**
+ * 【做什么】定义 Feather Core 的全部状态枚举、错误码与轻量校验工具。
+ * 【为什么存在】状态与错误必须全项目唯一来源，禁止各模块自造字符串；否则日志、恢复、审计无法对齐。
+ * 【如何实现】纯数据与纯函数，无 I/O。状态迁移表见 CORE_TRANSITIONS。
+ * 【与谁关联】被 core/state、core/loop、models/gateway、tools/registry、storage/session 引用。
+ * 【不可破坏的约定】
+ *   - TaskState 七态不可增减；ToolOutcome 五态不可合并（尤其 OUTCOME_UNKNOWN 必须独立）。
+ *   - 任何终态不得回到 RUNNING（除 INTERRUPTED 经显式恢复）。
+ *   - 错误必须带 code，禁止抛裸字符串。
+ */
+
+// ── 任务生命周期（CORE_CONTRACTS §1.1）
+export const TaskState = Object.freeze({
+  READY: 'READY',
+  RUNNING: 'RUNNING',
+  WAITING: 'WAITING',
+  COMPLETED: 'COMPLETED',
+  FAILED: 'FAILED',
+  CANCELLED: 'CANCELLED',
+  INTERRUPTED: 'INTERRUPTED',
+});
+
+/** 允许的迁移：from → 可去的集合 */
+export const CORE_TRANSITIONS = Object.freeze({
+  READY: ['RUNNING', 'CANCELLED'],
+  RUNNING: ['WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
+  WAITING: ['RUNNING', 'CANCELLED', 'INTERRUPTED'],
+  COMPLETED: [],   // 终态
+  FAILED: [],      // 终态
+  CANCELLED: [],   // 终态
+  INTERRUPTED: ['RUNNING'], // 仅显式恢复
+});
+
+export const TERMINAL_STATES = Object.freeze(['COMPLETED', 'FAILED', 'CANCELLED']);
+
+/** 工具执行语义（CORE_CONTRACTS §1.2） */
+export const ToolOutcome = Object.freeze({
+  NOT_STARTED: 'NOT_STARTED',
+  COMPLETED: 'COMPLETED',
+  FAILED: 'FAILED',
+  OUTCOME_UNKNOWN: 'OUTCOME_UNKNOWN',
+  CANCELLED: 'CANCELLED',
+});
+
+/** Token 计量来源（CORE_CONTRACTS §1.3） */
+export const TokenSource = Object.freeze({
+  MEASURED: 'measured',
+  ESTIMATED: 'estimated',
+  UNAVAILABLE: 'unavailable',
+});
+
+/** 结构化错误码（CORE_CONTRACTS §5） */
+export const ErrorCode = Object.freeze({
+  MODEL_UNAVAILABLE: 'MODEL_UNAVAILABLE',
+  MODEL_TIMEOUT: 'MODEL_TIMEOUT',
+  MODEL_HTTP_ERROR: 'MODEL_HTTP_ERROR',
+  MODEL_BAD_STREAM: 'MODEL_BAD_STREAM',
+  MODEL_INCOMPLETE_TOOL_CALL: 'MODEL_INCOMPLETE_TOOL_CALL',
+  TOOL_NOT_FOUND: 'TOOL_NOT_FOUND',
+  TOOL_ARG_INVALID: 'TOOL_ARG_INVALID',
+  TOOL_TIMEOUT: 'TOOL_TIMEOUT',
+  TOOL_FAILED: 'TOOL_FAILED',
+  CONTEXT_OVERFLOW: 'CONTEXT_OVERFLOW',
+  PATH_DENIED: 'PATH_DENIED',
+  CANCELLED: 'CANCELLED',
+  CONFIG_INVALID: 'CONFIG_INVALID',
+  INTERNAL: 'INTERNAL',
+});
+
+/** 结构化错误：所有失败路径统一用这个类型 */
+export class FeatherError extends Error {
+  /**
+   * @param {string} code   ErrorCode 之一
+   * @param {string} message 人类可读说明
+   * @param {object} [detail] 附加结构化信息（会写入事件日志）
+   */
+  constructor(code, message, detail = undefined) {
+    super(message);
+    this.name = 'FeatherError';
+    this.code = code;
+    this.detail = detail;
+  }
+  toJSON() {
+    return { code: this.code, message: this.message, detail: this.detail };
+  }
+}
+
+/** 判断是否满足某状态迁移 */
+export function canTransition(from, to) {
+  const allowed = CORE_TRANSITIONS[from];
+  if (!allowed) return false;
+  return allowed.includes(to);
+}
+
+/** 断言状态迁移合法，非法则抛结构错误 */
+export function assertTransition(from, to) {
+  if (!canTransition(from, to)) {
+    throw new FeatherError(
+      ErrorCode.INTERNAL,
+      `非法状态迁移: ${from} → ${to}`,
+      { from, to, allowed: CORE_TRANSITIONS[from] ?? [] },
+    );
+  }
+}
+
+/** 是否为终态 */
+export function isTerminal(state) {
+  return TERMINAL_STATES.includes(state);
+}
+
+/** 轻量对象判空（避免引入依赖） */
+export function isPlainObject(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}

@@ -1,0 +1,283 @@
+/**
+ * 【做什么】Model Gateway：OpenAI Chat Completions 兼容协议的唯一出口（流式优先）。
+ * 【为什么存在】P2 要求真实模型调用。所有协议差异必须收敛在这里，上层 core 不得感知厂商字段。
+ * 【如何实现】
+ *   - 用 Node 内置 fetch 读 SSE，按帧解析；文本增量、推理增量、工具参数分片分别累积。
+ *   - 工具参数按 index 聚合后一次性 JSON.parse；解析失败标记 incomplete，**不交给执行器**。
+ *   - 超时用独立 AbortController，与外部取消信号合并；两者分别映射为 MODEL_TIMEOUT / CANCELLED。
+ *   - 记录 TTFT、总耗时、usage（缺失则标 unavailable）。
+ * 【与谁关联】被 core/loop 调用；工具定义格式由 tools/registry 提供（toOpenAITools）。
+ * 【不可破坏的约定】
+ *   - 绝不打印 apiKey；错误详情里也不得出现。
+ *   - 不完整工具调用必须拒发，不得让模型"猜参数"后执行。
+ *   - 未知 SSE 字段一律忽略，不得当成文本输出。
+ */
+
+import { FeatherError, ErrorCode, TokenSource } from '../core/contracts.mjs';
+
+/** 内部工具定义 → OpenAI tools 载荷 */
+export function toOpenAITools(defs) {
+  return defs.map((d) => ({
+    type: 'function',
+    function: { name: d.name, description: d.description, parameters: d.parameters },
+  }));
+}
+
+function classifyNetworkError(e) {
+  const code = e?.cause?.code || e?.code;
+  if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET' || code === 'EHOSTUNREACH') {
+    return new FeatherError(ErrorCode.MODEL_UNAVAILABLE, `模型服务不可达 (${code})`, { code });
+  }
+  return new FeatherError(ErrorCode.MODEL_UNAVAILABLE, `模型请求失败: ${e.message}`, { cause: e.message });
+}
+
+/**
+ * 流式对话。
+ * @param {object} o
+ * @param {string} o.baseURL   形如 http://127.0.0.1:8085/v1
+ * @param {string} [o.apiKey]
+ * @param {string} o.model
+ * @param {Array}  o.messages
+ * @param {Array}  [o.tools]   OpenAI 格式
+ * @param {number} [o.temperature=0]
+ * @param {number} [o.maxOutputTokens]
+ * @param {number} [o.timeoutMs=120000]
+ * @param {AbortSignal} [o.signal]
+ * @param {(e:{type:string,delta?:string,index?:number,name?:string})=>void} [o.onDelta]
+ */
+export async function chatStream({
+  baseURL,
+  apiKey,
+  model,
+  messages,
+  tools,
+  temperature = 0,
+  maxOutputTokens,
+  timeoutMs = 120000,
+  signal,
+  onDelta,
+}) {
+  if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
+  if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
+
+  const url = `${baseURL.replace(/\/+$/, '')}/chat/completions`;
+  const body = {
+    model,
+    messages,
+    temperature,
+    stream: true,
+    stream_options: { include_usage: true },
+    ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
+    ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+  };
+
+  const timeoutCtrl = new AbortController();
+  const timeoutId = setTimeout(() => timeoutCtrl.abort(new Error('TIMEOUT')), timeoutMs);
+  const onExternalAbort = () => timeoutCtrl.abort(new Error('CANCELLED'));
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const started = performance.now();
+  let ttftMs = null;
+
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: timeoutCtrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
+    if (timeoutCtrl.signal.aborted) {
+      const reason = timeoutCtrl.signal.reason?.message;
+      if (reason === 'TIMEOUT') {
+        throw new FeatherError(ErrorCode.MODEL_TIMEOUT, `模型请求超时 (${timeoutMs}ms)`, { url: url.replace(/\/\/[^/]+/, '//<host>') });
+      }
+      throw new FeatherError(ErrorCode.CANCELLED, '请求被取消');
+    }
+    throw classifyNetworkError(e);
+  }
+
+  if (!res.ok) {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
+    let snippet = '';
+    try { snippet = (await res.text()).slice(0, 300); } catch { /* 忽略 */ }
+    throw new FeatherError(ErrorCode.MODEL_HTTP_ERROR, `模型返回 HTTP ${res.status}`, { status: res.status, body: snippet });
+  }
+
+  const ctype = res.headers.get('content-type') || '';
+  const isSSE = ctype.includes('text/event-stream');
+
+  // ── 非 SSE 兜底：服务端忽略 stream 参数时按 JSON 处理
+  if (!isSSE) {
+    let json;
+    try { json = await res.json(); }
+    catch (e) {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, '响应不是合法 JSON', { ctype });
+    }
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
+    const msg = json.choices?.[0]?.message ?? {};
+    const tcs = (msg.tool_calls ?? []).map((tc) => {
+      let args = {};
+      let ok = true;
+      try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { ok = false; }
+      return { id: tc.id, name: tc.function?.name, arguments: args, rawArguments: tc.function?.arguments, complete: ok };
+    });
+    return {
+      content: msg.content ?? '',
+      reasoning: '',
+      toolCalls: tcs,
+      finishReason: json.choices?.[0]?.finish_reason ?? 'unknown',
+      usage: json.usage ? { ...json.usage, source: TokenSource.MEASURED } : { source: TokenSource.UNAVAILABLE },
+      ttftMs: null,
+      durationMs: Math.round(performance.now() - started),
+      streamed: false,
+      badFrames: 0,
+    };
+  }
+
+  // ── SSE 主路径
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let content = '';
+  let reasoning = '';
+  let finishReason = 'unknown';
+  let usage = null;
+  let badFrames = 0;
+  const acc = new Map(); // index → { id, name, args }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
+
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || line.startsWith('event:')) continue;
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') continue;
+
+        let chunk;
+        try { chunk = JSON.parse(payload); }
+        catch { badFrames += 1; continue; }
+
+        if (chunk.usage) usage = chunk.usage;
+
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+
+        const d = choice.delta ?? {};
+
+        if (typeof d.content === 'string' && d.content.length) {
+          content += d.content;
+          onDelta?.({ type: 'text', delta: d.content });
+        }
+        // 厂商扩展：思考内容（不混入正文）
+        const rc = d.reasoning_content ?? d.reasoning;
+        if (typeof rc === 'string' && rc.length) {
+          reasoning += rc;
+          onDelta?.({ type: 'reasoning', delta: rc });
+        }
+
+        if (Array.isArray(d.tool_calls)) {
+          for (const tc of d.tool_calls) {
+            const idx = tc.index ?? 0;
+            const cur = acc.get(idx) ?? { id: undefined, name: undefined, args: '' };
+            if (tc.id) cur.id = tc.id;
+            if (tc.function?.name) cur.name = (cur.name ?? '') + tc.function.name;
+            if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
+            acc.set(idx, cur);
+            onDelta?.({ type: 'tool_delta', index: idx, name: tc.function?.name });
+          }
+        }
+
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+      }
+    }
+  } catch (e) {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
+    if (timeoutCtrl.signal.aborted) {
+      const reason = timeoutCtrl.signal.reason?.message;
+      if (reason === 'TIMEOUT') throw new FeatherError(ErrorCode.MODEL_TIMEOUT, `流式读取超时 (${timeoutMs}ms)`);
+      throw new FeatherError(ErrorCode.CANCELLED, '流式读取被取消');
+    }
+    throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, `流式连接异常中断: ${e.message}`);
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  // ── 工具调用收敛
+  const toolCalls = [];
+  for (const [idx, cur] of [...acc.entries()].sort((a, b) => a[0] - b[0])) {
+    const rawArgs = cur.args ?? '';
+    let args = {};
+    let complete = true;
+    try {
+      args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+    } catch {
+      complete = false;
+    }
+    if (!cur.name) complete = false;
+    toolCalls.push({
+      id: cur.id ?? `call_${idx}`,
+      name: cur.name ?? 'unknown',
+      arguments: args,
+      rawArguments: rawArgs,
+      complete,
+    });
+  }
+
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    finishReason,
+    usage: usage
+      ? { ...usage, source: TokenSource.MEASURED }
+      : { source: TokenSource.UNAVAILABLE },
+    ttftMs,
+    durationMs: Math.round(performance.now() - started),
+    streamed: true,
+    badFrames,
+  };
+}
+
+/**
+ * 带有限重试的包装：只对"可重试"错误（不可达/超时/5xx）重试，不对 4xx 与取消重试。
+ */
+export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await chatStream(opts);
+    } catch (e) {
+      const retryable =
+        e.code === ErrorCode.MODEL_UNAVAILABLE ||
+        e.code === ErrorCode.MODEL_TIMEOUT ||
+        (e.code === ErrorCode.MODEL_HTTP_ERROR && e.detail?.status >= 500);
+      if (!retryable || attempt >= maxRetries) throw e;
+      attempt += 1;
+      onRetry?.({ attempt, code: e.code, message: e.message });
+      await new Promise((r) => setTimeout(r, 300 * attempt));
+    }
+  }
+}
