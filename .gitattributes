@@ -1,0 +1,9 @@
+# 行尾策略：Windows 启动脚本必须 CRLF，源码保持 LF（避免跨平台 diff 噪音）
+*.cmd   text eol=crlf
+*.txt   text eol=crlf
+*.mjs   text eol=lf
+*.js    text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+# 内置运行时二进制不得做任何转换
+*.exe   binary

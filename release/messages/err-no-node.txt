@@ -1,0 +1,15 @@
+【灵羽启动失败】找不到内置运行时
+
+这个发行包不完整 —— runtime\node\node.exe 缺失。
+
+请按以下顺序处理：
+
+1. 重新解压完整发行包（不要只复制 app 目录）。
+2. 确认解压后 runtime\node\node.exe 存在，体积约 87 MB。
+3. 校验完整性：runtime\node\SHA256SUMS.txt 里记录了 node.exe 的 SHA256，
+   可用 PowerShell 执行：
+       Get-FileHash runtime\node\node.exe -Algorithm SHA256
+   对比结果是否一致。
+
+注意：灵羽自带运行时，**不需要**你另外安装 Node.js。
+如果你系统里装了别的 Node，灵羽也不会使用它。

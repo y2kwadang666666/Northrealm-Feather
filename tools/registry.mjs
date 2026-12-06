@@ -1,21 +1,32 @@
 /**
- * 【做什么】Tool Registry + Runtime：注册、参数校验、带超时/取消的执行、输出预算控制。
+ * 【做什么】Tool Registry + Runtime：注册、参数校验、带超时/取消的执行、输出预算控制、完整输出按内容哈希归档。
  * 【为什么存在】P4 要求工具层独立且可校验。模型给出的参数不可信，必须有程序侧 schema 校验与失败语义。
  * 【如何实现】
  *   - 参数校验用 JSON Schema 子集（type/required/enum/properties），不引入依赖。
- *   - 执行用 Promise.race 实现超时；外部 AbortSignal 触发 CANCELLED。
- *   - 副作用工具超时/中断 → OUTCOME_UNKNOWN（禁止自动重试）。
- *   - 输出超预算 → 截断 + 全文落 artifacts + 标记可回读。
- * 【与谁关联】被 core/loop 调用；具体工具由 tools/fs.mjs、tools/terminal.mjs 注册进来自。
+ *   - 执行用 Promise.race 三方竞速：handler / 超时 / 取消信号。取消必须能让 for-await 的调用方立刻返回，
+ *     同时由 handler 自己负责回收子进程（terminal 已实现）。
+ *   - 副作用工具超时或被取消 → OUTCOME_UNKNOWN（禁止自动重试）。
+ *   - 输出超预算 → 截断 + 全文按 sha256 落 artifacts（同内容只落一次，缺陷 D3 修复）+ 标记可回读。
+ * 【与谁关联】被 core/loop 调用；具体工具由 tools/fs.mjs、tools/terminal.mjs 注册进来。
  * 【不可破坏的约定】
  *   - 任何失败都返回结构化结果，不抛裸异常给循环层。
  *   - 不完整工具调用（参数 JSON 未收全）一律拒执行。
- *   - 截断不得导致原始输出永久丢失。
+ *   - 截断不得导致原始输出永久丢失；同内容重复输出不得反复占用磁盘。
+ *   - 取消后不得继续把"成功"当成结果返回（必须如实标记 CANCELLED / OUTCOME_UNKNOWN）。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ToolOutcome, ErrorCode } from '../core/contracts.mjs';
+
+function sha256Short(text, len = 16) {
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, len);
+}
+
+function safeName(s) {
+  return String(s ?? 'tool').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+}
 
 /**
  * @param {object} o
@@ -71,33 +82,43 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     return errs;
   }
 
-  /** 输出预算：超限截断 + 全文落盘 */
+  /**
+   * 输出预算：超限截断 + 全文按内容哈希落盘。
+   * 【去重】同一内容只写一次文件，第二次直接复用 → 同一个大文件反复读不会撑爆磁盘。
+   */
   function applyOutputBudget(text, toolName) {
     const s = typeof text === 'string' ? text : String(text ?? '');
     if (s.length <= maxOutputChars) {
-      return { content: s, truncated: false, artifact: undefined };
+      return { content: s, truncated: false, artifact: undefined, dedup: false };
     }
-    fs.mkdirSync(artifactDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const file = path.join(artifactDir, `${toolName}-${stamp}.txt`);
+
+    const hash = sha256Short(s);
     let artifact;
+    let dedup = false;
     try {
-      fs.writeFileSync(file, s, 'utf8');
+      fs.mkdirSync(artifactDir, { recursive: true });
+      const file = path.join(artifactDir, `${safeName(toolName)}-${hash}.txt`);
+      if (fs.existsSync(file)) {
+        dedup = true;
+      } else {
+        fs.writeFileSync(file, s, 'utf8');
+      }
       artifact = file;
     } catch {
       artifact = undefined;
     }
+
     const head = s.slice(0, maxOutputChars);
     const marker = `\n…[已截断：共 ${s.length} 字符，仅显示前 ${maxOutputChars}` +
-      `${artifact ? `；完整输出见 artifact，可用 read_tool_output 回读` : '；完整输出保存失败'}]`;
-    return { content: head + marker, truncated: true, artifact };
+      `${artifact ? `；完整输出见 artifact ${path.basename(artifact)}，可用 read_tool_output 按 range 回读` : '；完整输出保存失败'}]`;
+    return { content: head + marker, truncated: true, artifact, dedup };
   }
 
   /**
    * 执行一次工具调用。
    * @param {{id:string,name:string,arguments:object,complete?:boolean,rawArguments?:string}} call
    * @param {{ workspace:object, signal?:AbortSignal, log?:Function }} ctx
-   * @returns {Promise<{toolCallId:string,name:string,outcome:string,content:string,artifact?:string,truncated?:boolean,error?:object,durationMs:number}>}
+   * @returns {Promise<{toolCallId:string,name:string,outcome:string,content:string,artifact?:string,truncated?:boolean,dedup?:boolean,error?:object,durationMs:number}>}
    */
   async function execute(call, ctx = {}) {
     const started = performance.now();
@@ -108,6 +129,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       content: extra.content ?? '',
       artifact: extra.artifact,
       truncated: extra.truncated ?? false,
+      dedup: extra.dedup ?? false,
       error: extra.error,
       durationMs: Math.round(performance.now() - started),
     });
@@ -138,7 +160,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       });
     }
 
-    // 4) 执行（超时 + 取消）
+    // 4) 执行前已被取消 → 不要启动任何副作用
     if (ctx.signal?.aborted) {
       return done(ToolOutcome.NOT_STARTED, {
         content: '工具未执行：调用已被取消。',
@@ -148,24 +170,52 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
 
     const timeoutMs = def.timeoutMs;
     let timer;
+    let onAbort;
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error('TOOL_TIMEOUT'), { __timeout: true })), timeoutMs);
+    });
+    // 取消竞速：handler 可能长时间不返回（如命令仍在跑），必须让调用方立刻拿到结果
+    const abortPromise = new Promise((_, reject) => {
+      if (!ctx.signal) return; // 无信号则永不定局
+      onAbort = () => reject(Object.assign(new Error('TOOL_ABORTED'), { __aborted: true }));
+      ctx.signal.addEventListener('abort', onAbort, { once: true });
     });
 
     try {
       const result = await Promise.race([
         Promise.resolve(def.handler(call.arguments, { ...ctx, workspace: ctx.workspace })),
         timeoutPromise,
+        abortPromise,
       ]);
+      // handler 主动拒绝（权限策略）→ FAILED + TOOL_DENIED，且必须保证没有产生副作用
+      if (result?.denied) {
+        return done(ToolOutcome.FAILED, {
+          content: result.content ?? '工具被权限策略拒绝。',
+          error: { code: ErrorCode.TOOL_DENIED, message: '被权限策略拒绝，未执行' },
+        });
+      }
+      // handler 自己也可能标记取消（命令被终止）→ 不能当成功
+      if (result?.cancelled || result?.timedOut) {
+        const outcome = def.sideEffect ? ToolOutcome.OUTCOME_UNKNOWN : ToolOutcome.CANCELLED;
+        const budgeted = applyOutputBudget(result?.content ?? '', def.name);
+        return done(outcome, {
+          content: budgeted.content,
+          artifact: budgeted.artifact,
+          truncated: budgeted.truncated,
+          dedup: budgeted.dedup,
+          error: { code: result.timedOut ? ErrorCode.TOOL_TIMEOUT : ErrorCode.CANCELLED, message: '执行被中断' },
+        });
+      }
       const raw = result?.content ?? '';
       const budgeted = applyOutputBudget(raw, def.name);
       return done(ToolOutcome.COMPLETED, {
         content: budgeted.content,
         artifact: result?.artifact ?? budgeted.artifact,
         truncated: budgeted.truncated || Boolean(result?.artifact),
+        dedup: budgeted.dedup,
       });
     } catch (e) {
-      // 副作用工具超时：可能已部分生效 → OUTCOME_UNKNOWN，禁止自动重试
+      // 副作用工具超时/取消：可能已部分生效 → OUTCOME_UNKNOWN，禁止自动重试
       if (e?.__timeout) {
         const outcome = def.sideEffect ? ToolOutcome.OUTCOME_UNKNOWN : ToolOutcome.FAILED;
         return done(outcome, {
@@ -175,7 +225,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
           error: { code: ErrorCode.TOOL_TIMEOUT, message: `超时 ${timeoutMs}ms`, sideEffect: def.sideEffect },
         });
       }
-      if (e?.code === ErrorCode.CANCELLED || e?.name === 'AbortError') {
+      if (e?.__aborted || e?.code === ErrorCode.CANCELLED || e?.name === 'AbortError') {
         return done(def.sideEffect ? ToolOutcome.OUTCOME_UNKNOWN : ToolOutcome.CANCELLED, {
           content: def.sideEffect
             ? '工具被取消，可能已部分生效，结果未知；请核验后再决定。'
@@ -189,6 +239,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       });
     } finally {
       clearTimeout(timer);
+      if (onAbort) ctx.signal?.removeEventListener?.('abort', onAbort);
     }
   }
 

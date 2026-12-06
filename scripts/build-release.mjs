@@ -1,0 +1,277 @@
+/**
+ * 【做什么】绿色发行构建：把仓库源码 + 内置 Node 运行时 + 启动脚本组装成一个"解压即用"的发行包，
+ *   并在构建结束时**自检**（用内置运行时、清空 PATH、模型离线的情况下启动一次）。
+ * 【为什么存在】WO-002 §2.1/§2.2 要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
+ *   没有可重复的构建脚本，"绿色发行"就只是一次性手工操作，下次就不可复现。
+ * 【如何实现】
+ *   1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
+ *   2. 复制 process.execPath（或 FEATHER_NODE_BIN）→ runtime/node/node.exe，并写 SHA256SUMS
+ *   3. 复制 release/ 下的启动脚本与中文提示（.cmd 保持纯 ASCII，避免代码页乱码）
+ *   4. 写便携标记、释放初始 config/data/logs/licenses、写 release-manifest.json
+ *   5. 自检：内置 node --version；app doctor（PATH 只剩 System32、模型端点指向死端口）
+ * 【与谁关联】读取 package.json / release/* / runtime/appRoot.mjs 的便携标记约定；
+ *   产物被 scripts/acceptance 的绿色启动用例直接使用。
+ * 【不可破坏的约定】
+ *   - 绝不把 工作用/、docs/internal/、docs/audits/、tmp/、tests/.tmp/、.feather/ 打进发行包。
+ *   - 绝不把任何 apiKey 写进发行包。
+ *   - 自检失败必须非零退出，不得"构建成功但跑不起来"。
+ *   - 输出目录必须位于 dist/ 之下，删除前必须校验前缀，防止误删。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { copyDir, dirStats } from './lib/fsx.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+const version = pkg.version ?? '0.0.0';
+
+const APP_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime'];
+
+function log(msg) { process.stdout.write(`${msg}\n`); }
+function fail(msg) { process.stderr.write(`\n[构建失败] ${msg}\n`); process.exit(1); }
+
+/**
+ * 步骤追踪：同时写 stdout 与 dist/build-trace.log。
+ * 【为什么需要】构建在 Windows 上可能因杀毒/索引/权限被"静默终止"（进程直接消失，异常来不及打印），
+ *   没有落盘追踪就完全不知道断在哪一步。这条日志在 CI 里同样有用。
+ */
+const traceFile = path.join(repoRoot, 'dist', 'build-trace.log');
+function step(name) {
+  const line = `${new Date().toISOString()} ${name}`;
+  try {
+    fs.mkdirSync(path.dirname(traceFile), { recursive: true });
+    fs.appendFileSync(traceFile, `${line}\n`, 'utf8');
+  } catch { /* 追踪失败不得影响构建 */ }
+  process.stdout.write(`  · ${name}\n`);
+}
+
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function gitHead() {
+  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : 'unknown';
+}
+
+// ── 0. 预检
+const nodeBin = process.env.FEATHER_NODE_BIN || process.execPath;
+if (!fs.existsSync(nodeBin)) fail(`内置运行时来源不存在: ${nodeBin}`);
+const nodeLicenseSrc = path.join(path.dirname(nodeBin), 'LICENSE');
+if (!fs.existsSync(nodeLicenseSrc)) fail(`找不到 Node 许可证文件: ${nodeLicenseSrc}`);
+
+const outName = `Northrealm-Feather-${version}-win-x64`;
+const distRoot = path.join(repoRoot, 'dist');
+const outDir = path.join(distRoot, outName);
+
+// ── 1. 清理（严格限制在 dist/<outName> 之下）
+if (fs.existsSync(outDir)) {
+  const guardOk = outDir.startsWith(distRoot + path.sep) && path.basename(outDir) === outName;
+  if (!guardOk) fail(`拒绝删除可疑路径: ${outDir}`);
+  fs.rmSync(outDir, { recursive: true, force: true });
+}
+fs.mkdirSync(outDir, { recursive: true });
+
+// ── 2. 复制 app
+step('复制应用源码');
+const appDir = path.join(outDir, 'app');
+fs.mkdirSync(appDir, { recursive: true });
+for (const d of APP_DIRS) {
+  const src = path.join(repoRoot, d);
+  if (!fs.existsSync(src)) fail(`缺少源码目录: ${d}`);
+  copyDir(src, path.join(appDir, d));
+  step(`  已复制 ${d}/`);
+}
+fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(appDir, 'package.json'));
+
+step('复制内置运行时');
+const nodeDir = path.join(outDir, 'runtime', 'node');
+fs.mkdirSync(nodeDir, { recursive: true });
+const nodeDst = path.join(nodeDir, 'node.exe');
+fs.copyFileSync(nodeBin, nodeDst);
+fs.copyFileSync(nodeLicenseSrc, path.join(nodeDir, 'LICENSE'));
+const nodeSha = sha256File(nodeDst);
+const nodeVer = spawnSync(nodeDst, ['--version'], { encoding: 'utf8' }).stdout?.trim() ?? 'unknown';
+fs.writeFileSync(
+  path.join(nodeDir, 'SHA256SUMS.txt'),
+  [
+    `# Northrealm Feather · bundled runtime`,
+    `# source: ${nodeBin}`,
+    `# version: ${nodeVer}`,
+    `# license: MIT (see LICENSE in this directory)`,
+    `${nodeSha}  node.exe`,
+    '',
+  ].join('\n'),
+  'utf8',
+);
+
+step('复制启动脚本与提示');
+for (const f of ['Start.cmd', 'Doctor.cmd']) {
+  const src = path.join(repoRoot, 'release', f);
+  if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
+  fs.copyFileSync(src, path.join(outDir, f));
+}
+copyDir(path.join(repoRoot, 'release', 'messages'), path.join(outDir, 'messages'));
+fs.copyFileSync(path.join(repoRoot, 'release', 'README.txt'), path.join(outDir, 'README.txt'));
+
+// ── 5. 初始配置 / 数据 / 日志 / 许可证
+const cfgDir = path.join(outDir, 'config');
+fs.mkdirSync(cfgDir, { recursive: true });
+fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.example.json'));
+fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.json'));
+for (const d of ['data', 'logs', 'licenses']) fs.mkdirSync(path.join(outDir, d), { recursive: true });
+
+fs.writeFileSync(
+  path.join(outDir, 'licenses', 'THIRD-PARTY-NOTICES.md'),
+  [
+    '# Third-party notices',
+    '',
+    'Northrealm Feather ships one third-party binary: the Node.js runtime.',
+    '',
+    '## Node.js',
+    '',
+    `- Version: ${nodeVer}`,
+    '- License: MIT',
+    `- SHA256: ${nodeSha}`,
+    '- License text: runtime/node/LICENSE',
+    '',
+    'No other third-party runtime, library or service is bundled.',
+    'The Feather application code itself has zero npm dependencies.',
+    '',
+    '## Note on the model service',
+    '',
+    'A model inference service (local or cloud) is a **user-provided external capability**,',
+    'not a dependency of the program. Feather starts and remains usable when it is offline.',
+    '',
+  ].join('\n'),
+  'utf8',
+);
+
+// 便携标记：运行时靠它在"发行包根"与"开发仓库根"之间做出正确判断
+fs.writeFileSync(path.join(outDir, 'Northrealm-Feather.portable'), `version=${version}\n`, 'utf8');
+
+// ── 6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
+const verify = [];
+function check(name, fn) {
+  try {
+    const detail = fn();
+    verify.push({ name, ok: true, detail });
+    log(`  ✅ ${name} — ${detail}`);
+  } catch (e) {
+    verify.push({ name, ok: false, detail: e.message });
+    log(`  ❌ ${name} — ${e.message}`);
+  }
+}
+
+log('\n[自检]');
+const cleanEnv = {
+  ...process.env,
+  PATH: 'C:\\Windows\\System32',        // 故意不含任何 Node 安装目录
+  FEATHER_HOME: outDir,
+  FEATHER_MODEL: '',                    // 不预设模型
+  FEATHER_BASE: 'http://127.0.0.1:1/v1',// 指向必然不通的端口 = 模型离线
+  FEATHER_LANG: 'zh',
+};
+
+check('内置运行时版本', () => {
+  const r = spawnSync(nodeDst, ['--version'], { encoding: 'utf8', env: cleanEnv });
+  if (r.status !== 0) throw new Error(`退出码 ${r.status}`);
+  return r.stdout.trim();
+});
+
+check('CLI 可启动（清空 PATH + 模型离线）', () => {
+  const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), '--version'], { encoding: 'utf8', env: cleanEnv });
+  if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${r.stderr?.slice(0, 200)}`);
+  const out = `${r.stdout || ''}`.trim().split('\n')[0];
+  if (!out.includes(version)) throw new Error(`输出不含版本号: ${out}`);
+  return out;
+});
+
+check('doctor 在模型离线时仍正常退出', () => {
+  const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], { encoding: 'utf8', env: cleanEnv });
+  if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${r.stderr?.slice(0, 300)}`);
+  if (!/不可达|unreachable/.test(r.stdout)) throw new Error('未如实报告模型服务不可达');
+  if (!/程序根|Program home/.test(r.stdout)) throw new Error('未输出程序根');
+  if (!r.stdout.includes(outDir)) throw new Error('程序根未指向发行包目录（可能是 cwd 推导）');
+  return '已如实报告离线，且程序根 = 发行包根';
+});
+
+check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
+  // 关键：必须去掉 FEATHER_HOME，否则来源就是 env，测不到便携标记这条路径
+  const envNoHome = { ...cleanEnv };
+  delete envNoHome.FEATHER_HOME;
+  const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], {
+    encoding: 'utf8',
+    env: envNoHome,
+    cwd: 'C:\\Windows',
+  });
+  if (r.status !== 0) throw new Error(`退出码 ${r.status}`);
+  if (!/portable-marker/.test(r.stdout)) throw new Error(`来源不是 portable-marker: ${(r.stdout || '').split('\n')[0]}`);
+  if (!r.stdout.includes(outDir)) throw new Error('程序根未指向发行包');
+  return 'source=portable-marker（未设 FEATHER_HOME，从 cwd=C:\\Windows 启动）';
+});
+
+check('Start.cmd 经 cmd.exe 真实启动', () => {
+  const r = spawnSync('cmd', ['/c', path.join(outDir, 'Start.cmd'), '--version'], {
+    encoding: 'utf8',
+    env: cleanEnv,
+    cwd: 'C:\\Windows',
+  });
+  if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${(r.stderr || r.stdout || '').slice(0, 200)}`);
+  const text = `${r.stdout || ''}`;
+  if (!text.includes(version)) throw new Error(`输出未包含版本 ${version}: ${text.slice(0, 120)}`);
+  if (!/北境灵羽/.test(text)) throw new Error('中文输出未正确显示（代码页处理失败）');
+  return '退出码 0，中文显示正常';
+});
+
+check('数据目录跟随程序而非 cwd', () => {
+  const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], {
+    encoding: 'utf8',
+    env: cleanEnv,
+    cwd: 'C:\\Windows',
+  });
+  const expect = path.join(outDir, 'data');
+  if (!r.stdout.includes(expect)) throw new Error(`数据目录不是 ${expect}`);
+  return expect;
+});
+
+// ── 7. 清单
+const stats = dirStats(outDir);
+const manifest = {
+  product: 'Northrealm Feather',
+  productZh: '北境灵羽',
+  version,
+  platform: 'win-x64',
+  builtAt: new Date().toISOString(),
+  gitHead: gitHead(),
+  runtime: {
+    kind: 'bundled-node',
+    version: nodeVer,
+    source: nodeBin,
+    sha256: nodeSha,
+    license: 'MIT',
+  },
+  entry: { start: 'Start.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs' },
+  homeMarker: 'Northrealm-Feather.portable',
+  files: stats.files,
+  bytes: stats.bytes,
+  verification: verify,
+  zeroNpmDependencies: true,
+  requiresInstall: false,
+};
+fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+// ── 8. 汇总
+const failed = verify.filter((v) => !v.ok);
+log(`\n发行包: ${outDir}`);
+log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);
+log(`运行时: ${nodeVer} · sha256 ${nodeSha.slice(0, 16)}…`);
+if (failed.length) {
+  log(`\n自检失败 ${failed.length} 项 —— 构建不通过`);
+  process.exit(1);
+}
+log('自检全部通过\n');

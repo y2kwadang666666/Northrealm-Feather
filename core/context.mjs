@@ -12,8 +12,41 @@
  *   - system 提示词必须逐字节稳定（KV Cache 前缀复用依赖此点）。
  */
 
-import { estimateMessages, estimateText, estimateTools, computeBudget, planTrim } from './budget.mjs';
-import { FeatherError, ErrorCode } from './contracts.mjs';
+import crypto from 'node:crypto';
+import { estimateMessages, estimateText, estimateTools, computeBudget, planTrim, CHARS_PER_TOKEN } from './budget.mjs';
+import { FeatherError, ErrorCode, TokenSource } from './contracts.mjs';
+
+const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（标记本身也要占位置）
+
+/**
+ * 消除"可证明重复"的工具结果（WO-002 P4.5）。
+ * 【何时安全】仅当内容完全一致（sha256 相同）且**更早一份仍在本次上下文里**时，才可折叠。
+ *   因为裁剪先于折叠执行，所以被保留的第一份一定还在，引用不会指向已消失的内容。
+ * 【协议安全】保留 tool_call_id 与消息顺序，只缩短 content —— 不破坏 call/result 配对。
+ * 【不做的事】不判断"路径相同所以内容过时"（那是猜测，不是证明）。
+ * @returns {{ messages: Array, savedChars: number, collapsed: number }}
+ */
+function dedupeToolResults(messages) {
+  const seen = new Map();
+  let savedChars = 0;
+  let collapsed = 0;
+  const out = messages.map((m) => {
+    if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < DEDUPE_MIN_CHARS) return m;
+    const h = crypto.createHash('sha256').update(m.content).digest('hex');
+    if (seen.has(h)) {
+      savedChars += m.content.length;
+      collapsed += 1;
+      return {
+        ...m,
+        content: `[与本次上下文中更早的同一次读取结果完全相同，已省略 ${m.content.length} 字符；` +
+          `需要重看请用同一个 tool 重新读取并指定范围]`,
+      };
+    }
+    seen.set(h, true);
+    return m;
+  });
+  return { messages: out, savedChars, collapsed };
+}
 
 /**
  * @param {object} o
@@ -79,7 +112,9 @@ export function buildContext({
     }
   }
 
-  const finalMessages = [{ role: 'system', content: systemPrompt }, ...kept];
+  // 裁剪之后再折叠重复：保证"被保留的第一份"一定还在上下文里，不会指向已裁掉的内容
+  const deduped = dedupeToolResults(kept);
+  const finalMessages = [{ role: 'system', content: systemPrompt }, ...deduped.messages];
   const finalTok = estimateMessages(finalMessages);
 
   return {
@@ -87,11 +122,17 @@ export function buildContext({
     trimmed,
     budget: {
       ...budget0,
-      history: estimateMessages(kept),
+      history: estimateMessages(deduped.messages),
       finalTotal: finalTok,
       droppedUnits,
       droppedTokens,
       trimmed,
+      // 重复治理证据（P4.5）：折叠了几条、省了多少字符与 token
+      dedupedMessages: deduped.collapsed,
+      dedupSavedChars: deduped.savedChars,
+      dedupSavedTokens: Math.ceil(deduped.savedChars / CHARS_PER_TOKEN),
+      // 明确标注：以上 token 全部是本端估算，不是后端实测（不得混用）
+      tokenSource: TokenSource.ESTIMATED,
     },
   };
 }
