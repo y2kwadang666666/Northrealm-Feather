@@ -167,3 +167,16 @@ Feather의 가치는 "더 똑똑한 모델"이 아니라, **모델이 이미 가
 **제한된 연산력, 무한한 상상력.**
 
 </div>
+
+---
+
+## Green release (portable, zero-install)
+
+**Unzip. Double-click `Start.cmd`. That is the entire installation.**
+
+No `npm install`, no Python, no Java, no database server, no daemon, no container, no admin rights,
+no PATH changes, no registry writes. Feather bundles its own pinned Node.js runtime and derives every
+path from **where the program lives** — so it runs from a Chinese path, a path with spaces, another
+drive, or any working directory, and keeps its config and history when the folder is moved.
+There are **zero third-party application dependencies**, and the program still starts when the
+model service is offline.
