@@ -548,6 +548,74 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── API: 读取工作空间文件（NRF-WO-009-D 文件工作区）──
+    // 路径经 workspace 守卫（Fail-Closed），只允许读取 workspace 内的文件。
+    // 前端标签页打开文件时调用；返回原始文本 + 文件元信息。
+    if (pathname === '/api/file' && req.method === 'GET') {
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        json(res, 400, { error: 'path required' });
+        return;
+      }
+      const guard = createWorkspaceGuard(WORKSPACE);
+      let abs;
+      try {
+        abs = guard.resolve(filePath);
+      } catch (e) {
+        json(res, 403, { error: e.message || 'path denied' });
+        return;
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        json(res, 404, { error: 'file not found' });
+        return;
+      }
+      const stat = fs.statSync(abs);
+      if (stat.size > 2 * 1024 * 1024) {
+        json(res, 413, { error: `file too large (${stat.size}B > 2MB)` });
+        return;
+      }
+      const content = fs.readFileSync(abs, 'utf8');
+      json(res, 200, {
+        path: guard.relative(abs),
+        name: path.basename(abs),
+        size: stat.size,
+        mtime: stat.mtimeMs,
+        content,
+      });
+      return;
+    }
+
+    // ── API: 工作空间目录列表（NRF-WO-009-D 文件入口）──
+    if (pathname === '/api/directory' && req.method === 'GET') {
+      const dirPath = url.searchParams.get('path') || '.';
+      const guard = createWorkspaceGuard(WORKSPACE);
+      let abs;
+      try {
+        abs = guard.resolve(dirPath);
+      } catch (e) {
+        json(res, 403, { error: e.message || 'path denied' });
+        return;
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+        json(res, 404, { error: 'directory not found' });
+        return;
+      }
+      const entries = fs.readdirSync(abs, { withFileTypes: true })
+        .filter((e) => !e.name.startsWith('.'))
+        .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+        .slice(0, 200)
+        .map((e) => {
+          const full = path.join(abs, e.name);
+          let size = null;
+          if (!e.isDirectory()) {
+            try { size = fs.statSync(full).size; } catch { /* ignore */ }
+          }
+          return { name: e.name, isDir: e.isDirectory(), size };
+        });
+      json(res, 200, { path: guard.relative(abs), entries });
+      return;
+    }
+
     // ── 404 ──
     json(res, 404, { error: 'not found' });
   } catch (e) {
