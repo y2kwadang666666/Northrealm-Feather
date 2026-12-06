@@ -16,7 +16,7 @@
 // 不再各自硬编码默认端口。端点只来自 FEATHER_BASE / config/feather.json；
 // 两者都无时明确提示需要配置，而不是静默落到某个猜测端口（§3.1 禁止自行猜测端口）。
 // 见 NRF-WO-007 §P10.5：不得因探测失败就判模型假死，必须用产品实际调用链端点探测。
-import { resolveModelConfig } from './model-config.mjs';
+import { resolveModelConfig } from '../runtime/model-config.mjs';
 
 const mc = resolveModelConfig({ allowDefault: false });
 if (!mc.configured) {

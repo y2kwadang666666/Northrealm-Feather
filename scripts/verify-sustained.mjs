@@ -46,7 +46,7 @@ function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `feather-sust-$
 
 /** 探测模型是否在线（§3.1 统一配置来源，用产品实际调用链，非 curl） */
 async function modelBase() {
-  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return null;
   const r = await probeModels(mc.baseURL, 4000);

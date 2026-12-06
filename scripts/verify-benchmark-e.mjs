@@ -52,7 +52,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 
 async function modelAvailable() {
   // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
-  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
   const r = await probeModels(mc.baseURL, 4000);

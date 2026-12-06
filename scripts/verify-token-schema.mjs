@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { resolveModelConfig, probeModels } from './model-config.mjs';
+import { resolveModelConfig, probeModels } from '../runtime/model-config.mjs';
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const { chatStream, toOpenAITools } = await import('../models/gateway.mjs');

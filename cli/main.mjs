@@ -26,7 +26,7 @@ import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool } from '../core/task.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
-import { resolveModelConfig } from '../scripts/model-config.mjs';
+import { resolveModelConfig } from '../runtime/model-config.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 

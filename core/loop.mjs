@@ -669,12 +669,15 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
   session.events.append('task.created', { task: { ...task } });
   onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
 
-  // 用户目标作为第一条 user 消息（若会话中尚无）
-  if (!session.messages.some((m) => m.role === 'user')) {
-    const userMsg = { role: 'user', content: goal };
-    session.messages.push(userMsg);
-    session.events.append('message', { message: userMsg });
-  }
+  // 用户目标作为 user 消息。
+  // 【NRF-WO-007-B §P2.4 根因修复】旧实现只在 session 没有任何 user 消息时才添加 goal，
+  //   导致同一 session 连续调用 runTask 时（多轮任务），第二轮及之后的 goal 不被添加，
+  //   模型持续看到第一轮的目标，持续回答第一轮的答案（C2 连续计算 1/5 失败的根因）。
+  //   修复：每次 runTask 调用都添加一条新的 user 消息（当前 goal），模型看到最新的用户指令。
+  //   第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
+  const userMsg = { role: 'user', content: goal };
+  session.messages.push(userMsg);
+  session.events.append('message', { message: userMsg });
 
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
 
