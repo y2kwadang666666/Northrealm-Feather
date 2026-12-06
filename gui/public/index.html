@@ -8,49 +8,183 @@
 </head>
 <body>
 <div id="app">
+  <!-- ── A. 左侧会话导航栏 ── -->
   <aside id="sidebar">
     <div class="sidebar-header">
-      <h1>Feather</h1>
-      <button id="btn-new-session" title="新建会话">＋</button>
+      <div class="sidebar-brand">
+        <div class="brand-icon">F</div>
+        <div class="brand-text">
+          <div class="brand-name">Feather</div>
+          <div class="brand-sub" id="brand-model"></div>
+        </div>
+      </div>
+      <button id="btn-collapse" class="icon-btn" title="Collapse">&#8592;</button>
     </div>
-    <div id="session-list"></div>
+    <div class="sidebar-actions">
+      <button id="btn-new-session" class="btn-primary btn-new">
+        <span class="btn-icon">+</span>
+        <span id="btn-new-session-label">New Chat</span>
+      </button>
+      <div class="search-box">
+        <input id="session-search" type="text" placeholder="Search sessions…" autocomplete="off">
+      </div>
+    </div>
+    <div id="session-list" class="session-list"></div>
     <div class="sidebar-footer">
-      <button id="btn-lang" title="Switch Language">EN</button>
-      <button id="btn-settings" title="设置">⚙ 设置</button>
-      <button id="btn-theme" title="切换主题">◐</button>
+      <div class="footer-model">
+        <span id="conn-status" class="conn-status"></span>
+      </div>
+      <div class="footer-btns">
+        <button id="btn-lang" class="icon-btn" title="Switch Language">EN</button>
+        <button id="btn-theme" class="icon-btn" title="Toggle Theme">&#9681;</button>
+        <button id="btn-settings" class="icon-btn" title="Settings">&#9881;</button>
+      </div>
     </div>
   </aside>
+
+  <!-- ── B. 中央对话工作区 ── -->
   <main id="main">
     <header id="chat-header">
-      <span id="model-badge"></span>
-      <span id="conn-status" class="conn-status"></span>
+      <div class="chat-header-left">
+        <div class="top-logo">F</div>
+        <span id="session-title" class="session-title">New Chat</span>
+        <span id="model-badge" class="model-badge"></span>
+      </div>
+      <div class="chat-header-right">
+        <span id="conn-status-main" class="conn-status"></span>
+      </div>
     </header>
+
     <div id="task-status" class="task-status"></div>
-    <div id="chat-messages"></div>
+
+    <div id="chat-messages" class="chat-messages">
+      <div class="empty-state" id="empty-state">
+        <div class="empty-icon">F</div>
+        <div class="empty-title">Northrealm Feather</div>
+        <div class="empty-sub">Type a message to start. Enter to send, Shift+Enter for newline.</div>
+      </div>
+    </div>
+
+    <!-- ── C. 底部输入区域 ── -->
     <div id="input-area">
-      <textarea id="chat-input" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" rows="3"></textarea>
-      <div id="input-actions">
-        <button id="btn-send" disabled>发送</button>
-        <button id="btn-stop" disabled>停止</button>
+      <div id="input-wrap" class="input-wrap">
+        <div id="attachment-hint" class="attachment-hint hidden">
+          <span class="attach-icon">&#128206;</span>
+          <span class="attach-text">Attachments coming soon</span>
+        </div>
+        <textarea id="chat-input" placeholder="Type a message… (Enter to send, Shift+Enter for newline)" rows="1"></textarea>
+        <div class="input-bar">
+          <button id="btn-attach" class="icon-btn" title="Attach file">
+            <svg width="17" height="17" viewBox="0 0 17 17" fill="none">
+              <path d="M11.5 5.5L6 11a2.1 2.1 0 003 3l5.5-5.5a3.5 3.5 0 00-5-5L4 9a5 5 0 007 7l4-4"
+                    stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <div class="input-bar-right">
+            <span id="model-indicator" class="model-indicator"></span>
+            <button id="btn-stop" class="btn-stop" disabled title="Stop">
+              <svg width="14" height="14" viewBox="0 0 14 14"><rect width="14" height="14" rx="2" fill="currentColor"/></svg>
+            </button>
+            <button id="btn-send" class="btn-send" disabled title="Send">
+              <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 8l12-6-4 6 4 6z" fill="currentColor"/></svg>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </main>
 </div>
-<div id="settings-panel" class="hidden">
-  <div class="settings-content">
-    <h2 id="model-settings-title">模型设置</h2>
-    <div id="model-list"></div>
-    <div class="setting-row">
-      <label id="active-model-label">当前模型:</label>
-      <select id="select-model"></select>
+
+<!-- ── D. 独立模型设置面板 ── -->
+<div id="settings-overlay" class="settings-overlay hidden">
+  <div id="settings-panel" class="settings-panel">
+    <div class="settings-header">
+      <h2 id="model-settings-title">Settings</h2>
+      <button id="btn-close-settings" class="icon-btn" title="Close">&times;</button>
     </div>
-    <div class="setting-row">
-      <button id="btn-test-conn">测试连接</button>
-      <span id="test-result"></span>
+    <div class="settings-body">
+      <!-- 模型管理 -->
+      <section class="settings-section">
+        <h3 class="settings-section-title">Models</h3>
+        <div id="model-list" class="model-list"></div>
+        <div class="setting-row">
+          <label id="active-model-label">Active</label>
+          <select id="select-model" class="select"></select>
+        </div>
+        <div class="setting-actions">
+          <button id="btn-add-model" class="btn-secondary">+ Add Model</button>
+          <button id="btn-test-conn" class="btn-secondary">Test Connection</button>
+          <span id="test-result" class="test-result"></span>
+        </div>
+      </section>
+
+      <!-- 偏好设置 -->
+      <section class="settings-section">
+        <h3 class="settings-section-title">Preferences</h3>
+        <div class="setting-row">
+          <label id="pref-lang-label">Language</label>
+          <select id="pref-lang" class="select">
+            <option value="zh">中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label id="pref-theme-label">Theme</label>
+          <select id="pref-theme" class="select">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label id="pref-steps-label">Max Steps</label>
+          <input id="pref-steps" type="number" min="1" max="100" class="input-number" value="12">
+        </div>
+      </section>
     </div>
-    <button id="btn-close-settings">关闭</button>
   </div>
 </div>
+
+<!-- ── E. 模型编辑模态框 ── -->
+<div id="model-edit-overlay" class="modal-overlay hidden">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="model-edit-title">Add Model</h3>
+      <button id="btn-close-model-edit" class="icon-btn">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="model-edit-idx">
+      <div class="form-row">
+        <label>Name</label>
+        <input id="model-edit-name" type="text" placeholder="e.g. Qwen4 Local" class="input">
+      </div>
+      <div class="form-row">
+        <label>Base URL</label>
+        <input id="model-edit-base" type="text" placeholder="http://127.0.0.1:8080" class="input">
+      </div>
+      <div class="form-row">
+        <label>Model ID</label>
+        <input id="model-edit-modelid" type="text" placeholder="qwen4" class="input">
+      </div>
+      <div class="form-row">
+        <label>API Key</label>
+        <input id="model-edit-key" type="password" placeholder="(optional)" class="input">
+      </div>
+      <div class="form-row">
+        <label>Context Window</label>
+        <input id="model-edit-ctx" type="number" min="2048" max="1000000" value="32768" class="input">
+      </div>
+      <div class="form-row">
+        <label>Max Output Tokens</label>
+        <input id="model-edit-out" type="number" min="256" max="131072" value="4096" class="input">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-cancel-model" class="btn-secondary">Cancel</button>
+      <button id="btn-save-model" class="btn-primary">Save</button>
+    </div>
+  </div>
+</div>
+
 <script src="/static/app.js"></script>
 </body>
 </html>
