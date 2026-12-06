@@ -91,9 +91,14 @@ export function createSessionStore(dataDir) {
       }
     }
 
-    // 崩溃恢复：上次还在跑的任务，现在不可能还在跑
+    // 崩溃恢复（NRF-WO-009 P1 修复）：
+    //   RUNNING  → INTERRUPTED（进程退出时正在跑的任务）
+    //   WAITING  → 保持 WAITING（等待模型服务恢复的任务，不应被强转 INTERRUPTED；
+    //              重启后由 GUI 启动恢复逻辑检查模型状态并决定是否自动恢复）
+    //   READY    → 不处理
+    //   终态     → 不处理
     let recoveredFrom = null;
-    if (lastTask && !isTerminal(lastTask.state) && lastTask.state !== TaskState.READY) {
+    if (lastTask && !isTerminal(lastTask.state) && lastTask.state !== TaskState.READY && lastTask.state !== TaskState.WAITING) {
       recoveredFrom = lastTask.state;
       lastTask.state = TaskState.INTERRUPTED;
       lastTask.stopReason = 'process-restart';

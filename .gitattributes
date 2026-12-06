@@ -3,6 +3,8 @@
 *.txt   text eol=crlf
 *.mjs   text eol=lf
 *.js    text eol=lf
+*.html  text eol=lf
+*.css   text eol=lf
 *.json  text eol=lf
 *.md    text eol=lf
 # 内置运行时二进制不得做任何转换
