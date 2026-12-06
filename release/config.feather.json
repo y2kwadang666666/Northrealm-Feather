@@ -1,12 +1,7 @@
 {
-  "baseURL": "http://127.0.0.1:11434/v1",
-  "apiKey": "",
-  "model": "",
-  "contextWindow": 32768,
-  "maxOutputTokens": 4096,
-  "temperature": 0,
+  "activeModel": "",
+  "models": [],
   "maxSteps": 12,
-  "requestTimeout": 120000,
   "language": "auto",
   "commandPolicy": {
     "mode": "deny-list",
