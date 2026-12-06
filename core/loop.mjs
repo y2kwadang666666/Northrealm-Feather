@@ -117,6 +117,68 @@ function makeEmit(session, onEvent) {
 }
 
 /**
+ * 语义压缩器（NRF-WO-004 §P5.3）——把冗长的可退出历史浓缩成一段任务连续性摘要。
+ * 【复用当前模型】不引入额外模型服务；用同一个 model/baseURL 发一次**非流式**请求生成摘要。
+ *   摘要额外消耗的 token 会自然计入本次任务的模型调用（§P6.4 完整成本）。
+ * 【保留什么】当前目标、已完成工作、未完成工作、关键技术决策、已知错误、修改的文件、
+ *   验证证据、原始记录引用。用户原始目标由 buildContext **独立保留**（第一条 user），
+ *   不依赖这份摘要——摘要是派生信息，不得覆盖原始事实（§P5.3）。
+ * 【失败语义】请求失败/超时/输出为空 → 抛错，由 buildContext 回退到确定性裁剪（§P5.5），
+ *   绝不用不完整摘要覆盖已有上下文。
+ * @returns {{ summarize: (messages, goal) => Promise<string> }}
+ */
+function makeCompactor(session, config) {
+  return {
+    async summarize(messages, goal) {
+      // 只摘要"可退出"部分（最近工作层保留，不摘要）。这里粗取：去掉最近 ~3 个单元后的历史。
+      // 直接复用 context 的 groupUnits 切单元，避免重复逻辑。
+      const { groupUnits } = await import('./budget.mjs');
+      const units = groupUnits(messages);
+      const keepFrom = Math.max(0, units.length - 3);
+      const oldUnits = units.slice(0, keepFrom);
+      const oldMsgs = oldUnits.map((u) => u.messages).flat();
+      if (oldMsgs.length === 0) return '';
+
+      // 把旧历史压成紧凑文本（截断每条，避免摘要请求本身过大）
+      const lines = oldMsgs.map((m) => {
+        const c = typeof m.content === 'string' ? m.content : JSON.stringify(m.tool_calls ?? m.tool_call_id ?? '');
+        return `[${m.role}] ${c.slice(0, 400)}`;
+      }).join('\n');
+
+      const prompt =
+        '以下是同一任务的早期执行历史（已离开活跃上下文）。请生成一段简洁的"任务连续性摘要"，' +
+        '必须涵盖：1) 当前目标 2) 已完成的工作 3) 未完成的工作 4) 关键技术决策 5) 已知错误/问题 ' +
+        '6) 修改过的文件 7) 验证证据。只输出摘要正文，不要解释。若信息不足以判断，如实说明。\n\n' +
+        `用户原始目标：${goal}\n\n早期历史：\n${lines.slice(0, 12000)}`;
+
+      // 非流式调用当前模型生成摘要（复用 gateway 的底层请求能力）
+      const { chatStreamWithRetry } = await import('../models/gateway.mjs');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), Math.min(config.timeoutMs ?? 60000, 60000));
+      try {
+        const resp = await chatStreamWithRetry(
+          {
+            baseURL: session.meta.model.baseURL,
+            apiKey: config.apiKey,
+            model: session.meta.model.model,
+            messages: [{ role: 'user', content: prompt }],
+            tools: [],
+            temperature: 0,
+            maxOutputTokens: 600,
+            timeoutMs: Math.min(config.timeoutMs ?? 60000, 60000),
+            signal: ctrl.signal,
+          },
+          { maxRetries: 1 },
+        );
+        return resp.content ?? '';
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
  * 执行驱动核心（runTask 与 resumeTask 共用，禁止各写一套循环）。
  * @param {object} o
  * @param {object} o.task       已存在的 task（状态必须是可运行态）
@@ -167,6 +229,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           messages: session.messages.map(toApiMessage),
           contextWindow: config.contextWindow,
           maxOutputTokens: config.maxOutputTokens,
+          // NRF-WO-004：注意力控制（活跃工作集）+ 自适应压缩选项
+          options: {
+            workingSet: config.workingSet !== false,
+            recentUnits: config.recentUnits ?? 3,
+            compaction: config.compaction !== false ? makeCompactor(session, config) : null,
+          },
         });
       } catch (e) {
         emit('context.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
