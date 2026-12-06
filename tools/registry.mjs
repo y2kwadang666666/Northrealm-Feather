@@ -108,9 +108,17 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       artifact = undefined;
     }
 
-    const head = s.slice(0, maxOutputChars);
-    const marker = `\n…[已截断：共 ${s.length} 字符，仅显示前 ${maxOutputChars}` +
-      `${artifact ? `；完整输出见 artifact ${path.basename(artifact)}，可用 read_tool_output 按 range 回读` : '；完整输出保存失败'}]`;
+    // ── NRF-WO-006 §P10.2 截断标记计入预算 ──
+    // 旧实现：head 取满 maxOutputChars 后再"追加"截断标记 → 实际回灌 =
+    //   maxOutputChars + 标记长度(~80-120 字符)，WO-005 实测 2000 预算实际 2105。
+    //   标记本身是发给模型的真实 token 成本，却不在预算内 → 预算语义是"正文上限"
+    //   而非"最终发送上限"，Context Builder 预算会低估真实发送量。
+    // 修复：预算视为"最终发送上限"——先算标记长度，head 只取
+    //   maxOutputChars - 标记长度，使 head + 标记 ≤ maxOutputChars（真正的最终上限）。
+    const marker = `\n…[已截断：共 ${s.length} 字符，仅显示前 ` +
+      `${artifact ? `${path.basename(artifact)}，可用 read_tool_output 按 range 回读` : '（完整输出保存失败）'}]`;
+    const headLen = Math.max(0, maxOutputChars - marker.length);
+    const head = s.slice(0, headLen);
     return { content: head + marker, truncated: true, artifact, dedup };
   }
 

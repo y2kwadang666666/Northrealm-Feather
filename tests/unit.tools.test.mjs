@@ -131,6 +131,35 @@ test('输出预算：超限截断 + 全文落 artifact 可回读', async () => {
   const full = fs.readFileSync(r.artifact, 'utf8');
   assert.equal(full.length >= 500, true, 'artifact 必须保留完整输出');
   assert.match(r.content, /已截断/);
+  // ── NRF-WO-006 §P10.2 截断标记计入预算：最终回灌(正文+标记)必须 ≤ maxOutputChars ──
+  // 旧实现回灌 = maxOutputChars + 标记长度(WO-005 实测 2000→2105)，标记游离在预算外，
+  //   Context Builder 会低估真实发送量。修复后预算即"最终发送上限"。
+  assert.ok(r.content.length <= 200,
+    `截断后最终回灌必须 ≤ maxOutputChars(200)，实际=${r.content.length}（标记必须计入预算，不得超出）`);
+});
+
+// ── NRF-WO-006 §P10.2 直接锁截断预算语义：不同预算值下最终回灌恒 ≤ 预算 ──
+// 旧实现回灌 = 预算 + 标记长度（WO-005 实测 2000→2105），标记游离在预算外。
+// 修复后预算即"最终发送上限"，对任意预算值 content 长度恒 ≤ maxOutputChars。
+test('applyOutputBudget：不同预算值下截断回灌恒 ≤ 预算（标记计入）', async () => {
+  for (const budget of [500, 1000, 2000]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `feather-budget-${budget}-`));
+    const artifactDir = path.join(root, '.artifacts');
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const workspace = createWorkspaceGuard(root);
+    const registry = createToolRegistry({ maxOutputChars: budget, artifactDir });
+    registerFsTools(registry);
+    const p = path.join(root, 'big.txt');
+    fs.writeFileSync(p, 'Y'.repeat(budget + 500)); // 超出预算，必触发截断
+    const r = await registry.execute(
+      { id: 'c1', name: 'read_file', arguments: { path: 'big.txt' }, complete: true },
+      { workspace, artifactDir },
+    );
+    assert.equal(r.outcome, 'COMPLETED');
+    assert.equal(r.truncated, true, `budget=${budget} 应截断`);
+    assert.ok(r.content.length <= budget,
+      `budget=${budget} 最终回灌 ${r.content.length} 必须 ≤ 预算 ${budget}（标记必须计入预算，旧实现会超出~80-120字符）`);
+  }
 });
 
 test('execute_command 返回真实退出码与输出', async () => {

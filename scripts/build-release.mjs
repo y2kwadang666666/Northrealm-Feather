@@ -88,6 +88,18 @@ for (const d of APP_DIRS) {
 }
 fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(appDir, 'package.json'));
 
+// ── NRF-WO-006 §P12 LICENSE shipped：产品许可证必须随发行包分发 ──
+// 之前发行包只带 Node 运行时的 MIT 许可证（runtime/node/LICENSE），产品自身的
+// Apache-2.0 LICENSE 没进包。开源发行包不带产品许可证 = 用户拿到代码却不知其许可条款，
+// 不符合开源分发规范。这里把仓库根的 LICENSE 复制到发行包根。
+const licenseSrc = path.join(repoRoot, 'LICENSE');
+if (fs.existsSync(licenseSrc)) {
+  fs.copyFileSync(licenseSrc, path.join(outDir, 'LICENSE'));
+  step('  已复制产品许可证 LICENSE → 发行包根');
+} else {
+  step('  ⚠ 仓库根未找到 LICENSE，发行包将不含产品许可证');
+}
+
 step('复制内置运行时');
 const nodeDir = path.join(outDir, 'runtime', 'node');
 fs.mkdirSync(nodeDir, { recursive: true });
