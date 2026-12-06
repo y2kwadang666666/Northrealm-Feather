@@ -10,6 +10,17 @@
 
 </div>
 
+<p>
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-%3E%3D22-purple.svg">
+  <img alt="Dependencies" src="https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg">
+  <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
+  <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
+  <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
+</p>
+
+<div align="center">
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
 ---
@@ -25,38 +36,49 @@
 - **任务分层**：把复杂工作拆成子任务，在相互隔离的上下文中执行，让单一窗口不被无关细节占满。子任务继承父任务的权限、取消信号与预算，并把结果回传给父任务。
 - **注意力控制**：每次模型请求都经过统一的上下文构建器，执行 Token 预算、保护用户目标与约束、折叠重复的工具输出；只有在确定性裁剪无法满足预算时，才回退到语义摘要。
 - **可靠执行**：七态任务模型、副作用安全恢复（未结算的工具调用绝不盲目重放）、取消时终止子进程树、命令策略在运行前拒绝危险命令。
+- **模型服务韧性**：灵羽把模型服务视为可来可去的外部能力。本地模型服务短暂离线时，运行中的任务进入等待状态而非失败；服务以有限退避重新探测，恢复后任务自动继续。连接失败不会拖垮整个程序。
+- **网页聊天界面**：内置聊天 GUI（Node HTTP + 服务端事件流），提供会话管理、流式响应、实时工具状态、模型连接状态与深浅色主题——无 Electron、无框架、无登录。
+- **多模型配置**：可配置多个模型端点并在运行时切换。当前模型、连接状态与能力在 CLI 与 GUI 间共享。
 - **会话持久化**：会话以追加式事件日志存储；任务中断后可恢复，已完成的工作得以保留。
 - **便携部署**：单个文件夹，内置 Node.js 运行时。无安装程序、无包管理器、无需管理员权限。
 
 ## 快速开始
 
-灵羽以便携程序形式发行。下载发行包、解压，然后运行 `Start.cmd`（Windows）或 `node app/cli/main.mjs`（已装有 Node.js 22+ 时）：
+灵羽以便携程序形式发行。下载发行包、解压，然后运行 `Start-GUI.cmd` 打开网页聊天界面（浏览器 `http://127.0.0.1:3000`），或运行 `Start.cmd` 使用命令行（Windows）；已装 Node.js 22+ 时也可直接运行 `node app/cli/main.mjs`：
 
 ```
-Start.cmd doctor                       # 报告运行时、配置与可用模型
+Start-GUI.cmd                      # 在浏览器中打开网页聊天界面
+Start.cmd doctor                   # 报告运行时、配置与可用模型
 Start.cmd run "读一下 src 目录，告诉我这个项目是干什么的"
 Start.cmd run "写一个 fizzbuzz.mjs 并运行它，确认输出前 15 项"
-Start.cmd chat                         # 交互会话
-Start.cmd resume <任务号>              # 恢复被中断的任务
-Start.cmd log <会话号>                 # 查看会话事件日志
+Start.cmd chat                     # 交互会话
+Start.cmd resume <任务号>           # 恢复被中断的任务
+Start.cmd log <会话号>              # 查看会话事件日志
 ```
 
 ### 配置
 
-编辑 `config/feather.json`：
+编辑 `config/feather.json`。可定义多个模型端点并在运行时选择：
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // 模型名，以你的模型服务报告为准
-  "baseURL": "http://127.0.0.1:11434/v1",   // 任意 OpenAI 兼容端点
-  "contextWindow": 32768,              // Harness 目标的逻辑上下文窗口
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // 每任务的步数预算
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",           // "models" 中当前激活的条目
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // 任意 OpenAI 兼容端点
+      "modelId": "qwen3-8b",       // 模型名，以你的模型服务报告为准
+      "contextWindow": 32768,      // Harness 目标的逻辑上下文窗口
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                   // 每任务的步数预算
+  "language": "auto"                // "zh" | "en" | "auto"
 }
 ```
 
-`Doctor` 会列出你配置的端点所暴露的模型，便于复制准确的模型名。模型服务是用户提供的外部能力：即使它离线，灵羽仍会启动并保持可用（会话、配置、日志均可访问）。
+`Doctor` 会列出你配置的端点所暴露的模型，便于复制准确的模型名。模型服务是用户提供的外部能力：即使它离线，灵羽仍会启动并保持可用（会话、配置、日志与聊天界面均可访问），等待中的任务会在服务恢复后自动继续。
 
 ## 架构
 

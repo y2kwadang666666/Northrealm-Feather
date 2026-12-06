@@ -10,6 +10,17 @@
 
 </div>
 
+<p>
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-%3E%3D22-purple.svg">
+  <img alt="Dependencies" src="https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg">
+  <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
+  <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
+  <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
+</p>
+
+<div align="center">
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
 ---
@@ -25,38 +36,49 @@ Feather carries its own pinned Node.js runtime, has zero third-party application
 - **Task delegation.** Decomposes complex work into subtasks that run in isolated contexts, keeping a single window free of unrelated detail. Subtasks inherit the parent's permissions, cancellation signal, and budget, and report results back to the parent.
 - **Attention control.** Builds every model request through a single context builder that enforces a token budget, protects user goals and constraints, deduplicates repeated tool output, and — only when deterministic trimming is insufficient — falls back to a semantic summary.
 - **Reliable execution.** A seven-state task model, side-effect-safe recovery (an unresolved tool call is never blindly replayed), cancellation that kills the child process tree, and a command policy that rejects dangerous commands before they run.
+- **Model service resilience.** Feather treats a model service as an external capability that can come and go. When a local model server is briefly offline, a running task enters a waiting state instead of failing; the service is re-checked with bounded backoff, and the task resumes automatically once the service is back. A failed connection never takes down the application.
+- **Web chat interface.** A built-in chat GUI (Node HTTP + server-sent events) provides session management, streaming responses, live tool status, model connection status, and light/dark themes — no Electron, no framework, no login.
+- **Multi-model configuration.** Configure multiple model endpoints and switch between them at runtime. The active model, connection state, and per-model capabilities are shared between the CLI and the GUI.
 - **Session persistence.** Sessions are stored as append-only event logs; a task can be resumed after an interruption, with completed work preserved.
 - **Portable deployment.** A single folder with a bundled Node.js runtime. No installer, no package manager, no admin rights.
 
 ## Quick start
 
-Feather ships as a portable program. Download the release archive, extract it, and run `Start.cmd` (Windows) or `node app/cli/main.mjs` (if you already have Node.js 22+):
+Feather ships as a portable program. Download the release archive, extract it, and run `Start-GUI.cmd` to open the web chat interface (browser, `http://127.0.0.1:3000`), or `Start.cmd` for the command line (Windows); with Node.js 22+ installed you can also run `node app/cli/main.mjs` directly:
 
 ```
-Start.cmd doctor                       # report runtime, config, and available models
+Start-GUI.cmd                      # open the web chat interface in your browser
+Start.cmd doctor                   # report runtime, config, and available models
 Start.cmd run "Read the src/ directory and summarize what this project does"
 Start.cmd run "Write fizzbuzz.mjs, run it, and confirm the first 15 outputs"
-Start.cmd chat                         # interactive session
-Start.cmd resume <task-id>             # resume an interrupted task
-Start.cmd log <session-id>             # inspect a session's event log
+Start.cmd chat                     # interactive session
+Start.cmd resume <task-id>         # resume an interrupted task
+Start.cmd log <session-id>         # inspect a session's event log
 ```
 
 ### Configuration
 
-Edit `config/feather.json`:
+Edit `config/feather.json`. Multiple model endpoints can be defined and selected at runtime:
 
 ```jsonc
 {
-  "model": "qwen3-8b",        // model name, as reported by your model service
-  "baseURL": "http://127.0.0.1:11434/v1",   // any OpenAI-compatible endpoint
-  "contextWindow": 32768,     // logical context window the harness targets
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,             // step budget per task
-  "language": "auto"          // "zh" | "en" | "auto"
+  "activeModel": "local",          // which entry in "models" is currently active
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // any OpenAI-compatible endpoint
+      "modelId": "qwen3-8b",       // model name, as reported by your model service
+      "contextWindow": 32768,      // logical context window the harness targets
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                  // step budget per task
+  "language": "auto"               // "zh" | "en" | "auto"
 }
 ```
 
-`Doctor` lists the models exposed by your configured endpoint so you can copy the exact model name. A model service is a user-provided external capability: Feather starts and remains usable (sessions, config, logs) even when it is offline.
+`Doctor` lists the models exposed by a configured endpoint so you can copy the exact model name. A model service is a user-provided external capability: Feather starts and remains usable (sessions, config, logs, and the chat GUI) even when it is offline, and a waiting task resumes automatically once the service is reachable again.
 
 ## Architecture
 
@@ -64,6 +86,7 @@ Feather is a single Node.js 22+ ESM process with zero third-party dependencies.
 
 ```
 cli/main.mjs                 entry point: run / resume / chat / sessions / log / doctor
+gui/server.mjs               web chat interface (HTTP + SSE), reuses the same agent core
   core/loop.mjs              agent loop: build context → call model → execute tools → continue
     core/context.mjs         context builder (budget, working set, dedupe, compaction fallback)
     core/budget.mjs          token estimation and budget planning
@@ -76,6 +99,8 @@ cli/main.mjs                 entry point: run / resume / chat / sessions / log /
   core/task.mjs              task delegation (isolated-context subtasks)
   runtime/paths.mjs          workspace path guard (fail-closed)
   runtime/policy.mjs         command permission policy (deny-list, fail-closed)
+  runtime/model-config.mjs   model configuration (multi-endpoint, CLI/GUI shared)
+  runtime/model-health.mjs   model service availability monitoring and recovery
 ```
 
 The full module contracts — states, data shapes, error semantics, and the context-layering rules — are documented in [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).
@@ -93,7 +118,7 @@ Exact per-environment numbers depend on the model and hardware in use; the proje
 ## Roadmap
 
 - Semantic compaction tuning under sustained context pressure.
-- Desktop UI (a CLI-only surface exists today).
+- Richer GUI capabilities: attachments, drag-and-drop images, and per-model reasoning options.
 - Long-run endurance and leak-detection harnesses.
 - Comparative benchmarking under identical conditions.
 
