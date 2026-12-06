@@ -56,12 +56,15 @@ export function planWorkingSet(messages, { recentUnits = 3 } = {}) {
   const evictableIdx = new Set();
   const keepIdx = new Set();
 
-  // 永久保护：system + 第一条 user
-  let firstUserSeen = false;
+  // 永久保护：system + **所有 user 消息**（NRF-WO-005 §P5.1）
+  // 【为什么保护所有 user 而不只是第一条】用户在任务过程中追加/修改的约束
+  //   （"等等，还要考虑 X"、"改用 Y 方案"）同样是必须保留的受保护信息。
+  //   只保护第一条 user 会让后续约束在长任务中被淘汰 → 模型丢失用户真实意图。
+  //   用户原始目标与约束由程序独立保留（§P6.3），不依赖模型摘要。
   for (let i = 0; i < n; i++) {
     const head = units[i].messages[0];
     if (head?.role === 'system') protectedIdx.add(i);
-    if (!firstUserSeen && head?.role === 'user') { protectedIdx.add(i); firstUserSeen = true; }
+    if (head?.role === 'user') protectedIdx.add(i);
   }
 
   // 当前工作层：最近 recentUnits 个**非保护**单元（从新往旧数，跳过保护单元不占名额）
@@ -83,57 +86,95 @@ export function planWorkingSet(messages, { recentUnits = 3 } = {}) {
 }
 
 /**
- * 上下文协议完整性检查 —— NRF-WO-004 §P4.7。
- * 在**发送模型请求之前**校验，避免把非法请求抛给后端反复报错：
- *   - 角色合法（system/user/assistant/tool）
- *   - 每个 tool 结果的 tool_call_id 都指向一个**已出现的** tool_call（无孤儿结果）
- *   - 每个**尚未解决**的 tool_call（声明了但没有紧跟结果）必须有结果（call/result 成对）
+ * 上下文协议完整性检查 —— NRF-WO-005 §P1.3（在 §P4.7 基础上重构为"轮次 + 待结算调用"模型）。
  *
- * 【关键边界 · 教训】这里**不**校验"全局 tool_call id 唯一"，也**不**把"旧 step 已处理的
- *   重复 tool_call id"当致命错误。原因（T11 实测教训）：
- *   - 模型卡住时可能跨 step 重复输出**同一个 tool_call id**（模拟/真实都可能）。
- *   - 旧 step 的 tool_call 已回填了 tool 结果，它们的历史 id 重复属于"模型重复行为"，
- *     应由**无进展检测**（同签名+同结果 N 次）处理，而不是让协议检查抢先抛错、把任务
- *     误判为 CONTEXT_OVERFLOW 提前终止。
- *   - 协议检查只防"会让后端 400 的结构性非法"：孤儿 tool 结果、悬空未解决 tool_call。
+ * 在**发送模型请求之前**校验，避免把会让后端 400 的结构性非法请求抛给后端反复报错。
+ * 校验对象是"本次要发送的消息序列"里的 tool_call / tool_result **成对完整性**，
+ * 以**实际工具调用轮次**与**待结算调用（pending）**为基础，而不是仅靠两个全局 Set。
+ *
+ * 逐条覆盖 §P1.3 列出的边界：
+ *   1) 同一 assistant 消息内重复 ID          → 报错（同一轮声明两个同名 id 是模型畸形输出）。
+ *   2) 跨已完成工具轮次重复 ID               → 放行（按后端兼容性：旧轮次已结算，其 id 重复
+ *                                              属"模型重复行为"，交由无进展检测处理，见 T11 教训）。
+ *   3) 工具结果出现在其声明之前（乱序）      → 报错（孤儿结果，后端 400）。
+ *   4) 工具结果重复提交（同一 call 两个结果）→ 报错（协议不允许一个 call 多个 result）。
+ *   5) 未完成工具调用（声明了却无结果）      → 报错（悬空 call，OpenAI 要求成对）。
+ *   6) 孤儿工具结果（指向不存在的 call）     → 报错。
+ *   7) 多工具调用部分缺失结果               → 报错（任一 call 无结果即非法）。
+ *   8) 工具调用轮次被上下文裁剪破坏          → 由"成对"校验自然覆盖（裁掉结果即孤儿/悬空）。
+ *
+ * 【内部身份独立性】本检查只读取消息里的 tool_call_id 做结构校验；**持久化/工具执行身份/恢复
+ *   判断/副作用保护/无进展检测** 一律使用灵羽自己的事件 id（storage/session 的事件序列），
+ *   从不以模型返回的 tool_call_id 为内部主键。因此模型重复/畸形 id 不会污染内部状态。
+ *
+ * 【错误分类】协议非法抛 PROTOCOL_INVALID（contracts.ErrorCode），**不再**误报为
+ *   CONTEXT_OVERFLOW（预算溢出）——两者根因不同，修复路径不同（§P1.3 末段）。
+ *
+ * @param {Array} messages  将要发送给模型的消息序列（含 system 与否皆可）
  * @returns {{ ok: boolean, problems: string[] }}
  */
 export function assertContextProtocol(messages) {
   const problems = [];
   const validRoles = new Set(['system', 'user', 'assistant', 'tool']);
-  const declaredIds = new Set();          // 所有已声明的 tool_call id（含历史）
-  const unresolved = new Map();          // id -> 声明位置（尚无结果）
+
+  // 以"轮次 + 待结算调用"为基础（§P1.3）：
+  //   pending：当前**尚未结算**的声明 id -> { msgIdx, resultsSeen }。
+  //     一个 id 重新被声明（跨轮次重复）时，重置 resultsSeen=0 —— 因为那是"新一轮"，
+  //     它的新结果不应被判为上一轮的"重复提交"。
+  //   everDeclared：全程出现过的所有 id（含历史轮次），用于判"孤儿结果"。
+  // 这样：
+  //   - 同一轮内同一 call 两条结果 → 第二条 resultsSeen 已=1 → "重复提交"（边界4）。
+  //   - 跨轮次同一 id 第二次（新声明+新结果）→ 重置后 resultsSeen=0 → 合法（边界2）。
+  //   - 结果指向从未声明的 id → 孤儿（边界3/6）。
+  //   - 序列末尾仍在 pending 的 call → 悬空（边界5/7）。
+  const pending = new Map();
+  const everDeclared = new Set();
+
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (!validRoles.has(m.role)) {
-      problems.push(`位置${i}: 非法角色 ${m.role}`);
-      continue;
-    }
-    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        if (!tc?.id) { problems.push(`位置${i}: tool_call 缺 id`); continue; }
-        declaredIds.add(tc.id);
-        unresolved.set(tc.id, i);          // 先记为未解决，遇到结果再移除
-      }
-    }
-    if (m.role === 'tool') {
-      if (!m.tool_call_id) problems.push(`位置${i}: tool 结果缺 tool_call_id`);
-      else {
-        // 孤儿结果：结果指向一个从未声明过的 tool_call → 后端会 400
-        if (!declaredIds.has(m.tool_call_id)) {
-          // 注意：declaredIds 此刻只含"之前"声明的；当前这条 tool 若紧跟在声明它之后则已加入。
-          // 为稳妥：若后面还有同 id 声明也不合法，但简化为"当前未见声明"即标记。
-          problems.push(`位置${i}: tool 结果 ${m.tool_call_id} 没有对应的 tool_call`);
-        } else {
-          unresolved.delete(m.tool_call_id); // 该 call 已解决
+    if (!validRoles.has(m.role)) { problems.push(`位置${i}: 非法角色 ${m.role}`); continue; }
+
+    if (m.role === 'assistant') {
+      if (Array.isArray(m.tool_calls)) {
+        const seenThisMsg = new Set();
+        for (const tc of m.tool_calls) {
+          if (!tc?.id) { problems.push(`位置${i}: tool_call 缺 id`); continue; }
+          if (seenThisMsg.has(tc.id)) problems.push(`位置${i}: 同一消息内 tool_call id 重复 ${tc.id}`);
+          seenThisMsg.add(tc.id);
+          everDeclared.add(tc.id);
+          // 新声明进入 pending，重置结算计数（跨轮次重复 = 新一轮，合法）
+          pending.set(tc.id, { msgIdx: i, resultsSeen: 0 });
         }
       }
     }
+
+    if (m.role === 'tool') {
+      if (!m.tool_call_id) { problems.push(`位置${i}: tool 结果缺 tool_call_id`); continue; }
+      const id = m.tool_call_id;
+      if (!everDeclared.has(id)) {
+        problems.push(`位置${i}: tool 结果 ${id} 没有对应的 tool_call（孤儿/乱序）`);
+        continue;
+      }
+      const p = pending.get(id);
+      if (!p) {
+        // 该 id 声明过但本轮已结算完毕，又来一条结果 → 重复提交（边界4）
+        problems.push(`位置${i}: tool_call ${id} 出现重复工具结果`);
+        continue;
+      }
+      if (p.resultsSeen >= 1) {
+        problems.push(`位置${i}: tool_call ${id} 出现重复工具结果`);
+        continue;
+      }
+      p.resultsSeen += 1;
+      pending.delete(id); // 本轮该 call 已结算
+    }
   }
-  // 悬空 tool_call：声明了但从未有结果（OpenAI 要求成对）
-  for (const [id, idx] of unresolved) {
-    problems.push(`位置${idx}: tool_call ${id} 缺少 tool 结果`);
+
+  // 悬空：序列末尾仍声明了却无结果的 call（边界5/7）
+  for (const [id, loc] of pending) {
+    problems.push(`位置${loc.msgIdx}: tool_call ${id} 缺少 tool 结果（悬空）`);
   }
+
   return { ok: problems.length === 0, problems };
 }
 
@@ -313,12 +354,12 @@ export function buildContext({
   const deduped = dedupeToolResults(kept);
   const finalMessages = [{ role: 'system', content: systemPrompt }, ...deduped.messages];
 
-  // ── 发送前协议完整性检查（§P4.7）──
+  // ── 发送前协议完整性检查（§P1.3）──
+  // 协议非法与"预算溢出"是两类不同根因：协议问题用 PROTOCOL_INVALID，预算问题才用 CONTEXT_OVERFLOW。
   const protocol = assertContextProtocol(finalMessages);
   if (!protocol.ok) {
-    // 协议非法时宁可明确失败，也不让后端反复报错
     throw new FeatherError(
-      ErrorCode.CONTEXT_OVERFLOW,
+      ErrorCode.PROTOCOL_INVALID,
       `上下文协议不完整：${protocol.problems.slice(0, 3).join('；')}`,
       { problems: protocol.problems },
     );

@@ -161,3 +161,48 @@ test('compaction failure: 窗口够大 → 摘要失败后仍能用裁剪成功�
   // 用户原始目标必须仍在
   assert.ok(built.messages.some((m) => (m.content ?? '').includes('GOAL keep me')));
 });
+
+// ───────────────────────────────────────────────
+// P5.1 注意力控制：后续用户约束保护（NRF-WO-005）
+// ───────────────────────────────────────────────
+
+test('P5.1: 用户在任务中途追加的约束不被工作集淘汰', () => {
+  const messages = [
+    { role: 'user', content: 'GOAL: build feature X' },
+    // 10 个早期工具轮（长任务历史）
+    ...Array.from({ length: 10 }, (_, i) => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `c${i}`, name: 'read_file', arguments: { path: `f${i}` } }] },
+      { role: 'tool', tool_call_id: `c${i}`, content: `result ${i} ${'x'.repeat(50)}` },
+    ]).flat(),
+    // 用户在任务中途追加的新约束（第 11 个 user 消息）
+    { role: 'user', content: 'IMPORTANT CONSTRAINT: also handle edge case Y' },
+    // 再几个工具轮
+    ...[10, 11].flatMap((i) => [
+      { role: 'assistant', content: null, tool_calls: [{ id: `c${i}`, name: 'write_file', arguments: { path: `f${i}` } }] },
+      { role: 'tool', tool_call_id: `c${i}`, content: `wrote ${i}` },
+    ]),
+  ];
+  const ws = planWorkingSet(messages, { recentUnits: 3 });
+  // 后续 user 约束必须在 protected（NRF-WO-005 §P5.1）
+  const protText = ws.protected.map((m) => m.content ?? '').join('\n');
+  assert.ok(protText.includes('IMPORTANT CONSTRAINT'), '后续用户追加约束必须受保护');
+  assert.ok(protText.includes('GOAL: build feature X'), '原始目标仍受保护');
+});
+
+test('P5.1: 多个后续用户约束全部受保护', () => {
+  const messages = [
+    { role: 'user', content: 'GOAL A' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', name: 'read_file', arguments: {} }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'r' },
+    { role: 'user', content: 'CONSTRAINT B: must be fast' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c2', name: 'read_file', arguments: {} }] },
+    { role: 'tool', tool_call_id: 'c2', content: 'r' },
+    { role: 'user', content: 'CONSTRAINT C: must be safe' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c3', name: 'write_file', arguments: {} }] },
+    { role: 'tool', tool_call_id: 'c3', content: 'w' },
+  ];
+  const ws = planWorkingSet(messages, { recentUnits: 2 });
+  const protText = ws.protected.map((m) => m.content ?? '').join('\n');
+  assert.ok(protText.includes('GOAL A') && protText.includes('CONSTRAINT B') && protText.includes('CONSTRAINT C'),
+    '所有用户消息（目标+后续约束）都必须受保护');
+});

@@ -146,8 +146,20 @@ export function registerDelegationTool(registry, {
     // 子任务失败/取消按 FAILED 回灌（不是 COMPLETED），让主任务知道"没完成"，
     // 但主任务不会无限等待——这是普通工具结果，主循环据此决定下一步（§P3.8-7）。
     const outcome = ok ? ToolOutcome.COMPLETED : ToolOutcome.FAILED;
+    // ── NRF-WO-005 §P4.3：子任务 usage 随工具结果回传，父任务累加进总成本 ──
+    //   childTask.usage 由 drive 挂上（引用绑定），含子任务自己的模型请求/Token。
+    const subUsage = childTask.usage
+      ? {
+          prompt_tokens: childTask.usage.prompt_tokens ?? 0,
+          completion_tokens: childTask.usage.completion_tokens ?? 0,
+          total_tokens: childTask.usage.total_tokens ?? 0,
+          requests: childTask.usage.requests ?? 0,
+          source: childTask.usage.source ?? 'measured',
+        }
+      : null;
     return {
       content: report,
+      __subtaskUsage: subUsage,   // 内部字段：父 drive 读取后累加，不进入模型可见 content
       ...(ok ? {} : { cancelled: state === TaskState.CANCELLED }),
     };
   };

@@ -100,8 +100,29 @@ function prefixHash(messages) {
   }
 }
 
+/**
+ * 对"结果语义"取哈希，用于无进展检测。
+ * 【为什么必须先归一化再哈希】NRF-WO-005 §P3 实测发现：模型会原样重复同一条命令（参数逐字节相同），
+ *   而命令结果的 stdout 逐字节相同，但工具回传的前导元数据里"耗时：NNNms""进程号：NNN"每次都不同。
+ *   若直接对整段 content 取哈希，每次哈希都不同 → 无进展检测永远不触发 → 模型把同一条命令重复 8 次、
+ *   烧掉 8 个模型请求后才撞步数上限（这正是"3253 多余 token"的主要来源之一）。
+ *   归一化：剥掉易变的 耗时/进程号/空行 后再哈希，使"语义相同的重复结果"哈希一致 → 检测器能正确累计。
+ *   注意：这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时）。
+ */
+function normalizeForProgress(content) {
+  const s = String(content ?? '');
+  // 去掉易变元数据行：耗时 / 进程号 / 纯空白行；保留 stdout/stderr 语义正文
+  const lines = s.split('\n').map((l) => l.trimEnd()).filter((l) => {
+    if (/^\s*$/.test(l)) return false;              // 去空行
+    if (/耗时：/.test(l)) return false;             // 去易变耗时
+    if (/进程号：/.test(l)) return false;           // 去易变 PID
+    return true;
+  });
+  return lines.join('\n');
+}
+
 function resultHash(text) {
-  return crypto.createHash('sha256').update(String(text ?? '')).digest('hex').slice(0, 12);
+  return crypto.createHash('sha256').update(normalizeForProgress(text)).digest('hex').slice(0, 12);
 }
 
 /**
@@ -193,6 +214,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   const maxSteps = config.maxSteps ?? 12;
   const maxSameCallRepeats = config.maxSameCallRepeats ?? 3;
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' };
+  // ── NRF-WO-005 §P4.3：把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
+  //   并累加，使"子任务 token 计入整个任务总成本"（§P3.6/G25）。
+  task.usage = usageTotal;
   const toolStats = { calls: 0, failures: 0, unknown: 0 };
   const taskStarted = performance.now();
   // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
@@ -252,12 +276,22 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       // ── 调模型（同一 step 内重试复用同一份 messages = 请求冻结）
       const reqId = `${task.id}#${step}`;
       const pHash = prefixHash(built.messages);
+      // ── NRF-WO-005 §P2.2 逐请求分项规模（本端估算，明确标注 estimated）──
+      // 把 built.messages 拆成 system / 历史(含工具结果) 两类；tools schema 与 system 已知。
+      // 这是"发送前"的估算，供归因；"发送后"的真实值在 model.done.usage（后端实测，若提供）。
+      const sysTok = built.budget.system ?? 0;
+      const toolsTok = built.budget.tools ?? 0;
+      const restTok = built.budget.finalTotal > 0 ? built.budget.finalTotal - sysTok - toolsTok : 0;
       emit('model.request', {
         taskId: task.id, step, reqId,
         model: session.meta.model?.model,
         messages: built.messages.length,
         tools: apiTools.length,
         estimatedTokens: built.budget.finalTotal,
+        // 分项规模（估算）：system / tools / 历史+当前（含工具结果）
+        split: { system: sysTok, tools: toolsTok, historyAndCurrent: restTok, source: 'estimated' },
+        evictMode: built.budget.evictMode ?? null,
+        summaryApplied: built.budget.summaryApplied ?? false,
         prefixHash: pHash,
       });
 
@@ -291,10 +325,18 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       }
 
       usageTotal.requests += 1;
-      if (resp.usage?.total_tokens) {
-        usageTotal.prompt_tokens += resp.usage.prompt_tokens ?? 0;
-        usageTotal.completion_tokens += resp.usage.completion_tokens ?? 0;
-        usageTotal.total_tokens += resp.usage.total_tokens ?? 0;
+      const u = resp.usage ?? {};
+      // ── NRF-WO-005 §P2.2：完整成本口径。后端实测字段（若提供）+ reasoning/cached（若提供）──
+      if (u.total_tokens) {
+        usageTotal.prompt_tokens += u.prompt_tokens ?? 0;
+        usageTotal.completion_tokens += u.completion_tokens ?? 0;
+        usageTotal.total_tokens += u.total_tokens ?? 0;
+        // 缓存复用 token（后端若提供 prompt_tokens_details.cached_tokens）
+        const cached = u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
+        if (Number.isFinite(cached)) usageTotal.cached_tokens = (usageTotal.cached_tokens ?? 0) + cached;
+        // 推理 token（后端若提供 completion_tokens_details.reasoning_tokens 或 usage.reasoning_tokens）
+        const reasoningTok = u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
+        if (Number.isFinite(reasoningTok)) usageTotal.reasoning_tokens = (usageTotal.reasoning_tokens ?? 0) + reasoningTok;
       } else {
         usageTotal.source = 'unavailable';
       }
@@ -305,8 +347,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         ttftMs: resp.ttftMs,
         durationMs: resp.durationMs,
         contentChars: resp.content.length,
+        reasoningChars: (resp.reasoning ?? '').length,   // 本端观测到的推理输出长度
         toolCalls: resp.toolCalls.length,
-        usage: resp.usage,
+        usage: resp.usage,                               // 后端实测（prompt/completion/total/cached/reasoning 若提供）
+        usageSource: resp.usage?.source ?? 'unavailable', // measured / unavailable（明确区分）
         badFrames: resp.badFrames,
         prefixHash: pHash,
       });
@@ -358,6 +402,18 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           artifactDir: session.artifactDir,
           commandPolicy: config.commandPolicy,
         });
+
+        // ── NRF-WO-005 §P4.3：子任务 Token 计入整个任务总成本 ──
+        // delegate_task 回传 __subtaskUsage（子任务自己的模型请求/Token），
+        // 这里累加进父任务 usageTotal，使总成本 = 主循环 + 全部子任务。
+        if (result.__subtaskUsage) {
+          const s = result.__subtaskUsage;
+          usageTotal.prompt_tokens += s.prompt_tokens ?? 0;
+          usageTotal.completion_tokens += s.completion_tokens ?? 0;
+          usageTotal.total_tokens += s.total_tokens ?? 0;
+          usageTotal.requests += s.requests ?? 0;
+          usageTotal.subtaskRequests = (usageTotal.subtaskRequests ?? 0) + (s.requests ?? 0);
+        }
 
         if (result.outcome === ToolOutcome.FAILED) toolStats.failures += 1;
         if (result.outcome === ToolOutcome.OUTCOME_UNKNOWN) toolStats.unknown += 1;

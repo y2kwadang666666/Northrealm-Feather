@@ -140,16 +140,16 @@ export function planTrim({ messages, historyBudget }) {
   const units = groupUnits(messages);
   const protectedIdx = new Set();
 
-  // 保护 system 与第一条 user
-  let firstUserSeen = false;
+  // 保护 system 与**所有 user 消息**（NRF-WO-005 §P5.1/§P6.2 正确性修复）。
+  // 【为什么保护所有 user】用户在任务中追加/修改的约束是必须保留的受保护信息。
+  //   此前只保护第一条 user，trim 兜底会删掉后续约束 → 长任务中丢失用户真实意图（P5.1 缺口）。
+  //   保护所有 user 后，若约束很多导致"删光工具轮仍超预算"，则触发语义压缩（§P6.2），
+  //   而不是删除用户约束。
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     const head = u.messages[0];
     if (head.role === 'system') protectedIdx.add(i);
-    if (!firstUserSeen && head.role === 'user') {
-      protectedIdx.add(i);
-      firstUserSeen = true;
-    }
+    if (head.role === 'user') protectedIdx.add(i);
   }
 
   const unitTokens = units.map((u) => estimateMessages(u.messages));
