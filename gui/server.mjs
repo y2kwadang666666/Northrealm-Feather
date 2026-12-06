@@ -99,7 +99,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
-        'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+        'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
       });
       res.end();
@@ -176,6 +176,35 @@ const server = http.createServer(async (req, res) => {
         maxOutputTokens: config.maxOutputTokens,
         maxSteps: cfg.maxSteps || 12,
       });
+      return;
+    }
+
+    // ── API: 切换模型（NRF-WO-008 §P3.3/§P7）──
+    if (pathname === '/api/config' && req.method === 'PUT') {
+      const body = await readBody(req);
+      if (!body.activeModel) {
+        json(res, 400, { error: 'activeModel required' });
+        return;
+      }
+      const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
+      const models = listConfiguredModels(cfg);
+      // 校验目标模型已配置（不静默切换到未配置的模型）
+      if (!models.some((m) => m.name === body.activeModel)) {
+        json(res, 400, { error: `model not configured: ${body.activeModel}` });
+        return;
+      }
+      cfg.activeModel = body.activeModel;
+      fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      // 更新健康监测器（切换到新模型的 baseURL/model）
+      const newModel = models.find((m) => m.name === body.activeModel);
+      if (newModel && newModel.baseURL !== config.baseURL) {
+        healthMonitor?.stop();
+        healthMonitor = getHealthMonitor(newModel.baseURL, newModel.modelId, (evt) => {
+          broadcastModelEvent(evt);
+          if (evt.type === 'model.recovered') autoResumeWaitingTasks();
+        });
+      }
+      json(res, 200, { ok: true, activeModel: cfg.activeModel });
       return;
     }
 
