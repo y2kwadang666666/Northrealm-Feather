@@ -191,6 +191,7 @@ async function init() {
 
   // Apply i18n to static markup BEFORE first paint of dynamic content
   applyI18n();
+  updateSendState(); // 初始无内容 → 发送按钮禁用
 
   await loadConfig();
   await loadSessions();
@@ -710,6 +711,7 @@ async function sendMessage() {
   showEmptyState(false);
   chatInput.value = '';
   autoResize();
+  updateSendState();
 
   if (!isRunning) {
     await runChatTask(msg);
@@ -727,9 +729,12 @@ async function sendMessage() {
 }
 
 async function runChatTask(message) {
-  btnSend.disabled = true;
+  // NRF-WO-009-C：运行期间不再禁用发送按钮。
+  //   工作令要求"执行期间仍允许用户追加指令"，sendMessage() 已有 isRunning
+  //   分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
   btnStop.disabled = false;
   isRunning = true;
+  updateSendState();
   setTaskStatus(t('running'), 'running');
   currentAbort = new AbortController();
 
@@ -817,12 +822,20 @@ async function runChatTask(message) {
   }
 
   isRunning = false;
-  btnSend.disabled = false;
   btnStop.disabled = true;
+  updateSendState();
   currentAbort = null;
   updateModelStatus();
   refreshStatusPanel(); // NRF-WO-009-C：任务结束后刷新状态面板
   chatInput.focus();
+}
+
+/**
+ * 发送按钮可用性：只看输入框是否为空，与任务是否在跑无关
+ * （运行期间允许追加指令，见 runChatTask 注释）。
+ */
+function updateSendState() {
+  btnSend.disabled = chatInput.value.trim().length === 0;
 }
 
 function stopTask() {
@@ -830,7 +843,7 @@ function stopTask() {
     currentAbort.abort();
     setTaskStatus('Cancelled', 'error');
     isRunning = false;
-    btnSend.disabled = false;
+    updateSendState();
     btnStop.disabled = true;
   }
 }
@@ -950,7 +963,10 @@ function setupEvents() {
       sendMessage();
     }
   };
-  chatInput.oninput = autoResize;
+  chatInput.oninput = () => {
+    autoResize();
+    updateSendState();
+  };
 
   // New session
   $('#btn-new-session').onclick = newSession;
