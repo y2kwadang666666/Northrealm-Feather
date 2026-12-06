@@ -23,6 +23,7 @@ import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
+import { registerDelegationTool } from '../core/task.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
@@ -96,10 +97,23 @@ function loadConfig(cliArgs) {
   const lang = detectLang(cliArgs.lang === true ? undefined : cliArgs.lang ?? fileCfg.language);
   const commandPolicy = fileCfg.commandPolicy ?? { mode: 'deny-list' };
 
+  // ── NRF-WO-004 核心能力开关 ──
+  // 默认全开；基准对照组可用 --no-delegation / --no-working-set / --no-compaction 显式关闭
+  // （parseArgs 把 --no-x 解析成 { 'no-x': true }）。
+  const delegation = cliArgs['no-delegation'] ? false : (fileCfg.delegation !== false);
+  const workingSet = cliArgs['no-working-set'] ? false : (fileCfg.workingSet !== false);
+  const compaction = cliArgs['no-compaction'] ? false : (fileCfg.compaction !== false);
+  // ── 最小命令授权（§P2.3）：--allow-commands "a,b,c" 用户显式授权的可信命令前缀 ──
+  // 未授权时终端执行受黑名单最小拦截；授权仅在本进程内生效，由程序维护（非模型可自授予）。
+  const allowCommands = cliArgs['allow-commands']
+    ? String(cliArgs['allow-commands']).split(',').map((s) => s.trim()).filter(Boolean)
+    : (Array.isArray(fileCfg.allowCommands) ? fileCfg.allowCommands : []);
+
   return {
     baseURL, model, apiKey, contextWindow, maxOutputTokens, temperature,
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
+    delegation, workingSet, compaction, allowCommands,
   };
 }
 
@@ -180,6 +194,13 @@ const stateColor = (state) =>
  *   不是字符串路径 —— 传字符串会让所有文件工具在运行时炸掉。
  */
 function buildRunConfig(cfg, workspace) {
+  // ── 最小命令授权（§P2.3）：把用户显式授权的命令前缀并入 commandPolicy.allow。
+  //    授权由**程序**在进程内维护（来自 CLI/配置），模型无法自行授予；子任务原样继承。
+  //    未授权时仍受黑名单最小拦截；授权 ≠ 操作系统级沙箱（已授权命令仍可访问当前用户有权限的资源）。
+  const commandPolicy = {
+    ...(cfg.commandPolicy ?? { mode: 'deny-list' }),
+    ...(cfg.allowCommands?.length ? { allow: cfg.allowCommands } : {}),
+  };
   return {
     contextWindow: cfg.contextWindow,
     maxOutputTokens: cfg.maxOutputTokens,
@@ -188,7 +209,14 @@ function buildRunConfig(cfg, workspace) {
     timeoutMs: cfg.timeoutMs,
     workspace,
     apiKey: cfg.apiKey,
-    commandPolicy: cfg.commandPolicy,
+    commandPolicy,
+    // ── NRF-WO-004 核心能力开关（默认开启；基准对照组可显式关闭）──
+    // delegation：任务分层（delegate_task 工具 + 子任务走同一 drive）
+    delegation: cfg.delegation !== false,
+    // workingSet：注意力控制（Active Working Set 上下文管理）
+    workingSet: cfg.workingSet !== false,
+    // compaction：自适应语义压缩（压力触发）
+    compaction: cfg.compaction !== false,
   };
 }
 
@@ -212,6 +240,24 @@ async function cmdRun(cfg, goal, opts, t) {
   });
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
+
+  // ── NRF-WO-004 任务分层：注册 delegate_task（仅顶层 run；子任务经 core/task 不再递归）──
+  if (cfg.delegation) {
+    registerDelegationTool(registry, {
+      session,
+      config: {
+        ...buildRunConfig(cfg, workspace),
+        maxOutputChars: Number(process.env.FEATHER_MAX_TOOL_OUTPUT ?? 8000),
+      },
+      model: session.meta.model,
+      workspace,
+      dataDir: cfg.dataDir,
+      depth: 0,
+    });
+    if (!opts.quiet) {
+      process.stdout.write(`\x1b[90m${t('run.delegationOn')}\x1b[0m\n`);
+    }
+  }
 
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
