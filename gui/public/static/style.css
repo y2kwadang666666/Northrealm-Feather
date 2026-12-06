@@ -701,7 +701,29 @@ body {
   text-transform: uppercase;
   opacity: 0.55;
   margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
+/* 意图徽章：标记这条追加消息被如何调度（问题优先 / 约束 / 改目标 / 任务） */
+.intent-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  opacity: 0.95;
+}
+.intent-badge.question {
+  background: #ffffff;
+  color: var(--blue);
+}
+.intent-badge.constraint { background: rgba(255, 236, 179, 0.95); color: #8a6100; }
+.intent-badge.redirect { background: rgba(206, 236, 255, 0.95); color: #0a5ea8; }
+.intent-badge.cancel { background: rgba(255, 210, 210, 0.95); color: #a11313; }
 .msg.user .role { color: rgba(255,255,255,.8); opacity: 1; }
 .msg .content { white-space: pre-wrap; }
 .msg .content code {

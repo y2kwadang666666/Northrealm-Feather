@@ -57,6 +57,16 @@ const I18N = {
     recent: '最近',
     appended: '已追加到当前任务（下一轮上下文立即生效）',
     appendFailed: '追加失败：任务可能已结束',
+    stopping: '正在停止…',
+    stopped: '已停止',
+    nothingToStop: '当前没有运行中的任务',
+    pauseUnsupported: '当前版本没有"暂停"，请用停止',
+    kindQuestion: '问题',
+    kindConstraint: '约束',
+    kindRedirect: '改目标',
+    kindTask: '任务',
+    kindCancel: '取消',
+    kindPause: '暂停',
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -88,6 +98,16 @@ const I18N = {
     recent: 'Recent',
     appended: 'Appended to the running task — effective from the next context build',
     appendFailed: 'Append failed: the task may have already finished',
+    stopping: 'Stopping…',
+    stopped: 'Stopped',
+    nothingToStop: 'No running task',
+    pauseUnsupported: 'Pause is not supported in this version — use Stop',
+    kindQuestion: 'Question',
+    kindConstraint: 'Constraint',
+    kindRedirect: 'Redirect',
+    kindTask: 'Task',
+    kindCancel: 'Cancel',
+    kindPause: 'Pause',
   },
 };
 
@@ -454,7 +474,7 @@ async function selectSession(id) {
     const data = await r.json();
     showEmptyState(data.messages.length === 0);
     for (const m of data.messages) {
-      addMessage(m.role, m.content);
+      addMessage(m.role, m.content, m.intent);
     }
     if (data.lastTask) {
       const s = data.lastTask.state;
@@ -734,21 +754,60 @@ async function sendMessage() {
   if (!isRunning) {
     await runChatTask(msg);
   } else {
-    // 有任务运行中：直接追加进当前任务（不是排队等任务结束）。
-    // /api/inject 写入 events.jsonl + 运行中 session 的 messages 数组；
-    // Agent Loop 每个 step 都重新 buildContext，因此下一个 step 立即生效。
+    // 有任务运行中：交给服务端分类并按其结论调度（NRF-WO-009-C）。
+    //   question → 优先回答（loop 下个 step 的 system 提示会要求先答）
+    //   constraint / redirect / task → 追加进当前任务上下文
+    //   cancel → 立即中止任务（control，不进入模型上下文）
+    //   pause  → 如实告知本期不支持
     try {
       const r = await fetch('/api/inject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: currentSessionId, message: msg }),
       });
-      flashTaskStatus(r.ok ? t('appended') : t('appendFailed'));
+      const d = await r.json().catch(() => ({}));
+      const kind = d.intent && d.intent.kind;
+
+      if (d.action === 'cancelling') {
+        setTaskStatus(t('stopped'), 'error');
+        isRunning = false;
+        if (currentAbort) currentAbort.abort();
+        currentAbort = null;
+        updateSendState();
+        btnStop.disabled = true;
+        return;
+      }
+      if (d.action === 'pause-unsupported') {
+        flashTaskStatus(t('pauseUnsupported'));
+        return;
+      }
+      if (d.action === 'no-running-task') {
+        // 任务其实已结束：这条消息不能丢，改为作为新任务发出去
+        // （用户气泡已渲染，runChatTask 只发请求不会重复渲染）
+        isRunning = false;
+        btnStop.disabled = true;
+        await runChatTask(msg);
+        return;
+      }
+      if (r.ok) {
+        markLastUserMessage(kind);
+        flashTaskStatus(t('appended'));
+      } else {
+        flashTaskStatus(t('appendFailed'));
+      }
     } catch (e) {
       console.error('inject:', e);
       flashTaskStatus(t('appendFailed'));
     }
   }
+}
+
+/** 给最后一条用户气泡打上意图徽章（实时追加时用） */
+function markLastUserMessage(kind) {
+  if (!kind) return;
+  const bubbles = chatMessages.querySelectorAll('.msg.user');
+  const last = bubbles[bubbles.length - 1];
+  if (last) attachIntentBadge(last, kind);
 }
 
 async function runChatTask(message) {
@@ -861,18 +920,40 @@ function updateSendState() {
   btnSend.disabled = chatInput.value.trim().length === 0;
 }
 
-function stopTask() {
-  if (currentAbort) {
-    currentAbort.abort();
-    setTaskStatus('Cancelled', 'error');
-    isRunning = false;
-    updateSendState();
-    btnStop.disabled = true;
+/**
+ * 停止任务（NRF-WO-009-C）。
+ * 【为什么先调 /api/cancel】此前只 abort 本地 fetch，那只是断开 SSE ——
+ *   服务端 runTask 仍在执行、工具照常跑，停止按钮形同虚设。
+ *   现在先请求服务端真实中止（它会 abort 传给 runTask 的 AbortController），
+ *   再断开本地事件流。
+ */
+async function stopTask() {
+  const sid = currentSessionId;
+  setTaskStatus(t('stopping'), 'waiting');
+  if (sid) {
+    try {
+      const r = await fetch('/api/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: sid }),
+      });
+      const d = await r.json().catch(() => ({}));
+      setTaskStatus(d.action === 'no-running-task' ? t('nothingToStop') : t('stopped'), 'error');
+    } catch (e) {
+      console.error('cancel:', e);
+      setTaskStatus(t('stopped'), 'error');
+    }
   }
+  if (currentAbort) currentAbort.abort();
+  isRunning = false;
+  updateSendState();
+  btnStop.disabled = true;
+  currentAbort = null;
+  refreshStatusPanel();
 }
 
 // ── Messages ──
-function addMessage(role, text) {
+function addMessage(role, text, intent) {
   const div = document.createElement('div');
   div.className = `msg ${role}`;
   const roleSpan = document.createElement('div');
@@ -888,6 +969,9 @@ function addMessage(role, text) {
   div.appendChild(roleSpan);
   div.appendChild(contentSpan);
 
+  // 追加消息的意图徽章（问题/约束/改目标/任务）；历史回放同样显示
+  if (intent && intent.kind) attachIntentBadge(div, intent.kind);
+
   // Tool bubbles are collapsible (NRF-WO-009-A §P3.2: 工具调用应能够折叠展开)
   if (role === 'tool') {
     div.title = lang === 'zh' ? '点击展开/收起' : 'Click to expand/collapse';
@@ -897,6 +981,26 @@ function addMessage(role, text) {
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
   return div;
+}
+
+/** 在消息的 role 行上追加意图徽章 */
+function attachIntentBadge(msgEl, kind) {
+  const labelMap = {
+    question: 'kindQuestion',
+    constraint: 'kindConstraint',
+    redirect: 'kindRedirect',
+    task: 'kindTask',
+    cancel: 'kindCancel',
+    pause: 'kindPause',
+  };
+  const key = labelMap[kind];
+  if (!key) return;
+  const role = msgEl.querySelector('.role');
+  if (!role) return;
+  const badge = document.createElement('span');
+  badge.className = 'intent-badge ' + kind;
+  badge.textContent = t(key);
+  role.appendChild(badge);
 }
 
 function addSystemMessage(text) {
