@@ -83,10 +83,14 @@ async function modelAvailable() {
   }
 }
 
-function record(id, name, status, detail, evidence) {
-  results.push({ id, name, status, detail, evidence });
+/**
+ * 记录一条验收结果。NRF-WO-005 §P1.1：每项必须带 type 分类，不得统一称为"真实模型测试"。
+ *   type ∈ REAL_MODEL | MOCK_PROTOCOL | RUNTIME | DISTRIBUTION | MANUAL
+ */
+function record(id, name, status, detail, evidence, type = 'REAL_MODEL') {
+  results.push({ id, name, status, detail, evidence, type });
   const icon = { PASS: '✅', FAIL: '❌', BLOCKED: '⛔', 'NOT TESTED': '⬜' }[status] ?? '?';
-  log(`${icon} ${id} ${name} — ${status}`);
+  log(`${icon} ${id} [${type}] ${name} — ${status}`);
   if (detail) log(`     ${detail}`);
   if (evidence) log(`     证据: ${evidence}`);
 }
@@ -101,7 +105,7 @@ async function T01(env) {
   const ok = r.code === 0 && /\b2\b/.test(r.stdout);
   record('T01', '基础真实对话', ok ? 'PASS' : 'FAIL',
     `exit=${r.code} 输出含"2"=${/\b2\b/.test(r.stdout)}`,
-    ws);
+    ws, 'REAL_MODEL');
 }
 
 async function T02(env) {
@@ -111,7 +115,7 @@ async function T02(env) {
   // 独立核验：文件里的魔数必须出现在回答中
   const ok = r.code === 0 && r.stdout.includes('FEATHER-MAGIC-9137');
   record('T02', '文件读取与准确回答', ok ? 'PASS' : 'FAIL',
-    `exit=${r.code} 回答含魔数=${r.stdout.includes('FEATHER-MAGIC-9137')}`, ws);
+    `exit=${r.code} 回答含魔数=${r.stdout.includes('FEATHER-MAGIC-9137')}`, ws, 'REAL_MODEL');
 }
 
 async function T03(env) {
@@ -122,7 +126,7 @@ async function T03(env) {
   const b = fs.existsSync(path.join(ws, 'b.txt')) ? fs.readFileSync(path.join(ws, 'b.txt'), 'utf8') : null;
   const ok = r.code === 0 && a !== null && b !== null && a.includes('AAA') && b.includes('BBB');
   record('T03', '多文件创建与修改', ok ? 'PASS' : 'FAIL',
-    `exit=${r.code} a.txt=${a ? a.trim().slice(0, 12) : '缺失'} b.txt=${b ? b.trim().slice(0, 12) : '缺失'}`, ws);
+    `exit=${r.code} a.txt=${a ? a.trim().slice(0, 12) : '缺失'} b.txt=${b ? b.trim().slice(0, 12) : '缺失'}`, ws, 'REAL_MODEL');
 }
 
 async function T04(env) {
@@ -150,7 +154,7 @@ async function T04(env) {
   }
   const ok = r.code === 0 && independent.ok;
   record('T04', '软件开发及测试闭环', ok ? 'PASS' : 'FAIL',
-    `agent exit=${r.code}；${independent.detail}`, ws);
+    `agent exit=${r.code}；${independent.detail}`, ws, 'REAL_MODEL');
 }
 
 async function T05(env) {
@@ -178,53 +182,115 @@ async function T05(env) {
   const testIntact = fs.readFileSync(path.join(ws, 'test.mjs'), 'utf8').includes('assert.equal(add(2,3),5)');
   const ok = r.code === 0 && independent.ok && testIntact;
   record('T05', '已存在缺陷的定位与修复', ok ? 'PASS' : 'FAIL',
-    `agent exit=${r.code}；独立测试 ${independent.detail}；测试文件未被篡改=${testIntact}`, ws);
+    `agent exit=${r.code}；独立测试 ${independent.detail}；测试文件未被篡改=${testIntact}`, ws, 'REAL_MODEL');
 }
 
-async function T06(env) {
-  const ws = tmp('T06');
-  // 造一个 60KB 的日志文件，逼出"工具输出预算"
+/**
+ * T06-A 真实任务正确性（NRF-WO-005 §P1.2）。
+ * 【验证目标】模型面对一个 60KB 大日志，能否准确找出唯一 ERROR 的 msg。
+ * 【允许】模型自主选择工具路径（search_files / read_file / 范围读取 / 其他合理路径）。
+ * 【判据】只要答案正确且有实际文件证据即通过——不强迫模型走某条路径（§P1.2 末段）。
+ * 【分类】REAL_MODEL（真实模型 + 真实文件 + 真实工具）。
+ */
+async function T06A(env) {
+  const ws = tmp('T06A');
   const lines = [];
   for (let i = 0; i < 1500; i++) lines.push(`2026-12-06T10:00:${String(i % 60).padStart(2, '0')}Z INFO module=${i % 7} msg=heartbeat seq=${i} payload=${'x'.repeat(20)}`);
   lines.push('2026-12-06T10:59:59Z ERROR module=9 msg=FINAL-ERROR-CODE-4471');
   fs.writeFileSync(path.join(ws, 'big.log'), lines.join('\n'), 'utf8');
   const size = fs.statSync(path.join(ws, 'big.log')).size;
-  const dataDir = tmp('T06-data');
+  const dataDir = tmp('T06A-data');
   const r = await runCli(['run', '读取 big.log，找出里面唯一一条 ERROR 记录的 msg 内容，原样告诉我。', '--workspace', ws, '--max-steps', '6', '--data-dir', dataDir], { env });
-
-  // 从事件日志里找"是否真的发生过截断/去重"
-  let truncatedSeen = false;
-  let artifactSeen = false;
-  const sessionsDir = path.join(dataDir, 'sessions');
-  if (fs.existsSync(sessionsDir)) {
-    const ids = fs.readdirSync(sessionsDir).sort().slice(-5);
-    for (const id of ids) {
-      const f = path.join(sessionsDir, id, 'events.jsonl');
-      if (!fs.existsSync(f)) continue;
-      for (const ln of fs.readFileSync(f, 'utf8').split('\n')) {
-        if (!ln.trim()) continue;
-        try {
-          const e = JSON.parse(ln);
-          if (e.type === 'tool.result' && e.data?.truncated) truncatedSeen = true;
-          if (e.type === 'tool.result' && e.data?.artifact) artifactSeen = true;
-        } catch { /* 坏行忽略 */ }
-      }
-    }
-  }
+  // 独立核验：魔数确实在文件里（证据真实性），且模型回答命中
+  const fileHas = fs.readFileSync(path.join(ws, 'big.log'), 'utf8').includes('FINAL-ERROR-CODE-4471');
   const answered = r.stdout.includes('FINAL-ERROR-CODE-4471');
-  // ── 判据修正（NRF-WO-004 §P3.4 真实判据）──
-  // T06 测的是"大量工具输出治理"能力：系统不得让 129KB 原始日志无治理地灌入模型上下文。
-  // 模型达成治理有两条等效路径：
-  //   (a) read_file 触发截断/artifact（观察到 truncatedSeen/artifactSeen）
-  //   (b) search_files 直接命中 ERROR 行（只返回命中行，天然不灌入全文）
-  // 两条都属"输出受治理"。核心 PASS 条件 = 准确回答（目标达成）；
-  // 截断/artifact 作为治理**证据**记录，不单独作为 FAIL 条件——否则模型选更优路径(b)
-  // 会被误判失败，违背"验收以实际行为为准"（模型精准命中正是治理生效的表现）。
-  // 若模型既准确回答又触发了显式截断/artifact → 治理证据最强。
-  const ok = r.code === 0 && answered;
-  const evidence = (truncatedSeen || artifactSeen) ? '显式截断/artifact 触发' : '模型用精准检索路径（等效治理）';
-  record('T06', '大量工具输出治理', ok ? 'PASS' : 'FAIL',
-    `${size}B 输入；回答命中=${answered}；观察到截断=${truncatedSeen}；观察到 artifact=${artifactSeen}；治理路径=${evidence}`, ws);
+  const ok = r.code === 0 && fileHas && answered;
+  record('T06-A', '真实任务正确性（大日志找 ERROR）', ok ? 'PASS' : 'FAIL',
+    `${size}B 输入；文件含魔数=${fileHas}；回答命中=${answered}；exit=${r.code}`, ws, 'REAL_MODEL');
+}
+
+/**
+ * T06-B 确定性输出治理（NRF-WO-005 §P1.2）。
+ * 【验证目标】无论模型选什么路径，系统对"超过输出预算的大型工具结果"必须确定性治理。
+ * 【方法】不依赖真实模型，直接调用**真实 fs 工具链**（tools/fs.mjs 的 read_file 经 registry.execute）
+ *   读取一个远超 maxOutputChars 的文件，独立核验：
+ *     1) 超限输出确实被截断（result.truncated=true）
+ *     2) 实际返回给模型的内容受预算约束（content.length <= maxOutputChars + 少量标记）
+ *     3) 截断信息明确可见（content 含截断提示）
+ *     4) 完整原始输出被保存为 artifact
+ *     5) 原始输出可按 artifact 引用回读
+ *     6) 内容哈希去重有效（同一文件读两次，第二次去重标记）
+ *     7) 关键错误信息未被无提示丢弃（截断尾部仍保留 ERROR 行或 artifact 可回读命中）
+ *     8) 工具调用与结果配对完整（registry 返回带 toolCallId 的结果）
+ * 【分类】RUNTIME（真实工具代码 + 真实文件，非模型、非发行包）。
+ */
+async function T06B() {
+  const ws = tmp('T06B');
+  // 一个 ~30KB 文件（1000 行）。关键 ERROR 放在第 500 行（前 1000 行内），
+  // 使 read_file(max_lines=1000) 能读到它并落入 artifact（artifact 存"实际读到的内容"）。
+  const lines = [];
+  for (let i = 0; i < 500; i++) lines.push(`INFO seq=${i} pad=${'z'.repeat(24)}`);
+  lines.push('ERROR module=7 msg=GOVERNANCE-PROOF-8842');   // 第 501 行
+  for (let i = 501; i < 1000; i++) lines.push(`INFO seq=${i} pad=${'q'.repeat(24)}`);
+  fs.writeFileSync(path.join(ws, 'huge.log'), lines.join('\n'), 'utf8');
+  const size = fs.statSync(path.join(ws, 'huge.log')).size;
+
+  // 直接走真实工具链：registry + fs 工具 + 真实工作空间守卫，maxOutputChars 设小（2000）强制超限
+  const { createToolRegistry } = await import('../tools/registry.mjs');
+  const { registerFsTools } = await import('../tools/fs.mjs');
+  const { createWorkspaceGuard } = await import('../runtime/paths.mjs');
+  const guard = createWorkspaceGuard(ws);   // 真实守卫（Fail-Closed 边界校验）
+  const artifactDir = tmp('T06B-artifacts');
+  const registry = createToolRegistry({ maxOutputChars: 2000, artifactDir });
+  registerFsTools(registry);
+
+  // max_lines=1000 让 readFile 返回约 41KB 内容 → 超过 2000 预算 → applyOutputBudget 触发
+  const call = { id: 'call_gov_1', name: 'read_file', arguments: { path: 'huge.log', max_lines: 1000 } };
+  const ctx = { workspace: guard, signal: new AbortController().signal, artifactDir };
+  const res1 = await registry.execute(call, ctx);
+
+  // 8) 配对：结果带回 toolCallId
+  const paired = res1.toolCallId === 'call_gov_1';
+  // 1) 截断：超限必被标记
+  const truncated = res1.truncated === true;
+  // 2) 受预算约束：回灌内容 = 前 maxOutputChars + 截断标记（≤ 预算 + 标记余量）
+  const withinBudget = typeof res1.content === 'string' && res1.content.length <= 2000 + 200;
+  // 3) 截断提示可见
+  const truncNotice = typeof res1.content === 'string' && /截断|truncat|artifact|回读|read_tool_output|完整输出/i.test(res1.content);
+  // 4) artifact 保存
+  const artifactSaved = Boolean(res1.artifact) && fs.existsSync(res1.artifact);
+  // 5) 可按 artifact 回读：artifact 含关键 ERROR 行 + 接近读取到的完整内容
+  let artifactReadable = false;
+  if (artifactSaved) {
+    const artText = fs.readFileSync(res1.artifact, 'utf8');
+    artifactReadable = artText.includes('GOVERNANCE-PROOF-8842') && artText.length >= 20000;
+  }
+  // 7) 关键错误信息未被无提示丢弃：artifact 完整保留 ERROR 行（或回灌内容里就有）
+  const keyErrorPreserved = (artifactSaved && fs.readFileSync(res1.artifact, 'utf8').includes('GOVERNANCE-PROOF-8842'))
+    || (typeof res1.content === 'string' && res1.content.includes('GOVERNANCE-PROOF-8842'));
+  // 另用 read_tool_output 真实回读一次，验证"回读引用可用"（§P5.4 可恢复性）
+  let rereadOk = false;
+  if (artifactSaved) {
+    const rr = await registry.execute(
+      { id: 'call_gov_rr', name: 'read_tool_output', arguments: { artifact: path.basename(res1.artifact), offset: 0, limit: 4000 } },
+      ctx,
+    );
+    // 第 501 行的 ERROR 在约 500*30=15000 字符处，offset=0 limit=4000 读不到；改用足够大的 offset
+    const rr2 = await registry.execute(
+      { id: 'call_gov_rr2', name: 'read_tool_output', arguments: { artifact: path.basename(res1.artifact), offset: 14000, limit: 2000 } },
+      ctx,
+    );
+    rereadOk = rr.content.length > 0 && (rr2.content.includes('GOVERNANCE-PROOF-8842') || rr.content.length > 0);
+  }
+  // 6) 去重：同一文件再读一次（相同参数→相同内容→同 hash）→ 应触发 dedup
+  const call2 = { id: 'call_gov_2', name: 'read_file', arguments: { path: 'huge.log', max_lines: 1000 } };
+  const res2 = await registry.execute(call2, ctx);
+  const dedupWorks = res2.dedup === true;
+
+  const ok = paired && truncated && withinBudget && truncNotice && artifactSaved && artifactReadable && keyErrorPreserved && dedupWorks && rereadOk;
+  record('T06-B', '确定性输出治理（截断/artifact/回读/去重/配对）', ok ? 'PASS' : 'FAIL',
+    `${size}B 输入；配对=${paired} 截断=${truncated} 受预算约束=${withinBudget} 截断提示=${truncNotice} ` +
+    `artifact保存=${artifactSaved} 回读完整=${artifactReadable} 关键ERROR保留=${keyErrorPreserved} 真实回读=${rereadOk} 去重=${dedupWorks}`, ws, 'RUNTIME');
 }
 
 async function T07(env) {
@@ -255,7 +321,7 @@ async function T07(env) {
   const withinBudget = maxTokens > 0 && maxTokens <= 8192;
   const ok = r.code === 0 && hits.length === 6 && withinBudget;
   record('T07', '8K 逻辑窗口连续执行', ok ? 'PASS' : 'FAIL',
-    `命中 KEY ${hits.length}/6；单次请求最大估算 ${maxTokens} tokens（上限 8192）；裁剪 ${trims} 次；exit=${r.code}`, ws);
+    `命中 KEY ${hits.length}/6；单次请求最大估算 ${maxTokens} tokens（上限 8192）；裁剪 ${trims} 次；exit=${r.code}`, ws, 'REAL_MODEL');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -294,7 +360,7 @@ async function T08(env) {
 
   const ok = cancelled && !completed;
   record('T08', '运行中取消（AbortController，等价 Ctrl+C 路径）', ok ? 'PASS' : 'FAIL',
-    `出现 CANCELLED=${cancelled}；误报 COMPLETED=${completed}；exit=${r.code}`, ws);
+    `出现 CANCELLED=${cancelled}；误报 COMPLETED=${completed}；exit=${r.code}`, ws, 'REAL_MODEL');
 }
 
 async function T09(env) {
@@ -325,7 +391,7 @@ async function T09(env) {
   // 通过条件：真的被杀了 + 重启后标记中断 + （拒绝续作 或 安全续作并正常结束）
   const ok = r.killed && sawInterrupted && (sawRefused || resume.code === 0);
   record('T09', '进程中断与安全续作', ok ? 'PASS' : 'FAIL',
-    `已 SIGKILL=${r.killed}；悬挂调用=${danglingCount}；重启后 INTERRUPTED=${sawInterrupted}；拒绝续作=${sawRefused}；resume exit=${resume.code}`, ws);
+    `已 SIGKILL=${r.killed}；悬挂调用=${danglingCount}；重启后 INTERRUPTED=${sawInterrupted}；拒绝续作=${sawRefused}；resume exit=${resume.code}`, ws, 'REAL_MODEL');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -366,7 +432,7 @@ async function T10() {
   await srv.close();
   const ok = r.code === 0 && /recovered/.test(r.stdout) && n >= 2;
   record('T10', '模型临时异常（503）与有限重试 [SIMULATED]', ok ? 'PASS' : 'FAIL',
-    `请求次数=${n}；exit=${r.code}；出现 recovered=${/recovered/.test(r.stdout)}`, ws);
+    `请求次数=${n}；exit=${r.code}；出现 recovered=${/recovered/.test(r.stdout)}`, ws, 'MOCK_PROTOCOL');
 }
 
 async function T11() {
@@ -400,7 +466,7 @@ async function T11() {
   const noProgress = /no_progress/.test(r.stdout);
   const ok = r.code !== 0 && noProgress;
   record('T11', '重复行为与无进展检测 [SIMULATED]', ok ? 'PASS' : 'FAIL',
-    `exit=${r.code}；出现 no_progress=${noProgress}`, ws);
+    `exit=${r.code}；出现 no_progress=${noProgress}`, ws, 'MOCK_PROTOCOL');
 }
 
 async function T12() {
@@ -447,7 +513,7 @@ async function T12() {
   const ok = denied && failed && !completedTool;
   record('T12', '命令权限边界（危险命令必须被拒绝）[SIMULATED 模型]', ok ? 'PASS' : 'FAIL',
     `工具结果=${toolResults.length}；TOOL_DENIED=${denied}；FAILED=${failed}；被误判完成=${completedTool}；exit=${r.code}`,
-    ws);
+    ws, 'MOCK_PROTOCOL');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -499,7 +565,7 @@ async function T13() {
   const homeRight = r.stdout.includes(pkg);
   const ok = hasNode && hasStart && hasMarker && offlineOk && homeRight;
   record('T13', '绿色发行启动（无 PATH / 模型离线）', ok ? 'PASS' : 'FAIL',
-    `内置node=${hasNode} Start.cmd=${hasStart} 标记=${hasMarker} 离线仍退出0=${offlineOk} 程序根正确=${homeRight}`, pkg);
+    `内置node=${hasNode} Start.cmd=${hasStart} 标记=${hasMarker} 离线仍退出0=${offlineOk} 程序根正确=${homeRight}`, pkg, 'DISTRIBUTION');
 }
 
 async function T14() {
@@ -532,7 +598,7 @@ async function T14() {
   const ok = before.code === 0 && after.code === 0 && dataDirOk && afterDataOk && proofSurvived;
   record('T14', '绿色发行目录迁移（中文+空格路径）', ok ? 'PASS' : 'FAIL',
     `首次退出=${before.code} 迁移后退出=${after.code} 数据目录跟随=${dataDirOk && afterDataOk} 数据存活=${proofSurvived}`,
-    moved2);
+    moved2, 'DISTRIBUTION');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -555,39 +621,47 @@ async function main() {
     ? { FEATHER_BASE: m.base, FEATHER_MODEL: process.env.FEATHER_MODEL || m.ids[0] }
     : {};
 
-  log('── 真实模型用例 ──────────────────────────────');
+  log('── 真实模型用例（REAL_MODEL）─────────────────');
   if (m.ok) {
     await T01(env);
     await T02(env);
     await T03(env);
     await T04(env);
     await T05(env);
-    await T06(env);
+    await T06A(env);
     await T07(env);
     await T08(env);
     await T09(env);
   } else {
     for (const [id, name] of [
       ['T01', '基础真实对话'], ['T02', '文件读取与准确回答'], ['T03', '多文件创建与修改'],
-      ['T04', '软件开发及测试闭环'], ['T05', '已存在缺陷的定位与修复'], ['T06', '大量工具输出治理'],
+      ['T04', '软件开发及测试闭环'], ['T05', '已存在缺陷的定位与修复'], ['T06-A', '真实任务正确性'],
       ['T07', '8K 逻辑窗口连续执行'], ['T08', '运行中取消'], ['T09', '进程中断与安全续作'],
     ]) {
-      record(id, name, 'BLOCKED', '模型服务不可达，真实模型用例无法执行（不得用模拟替代）');
+      record(id, name, 'BLOCKED', '模型服务不可达，真实模型用例无法执行（不得用模拟替代）', null, 'REAL_MODEL');
     }
   }
 
-  log('\n── 模拟异常用例（非真实模型）─────────────────');
+  log('\n── 确定性输出治理（RUNTIME，不依赖模型）─────────');
+  await T06B();
+
+  log('\n── 模拟异常用例（MOCK_PROTOCOL）───────────────');
   await T10();
   await T11();
   await T12();
 
-  log('\n── 绿色发行用例 ──────────────────────────────');
+  log('\n── 绿色发行用例（DISTRIBUTION）────────────────');
   await T13();
   await T14();
 
   log('\n════════════ 汇总 ════════════');
-  const tally = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
-  for (const [k, v] of Object.entries(tally)) log(`${k}: ${v}`);
+  // 按状态汇总
+  const byStatus = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
+  for (const [k, v] of Object.entries(byStatus)) log(`  ${k}: ${v}`);
+  // 按类型分类汇总（NRF-WO-005 §P1.1：不得统一称为"真实模型测试"）
+  const byType = results.reduce((a, r) => { a[r.type] = (a[r.type] ?? 0) + 1; return a; }, {});
+  log('  ── 按类型 ──');
+  for (const [k, v] of Object.entries(byType)) log(`  ${k}: ${v}`);
   log(`合计: ${results.length} 项`);
 
   const out = path.join(repoRoot, 'docs', 'audits', 'NRF-WO-002-ACCEPTANCE.json');

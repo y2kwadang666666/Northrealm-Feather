@@ -122,6 +122,10 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
    */
   async function execute(call, ctx = {}) {
     const started = performance.now();
+    // 【为什么 __subtaskUsage 必须透传】NRF-WO-005 §P4.3：delegate_task 的 handler 返回
+    //   { content, __subtaskUsage }，core/loop 在工具执行后读取 result.__subtaskUsage 累加进
+    //   父任务总成本。若 done() 不把这个内部字段带出去，子任务 token 就永远到不了父 usageTotal，
+    //   "子任务 token 计入整个任务总成本"（§P3.6/G25）成为空话。done() 只映射固定字段，必须显式保留。
     const done = (outcome, extra = {}) => ({
       toolCallId: call.id,
       name: call.name,
@@ -131,6 +135,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       truncated: extra.truncated ?? false,
       dedup: extra.dedup ?? false,
       error: extra.error,
+      __subtaskUsage: extra.__subtaskUsage, // 内部字段：父 drive 读取后累加，不进入模型可见 content
       durationMs: Math.round(performance.now() - started),
     });
 
@@ -212,6 +217,8 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         content: budgeted.content,
         artifact: result?.artifact ?? budgeted.artifact,
         truncated: budgeted.truncated || Boolean(result?.artifact),
+        // ── NRF-WO-005 §P4.3：透传子任务 usage，使父 drive 能累加进总成本 ──
+        __subtaskUsage: result?.__subtaskUsage,
         dedup: budgeted.dedup,
       });
     } catch (e) {

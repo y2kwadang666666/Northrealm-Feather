@@ -65,7 +65,8 @@ export const ErrorCode = Object.freeze({
   TOOL_TIMEOUT: 'TOOL_TIMEOUT',
   TOOL_FAILED: 'TOOL_FAILED',
   TOOL_DENIED: 'TOOL_DENIED',               // 被权限策略拒绝（未执行）
-  CONTEXT_OVERFLOW: 'CONTEXT_OVERFLOW',
+  CONTEXT_OVERFLOW: 'CONTEXT_OVERFLOW',     // 预算/窗口层面无法容纳（与"结构非法"是两回事）
+  PROTOCOL_INVALID: 'PROTOCOL_INVALID',     // 消息结构非法：孤儿工具结果/悬空未结算调用/非法角色（NRF-WO-005 §P1.3）
   PATH_DENIED: 'PATH_DENIED',
   CANCELLED: 'CANCELLED',
   CONFIG_INVALID: 'CONFIG_INVALID',
