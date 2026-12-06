@@ -34,6 +34,11 @@ export function createSessionStore(dataDir) {
   fs.mkdirSync(sessionsDir, { recursive: true });
   fs.mkdirSync(artifactsRoot, { recursive: true });
 
+  // NRF-WO-009-C：会话标题缓存（按 events.jsonl 的 mtime+size 失效）
+  const titleCache = new Map();
+  // NRF-WO-009-C：状态快照缓存（避免状态面板轮询时反复全量重放事件）
+  const statusCache = new Map();
+
   function dirOf(id) { return path.join(sessionsDir, id); }
   function artifactDirOf(id) {
     const d = path.join(artifactsRoot, id);
@@ -132,13 +137,75 @@ export function createSessionStore(dataDir) {
       .map((id) => {
         try {
           const meta = JSON.parse(fs.readFileSync(path.join(sessionsDir, id, 'meta.json'), 'utf8'));
-          return { id, createdAt: meta.createdAt, model: meta.model?.model, workspace: meta.workspace };
+          const t = sessionTitle(id);
+          return {
+            id,
+            createdAt: meta.createdAt,
+            model: meta.model?.model,
+            workspace: meta.workspace,
+            // NRF-WO-009-C：会话标题来自首条用户消息（供左侧导航辨识），不改变既有字段
+            title: t.title,
+            messageCount: t.messageCount,
+          };
         } catch {
-          return { id, createdAt: null };
+          return { id, createdAt: null, title: null, messageCount: 0 };
         }
       })
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, limit);
+  }
+
+  /**
+   * NRF-WO-009-C：从事件日志提取会话标题（首条 role=user 消息的截断）与消息数。
+   * 【为什么需要】左侧导航此前只能显示时间戳，多条会话无法辨识。
+   * 【如何实现】只读取 events.jsonl 前 32KB（首条消息必在其中）；按 mtime+size 缓存，
+   *   避免列表刷新时对每个会话反复读盘。截断发生在字符层面，不破坏 UTF-8。
+   * 【与谁关联】被 list() 调用；只读事件日志，不写入、不改变事件格式。
+   * @returns {{title: string|null, messageCount: number}}
+   */
+  function sessionTitle(id) {
+    const file = path.join(dirOf(id), 'events.jsonl');
+    if (!fs.existsSync(file)) return { title: null, messageCount: 0 };
+    let st;
+    try { st = fs.statSync(file); } catch { return { title: null, messageCount: 0 }; }
+
+    const cached = titleCache.get(id);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return { title: cached.title, messageCount: cached.messageCount };
+    }
+
+    const HEAD_BYTES = 32 * 1024;
+    let title = null;
+    let messageCount = 0;
+    let fd = null;
+    try {
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.alloc(Math.min(HEAD_BYTES, st.size));
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      for (const ln of buf.slice(0, n).toString('utf8').split('\n')) {
+        if (!ln.trim()) continue;
+        let e;
+        try { e = JSON.parse(ln); } catch { continue; } // 末行可能被截断，跳过
+        if (e.type !== 'message') continue;
+        messageCount += 1;
+        if (!title && e.data?.message?.role === 'user') {
+          const c = e.data.message.content;
+          if (typeof c === 'string' && c.trim()) {
+            const one = c.replace(/\s+/g, ' ').trim();
+            title = one.length > 48 ? one.slice(0, 48) + '…' : one;
+          }
+        }
+      }
+    } catch {
+      /* 读失败不影响列表 */
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
+    }
+
+    // 消息数被 32KB 截断时不准，标记为 -1 交由调用方按"未知"处理
+    const truncated = st.size > HEAD_BYTES;
+    titleCache.set(id, { mtimeMs: st.mtimeMs, size: st.size, title, messageCount: truncated ? -1 : messageCount });
+    return { title, messageCount: truncated ? -1 : messageCount };
   }
 
   /**
@@ -180,6 +247,127 @@ export function createSessionStore(dataDir) {
     return null;
   }
 
+  /**
+   * NRF-WO-009-C：会话实时状态快照（右侧状态面板数据源）。
+   * 【做什么】把事件日志重放成"当前任务 / 上下文 / 运行时"三组真实指标。
+   * 【为什么存在】右侧状态面板必须展示真实数据；没有数据源就必须显示空状态，
+   *   绝不允许前端编造模型性能或进度。
+   * 【如何实现】单次遍历 events.jsonl，只保留每类事件的"最后一条"，按 mtime+size 缓存。
+   * 【与谁关联】被 gui/server.mjs 的 GET /api/sessions/:id/status 调用；
+   *   只读事件日志，不写入、不改变事件格式与任务状态。
+   * 【不可破坏的约定】所有字段要么是事件里真实出现的值，要么为 null（表示"未知"）。
+   * @returns {object|null} 会话不存在时返回 null
+   */
+  function statusOf(id) {
+    const dir = dirOf(id);
+    if (!fs.existsSync(path.join(dir, 'meta.json'))) return null;
+    const evFile = path.join(dir, 'events.jsonl');
+
+    let st = null;
+    try { st = fs.existsSync(evFile) ? fs.statSync(evFile) : null; } catch { /* ignore */ }
+    const cached = statusCache.get(id);
+    if (cached && st && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.data;
+
+    const { events: all } = createEventStore(evFile).readAll();
+
+    let task = null;
+    let lastState = null;
+    let lastCtx = null;
+    let lastReq = null;
+    let lastDone = null;
+    let lastUsage = null;
+    let lastMetrics = null;
+    let lastTool = null;
+    let finishedAt = null;
+
+    for (const ev of all) {
+      const d = ev.data || {};
+      switch (ev.type) {
+        case 'task.created':
+          if (d.task) task = { ...d.task };
+          break;
+        case 'task.state':
+          if (task && d.taskId === task.id) {
+            task.state = d.to;
+            if (typeof d.stepIndex === 'number') task.stepIndex = d.stepIndex;
+            task.stopReason = d.reason ?? null;
+            lastState = { ts: ev.ts, ...d };
+            if (isTerminal(d.to)) finishedAt = ev.ts;
+          }
+          break;
+        case 'context.built':
+          if (!task || d.taskId === task.id) lastCtx = { ts: ev.ts, ...d };
+          break;
+        case 'model.request':
+          if (!task || d.taskId === task.id) lastReq = { ts: ev.ts, ...d };
+          break;
+        case 'model.done':
+          if (!task || d.taskId === task.id) lastDone = { ts: ev.ts, ...d };
+          break;
+        case 'usage':
+          if (!task || d.taskId === task.id) lastUsage = { ts: ev.ts, ...d };
+          break;
+        case 'task.metrics':
+          if (task && d.taskId === task.id) lastMetrics = d;
+          break;
+        case 'tool.call':
+          if (!task || d.taskId === task.id) lastTool = { ts: ev.ts, ...d };
+          break;
+        default:
+          break;
+      }
+    }
+
+    const lastEvent = all.length ? all[all.length - 1] : null;
+    const startedAt = task?.createdAt ?? null;
+    const durationMs = lastMetrics?.durationMs
+      ?? (startedAt && finishedAt ? Date.parse(finishedAt) - Date.parse(startedAt) : null);
+
+    const data = {
+      sessionId: id,
+      updatedAt: lastEvent?.ts ?? null,
+      task: task ? {
+        id: task.id,
+        state: task.state ?? null,
+        goal: typeof task.goal === 'string' && task.goal.trim() ? task.goal.trim() : null,
+        stepIndex: typeof task.stepIndex === 'number' ? task.stepIndex : null,
+        stopReason: task.stopReason ?? null,
+        startedAt,
+        finishedAt,
+        durationMs: Number.isFinite(durationMs) ? durationMs : null,
+        steps: lastMetrics?.steps ?? null,
+        toolCalls: lastMetrics?.calls ?? null,
+        toolFailures: lastMetrics?.failures ?? null,
+        currentTool: lastTool?.name ?? null,
+        currentToolAt: lastTool?.ts ?? null,
+        waitingReason: lastState?.to === TaskState.WAITING ? (lastState.reason ?? null) : null,
+      } : null,
+      context: lastCtx || lastReq ? {
+        estimatedTokens: lastReq?.estimatedTokens ?? null,
+        budget: lastCtx?.budget ?? null,
+        messageCount: lastCtx?.messageCount ?? null,
+        trimmed: typeof lastCtx?.trimmed === 'boolean' ? lastCtx.trimmed : null,
+        lastBuiltAt: lastCtx?.ts ?? null,
+      } : null,
+      runtime: lastDone || lastUsage ? {
+        lastRequestAt: lastReq?.ts ?? null,
+        lastResponseAt: lastDone?.ts ?? null,
+        ttftMs: lastDone?.ttftMs ?? null,
+        lastDurationMs: lastDone?.durationMs ?? null,
+        finishReason: lastDone?.finishReason ?? null,
+        promptTokens: lastUsage?.prompt_tokens ?? null,
+        completionTokens: lastUsage?.completion_tokens ?? null,
+        totalTokens: lastUsage?.total_tokens ?? null,
+        requests: lastUsage?.requests ?? null,
+        tokenSource: lastUsage?.source ?? null,
+      } : null,
+    };
+
+    if (st) statusCache.set(id, { mtimeMs: st.mtimeMs, size: st.size, data });
+    return data;
+  }
+
+
   /** 追加一条消息（写事件 + 内存同步） */
   function addMessage(session, message) {
     session.messages.push(message);
@@ -187,5 +375,5 @@ export function createSessionStore(dataDir) {
     return message;
   }
 
-  return { root, sessionsDir, artifactsRoot, create, open, list, addMessage, artifactDirOf, findTask };
+  return { root, sessionsDir, artifactsRoot, create, open, list, addMessage, artifactDirOf, findTask, statusOf };
 }

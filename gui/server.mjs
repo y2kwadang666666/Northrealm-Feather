@@ -170,6 +170,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── API: 会话实时状态（NRF-WO-009-C 右侧状态面板）──
+    // 只读快照：任务/上下文/运行时三组指标全部来自事件日志，缺失一律 null。
+    if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/status') && req.method === 'GET') {
+      const parts = pathname.split('/').filter(Boolean); // ['api','sessions','<id>','status']
+      const id = parts[2];
+      if (!id) {
+        json(res, 400, { error: 'session id required' });
+        return;
+      }
+      try {
+        const snap = store.statusOf(id);
+        if (!snap) {
+          json(res, 404, { error: 'session not found' });
+          return;
+        }
+        // 步骤预算来自当前配置（不在事件里），由服务端补齐，前端不自行猜测
+        json(res, 200, { ...snap, stepBudget: config.maxSteps || 12 });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
     // ── API: 获取会话历史消息（NRF-WO-009 P0-4 修复：浏览器刷新后恢复聊天历史）──
     if (pathname.startsWith('/api/sessions/') && req.method === 'GET') {
       const id = pathname.split('/').pop();
