@@ -1,92 +1,90 @@
-# ADR-001 · 技术栈决策
+# ADR-001 · Technology stack
 
-- **状态**：已决定（NRF-WO-001 授权范围内自主决策）
-- **日期**：2026-12-06
-- **决策者**：灵羽 Agent 开发工程师
+- **Status**: Accepted
+- **Date**: 2026-12-06
+- **Decision owner**: Feather core engineering
 
 ---
 
-## 1. 决策
+## 1. Decision
 
-**主开发语言与运行时：TypeScript 语义风格的 JavaScript（ESM）+ Node.js 22**。
+**Primary language and runtime: JavaScript (ESM, TypeScript-style typing) on Node.js 22.**
 
-- 源码形态：`.mjs`（ESM），**不引入构建步骤**（无 tsc / bundler），保持可直接运行、可直接阅读。
-- 运行时：Node.js `>= 22`（本机 v22.22.2）。
-- 依赖策略：**核心零第三方依赖**，仅使用 Node 内置模块（`node:fs`、`node:http`/`fetch`、`node:path`、`node:crypto`、`node:test`）。类型约束通过 JSDoc + 运行时校验实现，而不是编译期。
-- 持久化：**先文件（JSONL + JSON）**，SQLite 作为待实测候选（见 §5）。
+- Source form: `.mjs` (ESM), **no build step** (no `tsc`, no bundler), so the code runs and reads directly.
+- Runtime: Node.js `>= 22` (developed against v22.22.2).
+- Dependency policy: **zero third-party runtime dependencies** — only Node built-ins (`node:fs`, `node:http` / `fetch`, `node:path`, `node:crypto`, `node:test`). Type constraints are enforced through JSDoc plus runtime validation rather than compile time.
+- Persistence: **file first (JSONL + JSON)**; SQLite is a candidate to adopt once measured to be necessary (see §5).
 
-## 2. 候选评估（基于实测环境）
+## 2. Candidate evaluation (based on the actual environment)
 
-| 候选 | 本机可用性（实测） | 结论 |
+| Candidate | Availability in the environment (measured) | Conclusion |
 |---|---|---|
-| **Node.js 22** | ✅ v22.22.2，npm 10.9.7 | **选中** |
-| Python 3.13 | ⚠️ 解释器存在，但 **pip / pip3 均不存在**，无法装依赖、无法打包 | 排除 |
-| Rust | ❌ cargo / rustc 未安装 | 排除（需先装工具链，属"安装大型系统组件"风险） |
-| Go | ❌ 未安装 | 排除 |
-| Bun / Deno | ❌ 未安装 | 排除 |
+| **Node.js 22** | ✅ v22.22.2, npm 10.9.7 | **selected** |
+| Python 3.13 | ⚠️ interpreter present, but **no pip / pip3**, so dependencies cannot be installed and the app cannot be packaged | excluded |
+| Rust | ❌ cargo / rustc not installed | excluded (would require installing a large toolchain) |
+| Go | ❌ not installed | excluded |
+| Bun / Deno | ❌ not installed | excluded |
 
-> **首要理由是可用性**：本轮必须在「不安装大型系统组件、不下载大型依赖」的约束下交付真实可运行程序。**只有 Node 同时满足"已安装 + 零依赖可完成全部需求"**。
+> **Availability is the primary driver**: the deliverable must be a real, runnable program without installing large system components or downloading large dependencies. **Node is the only candidate that is both already installed and able to meet every requirement with zero dependencies.**
 
-## 3. 逐维评估（Node 的胜出理由与代价）
+## 3. Per-dimension evaluation (why Node, and at what cost)
 
-| 维度 | 评估 |
+| Dimension | Assessment |
 |---|---|
-| **Agent 核心运行开销** | Node 常驻约 40–60MB RSS（实测见 §6），对 Harness 自身开销（优化优先级 P4）可接受。模型推理才是总耗时主体（P0.2 明确：不得因语言理论性能直接推断整体更快）。 |
-| **异步 I/O 与流式** | 原生 `fetch` 支持 `ReadableStream`，SSE 逐帧解析自然；无需第三方 SDK。 |
-| **长时运行稳定性** | Node 事件循环适合长连接；本 Harness 主要开销在等待推理，不在 CPU。 |
-| **进程管理** | `child_process.spawn` 可精确控制 cwd/env/stdio，可 `kill` 进程树（Windows 用 `taskkill /T`）。 |
-| **并发与取消** | `AbortController` / `AbortSignal` 原生，贯穿 fetch 与子进程。 |
-| **跨平台** | Win/macOS/Linux 同一份源码；路径处理用 `node:path`。 |
-| **内存占用** | 中等；A01 Token Meter 用启发式估算，不加载 tokenizer 大表。 |
-| **模型协议适配** | OpenAI Chat Completions / Responses / Anthropic / Gemini 均为 HTTP+JSON，手写适配器即可。 |
-| **持久化** | JSONL 追加写极快；SQLite 可通过 `node:sqlite`（Node 22 内置实验模块）或外部 CLI 接入，**不阻塞本轮**。 |
-| **编译与发行** | 零构建：`node cli/main.mjs` 即跑。后续可用 Node SEA 打单文件。 |
-| **AI 辅助开发效率** | 高（本轮为 AI Native 研发，迭代速度是关键约束）。 |
-| **社区维护成本** | 低（无构建链、无依赖地狱）。 |
+| **Core runtime overhead** | Node holds roughly 40–60 MB RSS (see §6); acceptable for the harness's own overhead. Model inference dominates total wall time — language-level performance alone does not make the whole system faster. |
+| **Async I/O and streaming** | native `fetch` exposes `ReadableStream`; SSE frames parse naturally; no third-party SDK needed. |
+| **Long-running stability** | the event loop suits long-lived connections; the harness spends most of its time waiting on inference, not on CPU. |
+| **Process management** | `child_process.spawn` gives precise control over cwd / env / stdio and can kill the process tree (`taskkill /T` on Windows). |
+| **Concurrency and cancellation** | `AbortController` / `AbortSignal` are native and flow through both fetch and child processes. |
+| **Cross-platform** | the same source runs on Windows / macOS / Linux; path handling via `node:path`. |
+| **Memory footprint** | moderate; the token meter uses a heuristic estimate rather than loading a large tokenizer table. |
+| **Model protocol adaptation** | OpenAI Chat Completions / Responses, Anthropic, and Gemini are all HTTP + JSON, so hand-written adapters suffice. |
+| **Persistence** | JSONL append is fast; SQLite can be reached through `node:sqlite` (a built-in experimental module in Node 22) or an external CLI, so it does not block the current release. |
+| **Build and distribution** | zero build: `node cli/main.mjs` runs it. A single-file executable can be produced later via Node SEA. |
+| **AI-assisted development efficiency** | high (the codebase is developed in an AI-native workflow, so iteration speed is a key constraint). |
+| **Community maintenance cost** | low (no build chain, no dependency hell). |
 
-**代价（如实记录）**：
-1. **CPU 密集路径弱于 Rust/C**：Token 估算、大文本处理、SHA 计算。当前用启发式估算，量级可接受；若阶段 05 证明热路径瓶颈，**仅替换该纯函数模块**（模块边界已设计为无 I/O 纯函数），不推翻架构。
-2. **无编译期类型检查**：以 JSDoc + 运行时 schema 校验 + `node --test` 断言弥补。**风险：接口漂移只能靠测试发现**。
-3. **单进程内存上限**：大文件处理必须走流式与外部保存（P4.5 已要求），不能整文件读入。
+**Costs (recorded honestly):**
 
-## 4. 为什么不选多语言/多进程
+1. **CPU-heavy paths are weaker than Rust/C**: token estimation, large-text processing, and SHA computation. The current heuristic estimate is acceptable in magnitude; if a future stage proves the hot path is a bottleneck, **only that pure-function module** is replaced (module boundaries are already designed as I/O-free pure functions), without overturning the architecture.
+2. **No compile-time type checking**: covered by JSDoc + runtime schema validation + `node --test` assertions. **Risk: interface drift is only caught by tests.**
+3. **Single-process memory ceiling**: large files must be handled with streaming and external persistence; a file is never read into memory whole.
 
-V1.0 §3.1 与 WO P0.3 均要求：**无明确必要性不得采用多语言、多服务、多进程架构**。
-本轮为单进程 CLI，三引擎在同一进程内经函数调用协作，**不引入 IPC/服务拆分**。
+## 4. Why not multi-language / multi-process
 
-## 5. 持久化：先文件，SQLite 待实测（修正此前判断）
+The system is a single-process CLI, and the three engines collaborate within one process through function calls. **No IPC or service split is introduced.** Multi-language, multi-service, or multi-process architectures are adopted only when there is a clear, demonstrated need; there is none here.
 
-- **本轮实现**：`storage/sessions/<sessionId>/events.jsonl`（append-only）+ `meta.json` + `artifacts/`（大型工具输出）。
-- **理由**：满足 WO P7.1「选择满足需求的最轻量方案」；JSONL 可 `cat`/`grep`，无依赖、无 schema 迁移成本。
-- **SQLite 准入条件**（实测不达标则不引入）：
- 1. 会话数 > 1000 时事件检索耗时影响体验；
- 2. 需要跨会话结构化查询（按 token/耗时聚合）；
- 3. 崩溃一致性证明文件写入不足。
-- **Node 侧接入方式**：Node 22 已内置 `node:sqlite`（实验性），无需第三方依赖，届时评估。
+## 5. Persistence: file first, SQLite pending measurement
 
-> 更正记录：立项初期曾判断"禁用 SQLite"。V1.0 §6.2 将 SQLite 列为候选，故修正为"**先文件，实测证明必要时再引入**"。
+- **Implemented now**: `storage/sessions/<sessionId>/events.jsonl` (append-only) + `meta.json` + `artifacts/` (large tool outputs).
+- **Rationale**: the lightest solution that meets the requirement. JSONL can be inspected with `cat` / `grep`, has no dependencies, and carries no schema-migration cost.
+- **Conditions for adopting SQLite** (only if measurement shows they are met):
+  1. event-retrieval latency degrades once sessions exceed ~1000;
+  2. cross-session structured queries are needed (aggregating by token / duration);
+  3. crash consistency proves that file writes are insufficient.
+- **Access path on Node**: Node 22 already ships `node:sqlite` (experimental), so it would add no third-party dependency; evaluated when the conditions above are met.
 
-## 6. 实测基线（本机，Node 自身开销）
+## 6. Measured baseline (local, Node's own overhead)
 
-| 指标 | 实测值 | 采集方式 |
+| Metric | Measured value | How captured |
 |---|---|---|
-| Node 版本 | v22.22.2 | `node --version` |
-| 空进程 RSS | 见 `docs/audits/NRF-WO-001-PERFORMANCE-BASELINE.md` | `process.memoryUsage()` |
-| 启动到 CLI ready | 见同上 | `performance.now()` |
+| Node version | v22.22.2 | `node --version` |
+| Empty-process RSS | see internal audit records | `process.memoryUsage()` |
+| Startup to CLI ready | see internal audit records | `performance.now()` |
 
-（数值在第一轮真实运行后写入，不预先编造。）
+The numeric values for memory and startup latency are recorded in the internal performance-baseline audit rather than in this document.
 
-## 7. 影响
+## 7. Consequences
 
-- 目录结构按 V1.0 §14.2，但**只创建已实现的模块**，不建空壳。
-- 所有模块必须**无第三方依赖**；如需引入，须单独出 ADR 并说明用途与许可证。
-- 核心纯逻辑（预算计算、状态机、压缩决策）**禁止直接调用 I/O**，为将来局部替换留出边界。
+- The directory layout creates only modules that actually exist; no empty scaffolding.
+- Every module must have **zero third-party dependencies**; introducing one requires a separate ADR stating its purpose and license.
+- Core pure logic (budget computation, the state machine, compaction decisions) is **forbidden from calling I/O directly**, keeping the boundary open for localized replacement later.
 
-## 8. 未采用方案的原因（一句话）
+## 8. Rejected alternatives (one line each)
 
-| 方案 | 未采用原因 |
+| Alternative | Reason rejected |
 |---|---|
-| Rust | 工具链未安装；本轮不得安装大型系统组件；AI Native 迭代速度受限 |
-| Python | 无 pip，无法管理依赖与打包 |
-| Go | 未安装，且无 pip 等价物可快速获取 |
-| 多语言混合 | 违反"无明确必要性不得多语言" |
+| Rust | toolchain not installed; installing large system components is out of scope; would slow AI-native iteration |
+| Python | no pip, so dependency management and packaging are not possible |
+| Go | not installed, and there is no pip equivalent for quick acquisition |
+| Multi-language mix | violates "no multi-language without a clear need" |

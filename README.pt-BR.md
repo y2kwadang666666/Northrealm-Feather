@@ -1,182 +1,118 @@
 <div align="center">
 
-# PENA DO REINO DO NORTE
+# PLUMA DO REINO DO NORTE
 
 ### NORTHREALM FEATHER · 北境灵羽
 
-**Deixe suas ideias voarem.**
+**Deixe suas ideias alçarem voo.**
 
-`Código aberto` · `Nativo em IA` · `Amigável a LLMs locais` · `Engenharia independente`
-
-***Poder de computação limitado. Imaginação ilimitada.***
-
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
+`Código aberto` · `Leve` · `Eficiente em recursos` · `Modelos locais primeiro`
 
 </div>
 
----
-
-## Por que este projeto existe
-
-Uma pena é leve, e ainda assim pode voar muito longe com o vento.
-
-O mesmo vale para ideias: ninguém deveria perder a chance de explorar, aprender, criar e tornar real o que imagina, só porque não tem um cluster de GPUs, uma placa de vídeo topo de linha ou um orçamento generoso de nuvem.
-
-O Feather não precisa ser a IA mais poderosa do mundo. Precisa ser aquilo que leva *o seu* pensamento mais longe do que você chegaria sozinho.
-
-O Feather não destaca o quão poderoso é um modelo, nem o quão caro o hardware precisa ser. O que ele afirma é isto: **não importa quanta computação você tenha, você nunca deveria perder a chance de explorar, criar e realizar as suas próprias ideias.**
-
-> **Uma pena é leve. O pensamento não tem peso. A criação não deveria ter fronteiras.**
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
 ---
 
-## Marca
+O Northrealm Feather é um **Agent Harness** de propósito geral, desenvolvido de forma independente, leve e eficiente em recursos. Ele foi otimizado para modelos locais e ambientes computacionais com restrições — VRAM limitada, pesos quantizados, KV cache pequeno e janelas de contexto de 8K–32K — ao mesmo tempo em que permanece totalmente independente do modelo: funciona com qualquer endpoint compatível com a API do OpenAI, seja um servidor de inferência local ou uma API em nuvem.
 
-**Missão**
+O Feather carrega seu próprio runtime Node.js com versão fixa, tem zero dependências de aplicativos de terceiros e roda como uma única pasta portátil.
 
-> Que as ideias sejam tão livres quanto uma pena. Que a criação deixe de ser limitada pelo poder de computação.
->
-> Northrealm Feather carrega suas ideias e as faz voar mais longe.
+## Funcionalidades
 
-**Slogan**
+- **Núcleo de agente independente.** Um ciclo completo de chamadas ao modelo, com streaming, execução de ferramentas e gestão de estado de tarefas — nenhum framework externo de agentes é necessário.
+- **Independente do modelo.** Funciona com qualquer endpoint de modelo compatível com o OpenAI (local ou nuvem); modelos locais são um caso de uso de primeira classe, não um acréscimo posterior.
+- **Hierarquia de tarefas.** Decompõe trabalho complexo em subtarefas que executam em contextos isolados, mantendo uma única janela livre de detalhes irrelevantes. Subtarefas herdam as permissões, o sinal de cancelamento e o orçamento da tarefa pai e devolvem os resultados a ela.
+- **Controle de atenção.** Constrói cada solicitação ao modelo por meio de um único construtor de contexto que aplica um orçamento de tokens, protege os objetivos e as restrições do usuário, deduplica a saída repetida de ferramentas e — somente quando o recorte determinístico é insuficiente — recorre a um resumo semântico.
+- **Execução confiável.** Um modelo de tarefas em sete estados, recuperação segura de efeitos colaterais (uma chamada de ferramenta não resolvida nunca é reexecutada às cegas), cancelamento que elimina a árvore de processos filhos e uma política de comandos que rejeita comandos perigosos antes de sua execução.
+- **Persistência de sessão.** Sessões são armazenadas como logs de eventos somente de acréscimo (append-only); uma tarefa pode ser retomada após uma interrupção, preservando o trabalho já concluído.
+- **Despliegue portátil.** Uma única pasta com um runtime Node.js embutido. Sem instalador, sem gerenciador de pacotes, sem privilégios de administrador.
 
-> **Pense leve. Vá longe.**
->
-> *Let your ideas take flight.*
+## Início rápido
 
-**Nomenclatura**
+O Feather é distribuído como um programa portátil. Baixe o arquivo de release, descompacte-o e execute `Start.cmd` (Windows) ou `node app/cli/main.mjs` (se você já tem Node.js 22+):
 
-| Item | Nome |
-|---|---|
-| Nome completo (chinês) | 北境灵羽 |
-| Nome completo (inglês) | NORTHREALM FEATHER |
-| Nome curto (chinês) | 灵羽 |
-| Produto | Feather Agent |
-| Motor central | Feather Core |
-| Nome de engenharia | Northrealm Feather |
+```
+Start.cmd doctor                       # reporta o runtime, a configuração e os modelos disponíveis
+Start.cmd run "Leia a pasta src/ e resuma o que este projeto faz"
+Start.cmd run "Escreva fizzbuzz.mjs, execute-o e confirme as primeiras 15 saídas"
+Start.cmd chat                         # sessão interativa
+Start.cmd resume <id-da-tarefa>        # retoma uma tarefa interrompida
+Start.cmd log <id-da-sessão>           # inspeciona o log de eventos de uma sessão
+```
 
-**A família Northrealm**
+### Configuração
 
-| Produto | O que representa |
-|---|---|
-| 北境灵典 · CODEX | Que o conhecimento se torne poder |
-| 北境灵枢 · NEXUS | Que a inteligência amplie o possível |
-| 北境灵导 · LINGDAO | Que a gestão volte à ordem |
-| **北境灵羽 · FEATHER** | **Que as ideias voem longe** |
+Edite `config/feather.json`:
 
----
+```jsonc
+{
+  "model": "qwen3-8b",                 // nome do modelo, conforme reportado pelo seu serviço de modelos
+  "baseURL": "http://127.0.0.1:11434/v1",   // qualquer endpoint compatível com o OpenAI
+  "contextWindow": 32768,              // janela de contexto lógica que o harness visa
+  "maxOutputTokens": 4096,
+  "maxSteps": 12,                      // orçamento de passos por tarefa
+  "language": "auto"                   // "zh" | "en" | "auto"
+}
+```
 
-## O que é o Feather
+Por padrão, `baseURL` aponta para um servidor Ollama local (`http://127.0.0.1:11434/v1`). O comando `Doctor` lista os modelos expostos pelo seu endpoint configurado, para que você possa copiar o nome exato do modelo. O serviço de modelos é uma capacidade externa fornecida pelo usuário: o Feather inicia e permanece utilizável (sessões, configuração e logs) mesmo quando ele está offline.
 
-Um **Agent Harness** leve, de propósito geral, desenvolvido de forma totalmente independente.
+## Arquitetura
 
-- Roda em **processo único**: sem servidor de banco de dados, sem daemon persistente, sem contêiner.
-- **Independente de modelo**: funciona com modelos de nuvem de alto desempenho e com modelos locais pequenos em GPUs de consumo.
-- **Projetado para restrições reais**: VRAM limitada, pesos quantizados, KV cache pequeno, janelas de contexto de 8K–32K.
-- **Três motores centrais**: lógica de execução, hierarquia de tarefas e controle de atenção.
+O Feather é um processo único ESM em Node.js 22+, sem nenhuma dependência de terceiros.
 
-O valor do Feather não é um modelo mais inteligente, mas **extrair mais trabalho real da inteligência que o modelo já possui**: menos tokens, menos prefill repetido e mais tarefas concluídas.
+```
+cli/main.mjs                 ponto de entrada: run / resume / chat / sessions / log / doctor
+  core/loop.mjs              loop do agente: monta contexto → chama modelo → executa ferramentas → continua
+    core/context.mjs         construtor de contexto (orçamento, conjunto de trabalho, dedupe, compactação)
+    core/budget.mjs          estimativa de tokens e planejamento de orçamento
+    core/state.mjs           máquina de estados da tarefa
+    models/gateway.mjs       chamadas ao modelo em streaming, classificação de erros, reprocesso limitado
+    tools/registry.mjs       execução de ferramentas, tempo limite, cancelamento, orçamento de saída
+    tools/fs.mjs             ferramentas de arquivos (listar / ler / escrever / editar / buscar)
+    tools/terminal.mjs       execução de comandos (cancelável, derrubada da árvore de processos)
+    storage/session.mjs      persistência de sessão (log de eventos + artefatos)
+  core/task.mjs              hierarquia de tarefas (subtarefas em contexto isolado)
+  runtime/paths.mjs          guarda de caminhos do workspace (fail-closed)
+  runtime/policy.mjs         política de permissão de comandos (lista de negação, fail-closed)
+```
 
-## O que o Feather não é
+Os contratos completos dos módulos — estados, formatos de dados, semântica de erros e as regras de camadas de contexto — estão documentados em [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).
 
-- Não é um cliente de chat embrulhando uma API de modelo.
-- Não é um invólucro fino sobre outro framework de agentes.
-- Não é um marketplace de plugins, uma plataforma corporativa nem um simulador de sociedade multiagente.
-- Não é fork, tradução ou reempacotamento de qualquer produto de agentes existente.
+## Desempenho e uso de recursos
 
-Arquitetura, fronteiras de módulos, estruturas de dados e código são implementação própria do Feather.
+O Feather foi projetado para aumentar a utilização efetiva da inteligência que um modelo já possui, em vez de exigir um modelo maior:
 
----
+- **Menos tokens desperdiçados.** A deduplicação agrupa saídas de ferramentas idênticas byte a byte; o conjunto de trabalho ativo mantém o trabalho recente e elimina apenas detalhes mais antigos e recuperáveis; um resumo semântico só é acionado quando o recorte determinístico não consegue satisfazer o orçamento.
+- **Estabilidade do prefixo.** O prompt de sistema estável byte a byte permite que o backend do modelo reutilize o prefixo do KV cache entre solicitações. Cada solicitação registra um hash do prefixo como um indicador de estabilidade do prefixo lógico (não uma métrica de acertos físicos no cache).
+- **Trabalho limitado.** Um orçamento de passos por tarefa e um detector de falta de progresso interrompem loops improdutivos em vez de deixá-los correr até o limite.
 
-## Objetivos
+Os números exatos para cada ambiente dependem do modelo e do hardware em uso; o projeto registra linhas de base medidas em seus materiais de auditoria interna.
 
-### Objetivo 1 — Um núcleo de agente generalista realmente bom
+## Roadmap
 
-Concluir um Agent Harness capaz de **rodar de forma independente, trabalhar por longos períodos e continuar executando tarefas complexas**.
+- Ajuste da compactação semântica sob pressão contínua do contexto.
+- Interface de desktop (hoje existe apenas a superfície de CLI).
+- Resistência de longa duração e ferramental de detecção de vazamentos.
+- Benchmarks comparativos sob condições idênticas.
 
-O Feather não é um cliente de chat para um modelo, nem uma aplicação periférica que precise de outro framework de agentes para funcionar.
+## Contribuir
 
-Ele precisa ter seu próprio **motor de execução, mecanismo de chamada de modelos, mecanismo de organização de tarefas, mecanismo de controle de atenção, mecanismo de gestão de estado e mecanismo de recuperação de falhas**.
-
-### Objetivo 2 — Execução eficiente com poucos recursos
-
-| O que o usuário enfrenta | O que o Feather deve resolver |
-|---|---|
-| VRAM insuficiente | Reduzir contexto e concorrência desnecessários |
-| Prefill lento | Evitar entrada repetida e recálculo |
-| Decode lento | Cortar saída inútil e raciocínio desnecessário |
-| KV cache pequeno | Elevar a utilização efetiva do contexto |
-| Baixa precisão de KV cache | Reduzir interferência em contextos longos |
-| Baixa precisão de quantização | Melhorar aderência a instruções e confiabilidade de ferramentas |
-| Modelos pequenos limitados | Reduzir a carga cognitiva de cada tarefa |
-| Tarefas longas que se interrompem | Persistência de estado e recuperação confiáveis |
-| Esquecimento após compactação | Maior fidelidade ao compactar o contexto |
-| O modelo repete as mesmas ações | Detectar loops ineficazes e trabalho duplicado |
-
----
-
-## Estado atual
-
-> **Fase 0 — Definição de arquitetura e preparação de engenharia.**
-> **Ainda não existe um agente executável. Esta página não afirma nenhuma funcionalidade sem evidência de execução real.**
-
-| Fase | Conteúdo | Estado |
-|---|---|---|
-| 00 | Arquitetura, stack técnico, fronteiras de módulos, linha de base | **em andamento** |
-| 01 | Núcleo do agente: chamadas ao modelo, loop de execução, streaming, ferramentas básicas | planejado |
-| 02 | Confiabilidade: persistência, classes de erro, retentativas, cancelamento, recuperação | planejado |
-| 03 | Hierarquia de tarefas: decomposição, isolamento de contexto, retorno de resultados | planejado |
-| 04 | Controle de atenção: orçamento de tokens, admissão, poda, compactação, restauração | planejado |
-| 05 | Otimização para baixos recursos: janelas de 32K, modelos pequenos, quantização, reuso de cache | planejado |
-| 06 | Superfície mínima de produto: CLI/UI, configuração de modelos, sessões, estado de execução | planejado |
-| 07 | Testes de estresse de longa duração: execução contínua, injeção de falhas, detecção de vazamentos | planejado |
-| 08 | Comparação com harnesses comparáveis em condições idênticas | planejado |
-| 09 | Lançamento oficial em código aberto | planejado |
-
----
-
-## Princípios de engenharia
-
-1. **Correção da tarefa** acima de tudo.
-2. **Estabilidade de execução** antes de velocidade.
-3. **Vazão real de tarefas** antes de números de tokens.
-4. **Eficiência de tokens e KV cache** antes de elegância arquitetural.
-5. **Overhead do próprio framework** deliberadamente pequeno.
-6. **Polimento da superfície** por último.
-
-Regras não negociáveis:
-
-- O modelo dizer "concluído" não é evidência de que a tarefa foi concluída.
-- Resultado de ferramenta desconhecido nunca é reexecutado às cegas: primeiro se verifica o efeito colateral.
-- "Definido", "implementado", "conectado", "executado", "verificado" e "entregue" são seis estados distintos; não os confundimos.
-
----
+Issues e pull requests são bem-vindos. A base de código é deliberadamente pequena; preferem-se contribuições que mantenham o núcleo leve e livre de dependências. Consulte [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md) para as fronteiras dos módulos e o processo de mudanças.
 
 ## Licença
 
-**A definir.** A preferência atual é a [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Nenhum arquivo de licença é incluído antes da decisão formal.
+**Apache License 2.0. Veja [LICENSE](LICENSE).**
+
+O runtime Node.js embutido é um software de terceiro sob a licença MIT; veja `licenses/THIRD-PARTY-NOTICES.md` no pacote de distribuição.
 
 ---
 
 <div align="center">
 
-**Feito para todos. Otimizado para o hardware que você já tem.**
+**Deixe suas ideias alçarem voo.**
 
-*Um presente para a comunidade de IA de código aberto.*
-
-**Poder de computação limitado. Imaginação ilimitada.**
+*Let your ideas take flight.*
 
 </div>
-
----
-
-## Green release (portable, zero-install)
-
-**Unzip. Double-click `Start.cmd`. That is the entire installation.**
-
-No `npm install`, no Python, no Java, no database server, no daemon, no container, no admin rights,
-no PATH changes, no registry writes. Feather bundles its own pinned Node.js runtime and derives every
-path from **where the program lives** — so it runs from a Chinese path, a path with spaces, another
-drive, or any working directory, and keeps its config and history when the folder is moved.
-There are **zero third-party application dependencies**, and the program still starts when the
-model service is offline.
