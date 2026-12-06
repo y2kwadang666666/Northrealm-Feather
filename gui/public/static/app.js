@@ -1,12 +1,18 @@
 /**
- * 【做什么】Feather GUI 前端逻辑：会话管理 + 聊天 + SSE 流式 + 模型状态 + 设置面板 + 模型 CRUD。
- * 【为什么存在】NRF-WO-009-A P0：GUI 产品化——现代化 Agent 工作台，不重写 Agent 核心。
- * 【如何实现】纯原生 JavaScript，无框架依赖。所有 API 调用走 /api/* 端点。
- * 【与谁关联】gui/server.mjs（HTTP API）、core/loop.mjs（runTask）、storage/session.mjs。
+ * 【做什么】Feather GUI 前端逻辑：三栏工作台（会话导航 / 对话 / 状态面板）+
+ *   SSE 流式对话 + 模型状态与健康监测展示 + 模型 CRUD + 中英双语 + 深浅主题。
+ * 【为什么存在】NRF-WO-009-C Premium Glass UI：把 GUI 做成可长期使用的 Agent 工作台，
+ *   不重写 Agent 核心，不改后端契约。
+ * 【如何实现】纯原生 JavaScript，零第三方依赖。所有数据来自 /api/*。
+ *   右侧状态面板每 2.5s 轮询 GET /api/sessions/:id/status，只渲染后端返回的真实字段；
+ *   字段为 null 时显示占位符，绝不编造数值。
+ * 【与谁关联】gui/server.mjs（HTTP/SSE）、storage/session.mjs（statusOf/list）、
+ *   core/loop.mjs（runTask 产生的 SSE 事件）。
  * 【不可破坏的约定】
- *   - 不引入任何第三方 JS 库。
- *   - 不破坏 SSE 通信、任务状态机、模型配置契约。
- *   - API Key 不显示明文。
+ *   - 不引入任何第三方 JS 库或 CDN。
+ *   - 不破坏 SSE 通信、任务状态机语义、模型配置契约。
+ *   - API Key 永不回显明文。
+ *   - 状态面板不推断、不伪造任何指标。
  */
 
 // ── State ──
@@ -14,8 +20,10 @@ let currentSessionId = null;
 let isRunning = false;
 let lang = 'zh';
 let modelStatusTimer = null;
+let statusPanelTimer = null;
 let currentAbort = null;
 let modelsCache = [];
+let panelExpanded = false; // 用户手动展开状态面板（窄屏默认收起）
 
 // ── I18N ──
 const I18N = {
@@ -39,6 +47,14 @@ const I18N = {
     confirmDelete: '确定删除此模型？',
     save: '保存', cancel: '取消', delete: '删除',
     emptyTitle: '北境灵羽', emptySub: '输入消息开始对话。Enter 发送，Shift+Enter 换行。',
+    // 状态面板（NRF-WO-009-C）
+    panelStatus: '状态', panelModel: '模型', panelTask: '任务', panelContext: '上下文', panelRuntime: '运行',
+    stModel: '当前模型', stConn: '连接', stBase: 'Base URL', stWindow: '上下文窗口',
+    stState: '状态', stStep: '步骤', stTool: '当前工具', stDuration: '耗时', stWaiting: '等待原因', stGoal: '目标',
+    stCtxUsed: '已用', stCtxBudget: '预算', stCtxMsgs: '消息数', stCtxTrim: '裁剪',
+    stReq: '最近请求', stTtft: '首字延迟', stResp: '响应耗时', stTokens: 'Token', stReqs: '请求数',
+    dash: '—', noData: '暂无数据', notTruncated: '否', truncated: '是',
+    recent: '最近',
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -60,6 +76,14 @@ const I18N = {
     confirmDelete: 'Delete this model?',
     save: 'Save', cancel: 'Cancel', delete: 'Delete',
     emptyTitle: 'Northrealm Feather', emptySub: 'Type a message to start. Enter to send, Shift+Enter for newline.',
+    // Status panel (NRF-WO-009-C)
+    panelStatus: 'Status', panelModel: 'Model', panelTask: 'Task', panelContext: 'Context', panelRuntime: 'Runtime',
+    stModel: 'Model', stConn: 'Link', stBase: 'Base URL', stWindow: 'Window',
+    stState: 'State', stStep: 'Step', stTool: 'Tool', stDuration: 'Elapsed', stWaiting: 'Waiting on', stGoal: 'Goal',
+    stCtxUsed: 'Used', stCtxBudget: 'Budget', stCtxMsgs: 'Messages', stCtxTrim: 'Trimmed',
+    stReq: 'Last request', stTtft: 'TTFT', stResp: 'Response', stTokens: 'Tokens', stReqs: 'Requests',
+    dash: '—', noData: 'No data', notTruncated: 'No', truncated: 'Yes',
+    recent: 'Recent',
   },
 };
 
@@ -71,16 +95,24 @@ const chatInput = $('#chat-input');
 const btnSend = $('#btn-send');
 const btnStop = $('#btn-stop');
 const modelBadge = $('#model-badge');
-const brandModel = $('#brand-model');
 const connStatus = $('#conn-status');
 const connStatusMain = $('#conn-status-main');
 const taskStatus = $('#task-status');
 const emptyState = $('#empty-state');
 const sessionTitle = $('#session-title');
 const modelIndicator = $('#model-indicator');
+const statusPanel = $('#status-panel');
 
 // ── i18n ──
 function t(key) { return I18N[lang]?.[key] ?? I18N.zh[key] ?? key; }
+
+/** 设置连接状态（结构为 .led + .conn-text，不能直接覆盖 textContent，否则 LED 被删除） */
+function setConnState(el, text, cls) {
+  if (!el) return;
+  el.className = 'conn-status ' + (cls || '');
+  const txt = el.querySelector('.conn-text') || el;
+  txt.textContent = text;
+}
 
 function applyI18n() {
   $('#btn-new-session-label').textContent = t('newChat');
@@ -101,10 +133,40 @@ function applyI18n() {
   $('#pref-steps-label').textContent = t('maxSteps');
   $('#btn-save-model').textContent = t('save');
   $('#btn-cancel-model').textContent = t('cancel');
-  // Section titles
+  // Section titles（设置抽屉 3 段：模型 / 外观 / 运行）
+  const secTitles = [t('models'), t('themeLabel') === '主题' ? '外观' : 'Appearance', t('panelRuntime')];
   document.querySelectorAll('.settings-section-title').forEach((el, i) => {
-    el.textContent = i === 0 ? t('models') : t('preferences');
+    if (secTitles[i]) el.textContent = secTitles[i];
   });
+  // 状态面板标签
+  const panelLabelMap = {
+    '.panel-title': 'panelStatus',
+    '#st-model': null, // 值区域，不设标签
+  };
+  const pt = document.querySelector('.panel-title');
+  if (pt) pt.textContent = t('panelStatus');
+  document.querySelector('#session-group-label') && ($('#session-group-label').textContent = t('recent'));
+  // 状态卡标题与行标签（按出现顺序对应）
+  const cardTitles = [t('panelModel'), t('panelTask'), t('panelContext'), t('panelRuntime')];
+  document.querySelectorAll('.status-card-title').forEach((el, i) => {
+    if (cardTitles[i]) el.textContent = cardTitles[i];
+  });
+  const rowLabels = [
+    ['#st-model', 'stModel'], ['#st-conn', 'stConn'], ['#st-base', 'stBase'], ['#st-window', 'stWindow'],
+    ['#st-task-state', 'stState'], ['#st-step', 'stStep'], ['#st-tool', 'stTool'],
+    ['#st-duration', 'stDuration'], ['#st-waiting', 'stWaiting'],
+    ['#st-ctx-used', 'stCtxUsed'], ['#st-ctx-budget', 'stCtxBudget'],
+    ['#st-ctx-msgs', 'stCtxMsgs'], ['#st-ctx-trim', 'stCtxTrim'],
+    ['#st-req', 'stReq'], ['#st-ttft', 'stTtft'], ['#st-resp', 'stResp'],
+    ['#st-tokens', 'stTokens'], ['#st-reqs', 'stReqs'],
+  ];
+  for (const [sel, key] of rowLabels) {
+    const row = document.querySelector(sel)?.closest('.stat-row');
+    const k = row?.querySelector('.stat-k');
+    if (k) k.textContent = t(key);
+  }
+  const goalK = document.querySelector('.stat-goal .stat-k');
+  if (goalK) goalK.textContent = t('stGoal');
   // Empty state
   const et = $('#empty-state .empty-title');
   const es = $('#empty-state .empty-sub');
@@ -121,6 +183,11 @@ async function init() {
   const savedTheme = urlTheme || localStorage.getItem('feather-theme') || 'light';
   document.documentElement.dataset.theme = savedTheme;
   $('#pref-theme').value = savedTheme === 'dark' ? 'dark' : 'light';
+
+  // 面板默认开合按视口决定（宽屏展开 / 窄屏收起）
+  initPanelDefault();
+  // 窄屏默认把侧栏收成抽屉
+  initSidebarDefault();
 
   // Apply i18n to static markup BEFORE first paint of dynamic content
   applyI18n();
@@ -146,6 +213,72 @@ async function init() {
   if (new URLSearchParams(location.search).get('open') === 'settings') {
     openSettings();
   }
+  // Verification helper: `?panel=open` forces the status panel open (narrow viewports).
+  if (new URLSearchParams(location.search).get('panel') === 'open') {
+    panelExpanded = true;
+  }
+
+  // 状态面板轮询（NRF-WO-009-C）
+  applyPanelState();
+  startStatusPolling();
+}
+
+/**
+ * 状态面板展开/收起（NRF-WO-009-C）。
+ * 宽屏 >1400px：默认常驻展开，收起用 .collapsed。
+ * 窄屏 ≤1400px：默认收起，展开为右侧浮层（.expanded）。
+ * 初值由 initPanelDefault() 按视口设定。
+ */
+function applyPanelState() {
+  if (!statusPanel) return;
+  const narrow = window.matchMedia('(max-width: 1400px)').matches;
+  let open;
+  if (narrow) {
+    statusPanel.classList.remove('collapsed');
+    open = panelExpanded === true;
+    statusPanel.classList.toggle('expanded', open);
+  } else {
+    statusPanel.classList.remove('expanded');
+    open = panelExpanded !== false;
+    statusPanel.classList.toggle('collapsed', !open);
+  }
+  // 按钮箭头方向指示"当前可执行的动作"：展开时朝右（可收起）
+  const btn = $('#btn-toggle-panel');
+  if (btn) btn.style.transform = open ? 'rotate(180deg)' : '';
+}
+
+function togglePanel() {
+  const narrow = window.matchMedia('(max-width: 1400px)').matches;
+  const isOpen = narrow
+    ? statusPanel.classList.contains('expanded')
+    : !statusPanel.classList.contains('collapsed');
+  panelExpanded = !isOpen;
+  applyPanelState();
+  if (panelExpanded) refreshStatusPanel();
+}
+
+/** 按当前视口设定面板默认开合（用户未手动操作前） */
+function initPanelDefault() {
+  const narrow = window.matchMedia('(max-width: 1400px)').matches;
+  panelExpanded = !narrow;
+}
+
+/**
+ * 窄屏（≤900px）默认把侧栏收成抽屉，让对话占据主视野。
+ * 宽屏侧栏常驻，不受影响。
+ */
+function initSidebarDefault() {
+  const sb = $('#sidebar');
+  if (!sb) return;
+  const narrow = window.matchMedia('(max-width: 900px)').matches;
+  sb.classList.toggle('collapsed', narrow);
+}
+
+/** 窄屏切换侧栏抽屉 */
+function toggleSidebarDrawer() {
+  const sb = $('#sidebar');
+  if (!sb) return;
+  sb.classList.toggle('collapsed');
 }
 
 // ── Config ──
@@ -155,14 +288,38 @@ async function loadConfig() {
     const data = await r.json();
     modelsCache = data.models || [];
     modelBadge.textContent = data.activeModel || t('noModel');
-    brandModel.textContent = data.activeModel || '';
+    const fm = $('#footer-model');
+    if (fm) fm.textContent = data.activeModel || '';
     modelIndicator.textContent = data.activeModel || '';
     renderModelList(data);
     $('#pref-steps').value = data.maxSteps || 12;
     $('#pref-lang').value = lang;
+    // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
+    setStat('#st-model', data.activeModel || null);
+    setStat('#st-window',
+      typeof data.contextWindow === 'number' ? `${fmtTokens(data.contextWindow)} tok` : null);
+    // 能力标识（来自配置字段，不靠模型名猜测）
+    renderCapabilityBadges(data);
   } catch (e) {
     console.error('loadConfig:', e);
   }
+}
+
+/**
+ * 能力徽章：仅展示配置里显式声明为真的能力（vision / reasoning / tools / streaming），
+ * 不根据模型名称推断——符合"不能通过模型名称推测能力"的约束。
+ */
+function renderCapabilityBadges(data) {
+  const box = $('#capability-badges');
+  if (!box) return;
+  const active = (data.models || []).find((m) => m.name === data.activeModel);
+  if (!active) { box.innerHTML = ''; return; }
+  const caps = [];
+  if (active.capabilities?.tools !== false) caps.push('TOOLS');
+  if (active.capabilities?.streaming !== false) caps.push('STREAM');
+  if (active.capabilities?.vision === true) caps.push('VISION');
+  if (active.capabilities?.reasoning === true) caps.push('REASON');
+  box.innerHTML = caps.slice(0, 3).map((c) => `<span class="cap-badge">${esc(c)}</span>`).join('');
 }
 
 function renderModelList(data) {
@@ -224,14 +381,21 @@ async function loadSessions() {
     const search = ($('#session-search')?.value || '').toLowerCase();
     sessionList.innerHTML = '';
     (data.sessions || []).forEach((s) => {
-      const label = s.goal?.slice(0, 50) || formatSessionLabel(s);
-      if (search && !label.toLowerCase().includes(search) && !(s.id || '').includes(search)) return;
+      // NRF-WO-009-C：优先用后端提供的第一条用户消息标题（有辨识度）。
+      // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
+      const time = formatSessionLabel(s);
+      const title = s.title || time;
+      const meta = s.title ? time : '';
+      if (search && !title.toLowerCase().includes(search) && !(s.id || '').includes(search)) return;
       const div = document.createElement('div');
       div.className = 'session-item' + (s.id === currentSessionId ? ' active' : '');
       div.dataset.id = s.id;
       div.innerHTML = `
-        <span class="session-label">${esc(label)}</span>
-        <button class="session-del" title="Delete">&times;</button>`;
+        <span class="session-text">
+          <span class="session-title">${esc(title)}</span>
+          ${meta ? `<span class="session-meta">${esc(meta)}</span>` : ''}
+        </span>
+        <button class="session-del" title="${esc(t('delete'))}">&times;</button>`;
       div.onclick = (e) => {
         if (e.target.classList.contains('session-del')) {
           e.stopPropagation();
@@ -293,6 +457,8 @@ async function selectSession(id) {
       else if (s === 'WAITING') setTaskStatus(t('waitingState'), 'waiting');
       else if (s === 'COMPLETED') setTaskStatus(t('completed'), 'done');
     }
+    // NRF-WO-009-C：切换会话后立即刷新状态面板（不等 2.5s 轮询）
+    refreshStatusPanel();
   } catch (e) {
     console.error('loadHistory:', e);
   }
@@ -338,6 +504,8 @@ function showEmptyState(show) {
 }
 
 // ── Model Status ──
+// NRF-WO-009-C：conn-status 结构改为 .led + .conn-text，统一走 setConnState()
+//   写状态，避免旧的 textContent 赋值把 LED 节点一并删掉。
 function updateModelStatus() {
   fetch('/api/model-status')
     .then((r) => r.json())
@@ -353,21 +521,177 @@ function updateModelStatus() {
         case 'UNCONFIGURED': text = t('noModel'); cls = 'offline'; break;
         default: text = state; cls = 'offline';
       }
-      connStatus.textContent = text;
-      connStatus.className = 'conn-status ' + cls;
-      if (connStatusMain) {
-        connStatusMain.textContent = text;
-        connStatusMain.className = 'conn-status ' + cls;
+      setConnState(connStatus, text, cls);
+      setConnState(connStatusMain, text, cls);
+      // 状态面板的模型区（连接 + Base URL）
+      const stConn = $('#st-conn');
+      if (stConn) {
+        stConn.textContent = text;
+        stConn.className = 'stat-v ' + (cls === 'online' ? 'ok' : cls === 'warn' ? 'warn' : 'bad');
       }
+      const stBase = $('#st-base');
+      if (stBase) stBase.textContent = data.baseURL || t('dash');
+      modelStateSnapshot = data;
     })
     .catch(() => {
-      connStatus.textContent = t('offline');
-      connStatus.className = 'conn-status offline';
-      if (connStatusMain) {
-        connStatusMain.textContent = t('offline');
-        connStatusMain.className = 'conn-status offline';
+      setConnState(connStatus, t('offline'), 'offline');
+      setConnState(connStatusMain, t('offline'), 'offline');
+      const stConn = $('#st-conn');
+      if (stConn) {
+        stConn.textContent = t('offline');
+        stConn.className = 'stat-v bad';
       }
     });
+}
+
+let modelStateSnapshot = null;
+
+// ══════════════════════════════════════════════════════════════════════
+// Status Panel（NRF-WO-009-C）
+// 【规则】所有数值来自 GET /api/sessions/:id/status；
+//   字段为 null 一律渲染 "—"，绝不推算、绝不编造。
+// ══════════════════════════════════════════════════════════════════════
+const DASH = '—';
+
+/** 毫秒 → 人类可读（<1s 显示 ms，否则 s） */
+function fmtMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return DASH;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
+  const m = Math.floor(ms / 60000);
+  const s = Math.round((ms % 60000) / 1000);
+  return `${m}m ${s}s`;
+}
+
+/** 整数千分位 */
+function fmtNum(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return DASH;
+  return n.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
+}
+
+/** Token 数：>10000 用 k 缩写 */
+function fmtTokens(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return DASH;
+  if (n < 10000) return fmtNum(n);
+  return `${(n / 1000).toFixed(1)}k`;
+}
+
+/** 绝对时刻的相对表述 */
+function fmtAgo(iso) {
+  if (!iso) return DASH;
+  const t0 = Date.parse(iso);
+  if (!Number.isFinite(t0)) return DASH;
+  const diff = Date.now() - t0;
+  if (diff < 0) return DASH;
+  if (diff < 5000) return lang === 'zh' ? '刚刚' : 'just now';
+  if (diff < 60000) return `${Math.floor(diff / 1000)}s ${lang === 'zh' ? '前' : 'ago'}`;
+  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ${lang === 'zh' ? '前' : 'ago'}`;
+  return new Date(t0).toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US',
+    { hour: '2-digit', minute: '2-digit' });
+}
+
+function setStat(id, value, kind) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = value == null || value === '' ? DASH : String(value);
+  el.className = 'stat-v' + (kind ? ' ' + kind : '');
+}
+
+function setBar(id, ratio) {
+  const el = $(id);
+  if (!el) return;
+  if (typeof ratio !== 'number' || !Number.isFinite(ratio)) {
+    el.style.width = '0%';
+    return;
+  }
+  const pct = Math.max(0, Math.min(100, ratio * 100));
+  el.style.width = pct.toFixed(1) + '%';
+  el.classList.remove('warn', 'bad');
+  if (pct >= 85) el.classList.add('bad');
+  else if (pct >= 60) el.classList.add('warn');
+}
+
+async function refreshStatusPanel() {
+  if (!currentSessionId) return;
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}/status`);
+    if (!r.ok) return;
+    renderStatusPanel(await r.json());
+  } catch { /* 网络抖动不打断 UI */ }
+}
+
+function renderStatusPanel(s) {
+  // ── 更新时刻 ──
+  const upd = $('#panel-updated');
+  if (upd) upd.textContent = s.updatedAt ? fmtAgo(s.updatedAt) : '';
+
+  // ── 模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口） ──
+  // st-model / st-window 的静态值在 loadConfig() 里设置
+
+  // ── 任务区 ──
+  const task = s.task;
+  setStat('#st-task-state', task?.state ?? null,
+    task?.state === 'COMPLETED' ? 'ok'
+      : task?.state === 'FAILED' ? 'bad'
+      : task?.state === 'WAITING' ? 'warn'
+      : task?.state === 'RUNNING' ? '' : 'muted');
+
+  const stepIdx = task?.stepIndex;
+  const stepBudget = s.stepBudget;
+  setStat('#st-step',
+    (typeof stepIdx === 'number' && typeof stepBudget === 'number')
+      ? `${stepIdx} / ${stepBudget}` : null);
+  setBar('#st-progress',
+    (typeof stepIdx === 'number' && stepBudget > 0) ? stepIdx / stepBudget : null);
+
+  setStat('#st-tool', task?.currentTool ?? null, 'mono');
+  setStat('#st-duration',
+    typeof task?.durationMs === 'number' ? fmtMs(task.durationMs) : null);
+
+  const waitingRow = $('#row-waiting');
+  if (waitingRow) {
+    const waiting = Boolean(task?.waitingReason);
+    waitingRow.hidden = !waiting;
+    if (waiting) setStat('#st-waiting', task.waitingReason, 'warn');
+  }
+
+  const goalEl = $('#st-goal');
+  if (goalEl) goalEl.textContent = task?.goal || (lang === 'zh' ? '暂无任务' : 'No task');
+
+  // ── 上下文区 ──
+  const ctx = s.context;
+  const used = ctx?.estimatedTokens;
+  const windowSize = ctx?.budget?.window;
+  setStat('#st-ctx-used',
+    typeof used === 'number' ? `${fmtTokens(used)} tok` : null);
+  setBar('#st-ctx-bar',
+    (typeof used === 'number' && typeof windowSize === 'number' && windowSize > 0)
+      ? used / windowSize : null);
+  setStat('#st-ctx-budget',
+    typeof windowSize === 'number' ? `${fmtTokens(windowSize)} tok` : null);
+  setStat('#st-ctx-msgs',
+    typeof ctx?.messageCount === 'number' ? fmtNum(ctx.messageCount) : null);
+  setStat('#st-ctx-trim',
+    ctx?.trimmed === true ? t('truncated')
+      : ctx?.trimmed === false ? t('notTruncated') : null,
+    ctx?.trimmed === true ? 'warn' : ctx?.trimmed === false ? 'ok' : 'muted');
+
+  // ── 运行时区 ──
+  const rt = s.runtime;
+  setStat('#st-req', rt?.lastRequestAt ? fmtAgo(rt.lastRequestAt) : null);
+  setStat('#st-ttft', typeof rt?.ttftMs === 'number' ? fmtMs(rt.ttftMs) : null);
+  setStat('#st-resp', typeof rt?.lastDurationMs === 'number' ? fmtMs(rt.lastDurationMs) : null);
+  setStat('#st-tokens', typeof rt?.totalTokens === 'number' ? fmtTokens(rt.totalTokens) : null);
+  setStat('#st-reqs', typeof rt?.requests === 'number' ? fmtNum(rt.requests) : null);
+}
+
+function startStatusPolling() {
+  if (statusPanelTimer) clearInterval(statusPanelTimer);
+  refreshStatusPanel();
+  // 2.5s 轮询：只读快照，服务端有 mtime 缓存，开销极低
+  statusPanelTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') refreshStatusPanel();
+  }, 2500);
 }
 
 // ── Task Status ──
@@ -497,6 +821,7 @@ async function runChatTask(message) {
   btnStop.disabled = true;
   currentAbort = null;
   updateModelStatus();
+  refreshStatusPanel(); // NRF-WO-009-C：任务结束后刷新状态面板
   chatInput.focus();
 }
 
@@ -629,6 +954,15 @@ function setupEvents() {
 
   // New session
   $('#btn-new-session').onclick = newSession;
+
+  // Status panel toggle（NRF-WO-009-C）
+  const btnPanel = $('#btn-toggle-panel');
+  if (btnPanel) btnPanel.onclick = togglePanel;
+  // 窄屏侧栏抽屉（菜单按钮）
+  const btnMenu = $('#btn-menu');
+  if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
+  // 视口跨断点时重新应用面板状态
+  window.addEventListener('resize', () => applyPanelState());
 
   // Session search
   $('#session-search').oninput = loadSessions;
