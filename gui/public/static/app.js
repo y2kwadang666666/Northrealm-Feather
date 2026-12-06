@@ -30,6 +30,7 @@ const I18N = {
   zh: {
     newChat: '新建对话', search: '搜索会话…', settings: '设置', theme: '切换主题',
     you: '你', feather: '灵羽', tool: '工具',
+    brandName: '北境灵羽', brandSub: 'FEATHER',
     send: '发送', stop: '停止',
     online: '已连接', connecting: '连接中', unavailable: '服务不可用',
     waiting: '等待恢复', configError: '配置错误', offline: '离线', noModel: '未配置模型',
@@ -67,10 +68,12 @@ const I18N = {
     kindTask: '任务',
     kindCancel: '取消',
     kindPause: '暂停',
+    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件',
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
     you: 'You', feather: 'Feather', tool: 'Tool',
+    brandName: 'NORTHREALM', brandSub: 'FEATHER',
     send: 'Send', stop: 'Stop',
     online: 'Connected', connecting: 'Connecting', unavailable: 'Unavailable',
     waiting: 'Waiting', configError: 'Config Error', offline: 'Offline', noModel: 'No model',
@@ -108,6 +111,7 @@ const I18N = {
     kindTask: 'Task',
     kindCancel: 'Cancel',
     kindPause: 'Pause',
+    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file',
   },
 };
 
@@ -157,6 +161,9 @@ function applyI18n() {
   $('#pref-steps-label').textContent = t('maxSteps');
   $('#btn-save-model').textContent = t('save');
   $('#btn-cancel-model').textContent = t('cancel');
+  // 品牌名（中文=北境灵羽，英文=NORTHREALM FEATHER）
+  const bn = $('#brand-name'); if (bn) bn.textContent = t('brandName');
+  const bs = $('#brand-sub'); if (bs) bs.textContent = t('brandSub');
   // Section titles（设置抽屉 3 段：模型 / 外观 / 运行）
   const secTitles = [t('models'), t('themeLabel') === '主题' ? '外观' : 'Appearance', t('panelRuntime')];
   document.querySelectorAll('.settings-section-title').forEach((el, i) => {
@@ -196,6 +203,14 @@ function applyI18n() {
   const es = $('#empty-state .empty-sub');
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
+  // 标签栏对话标签（NRF-WO-009-D）
+  const tabChatLabel = $('#tab-chat-label');
+  if (tabChatLabel) tabChatLabel.textContent = t('tabChat');
+  else {
+    // 标签栏可能已重渲染，更新 data-tab="chat" 的标签
+    const chatTab = tabList?.querySelector('[data-tab="chat"] .tab-label');
+    if (chatTab) chatTab.textContent = t('tabChat');
+  }
   // Re-render sessions with i18n
   loadSessions();
 }
@@ -719,6 +734,345 @@ function startStatusPolling() {
   }, 2500);
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// 文件工作区（NRF-WO-009-D）
+// 【做什么】中央工作区标签页：对话 + 多文件 Markdown 阅读器。
+// 【为什么存在】Agent 执行任务时，用户需要直接打开/阅读/检查 Agent 正在处理的文件。
+// 【如何实现】纯前端标签管理 + 原生 Markdown 渲染（零第三方依赖）。
+//   文件内容从 GET /api/file 获取（经 workspace 守卫），不缓存、每次重新读取。
+// 【与谁关联】gui/server.mjs（/api/file, /api/directory）、index.html（tab-bar, doc-view）。
+// 【不可破坏的约定】
+//   - 切换文件不丢失对话状态（对话视图保持 DOM 不动）。
+//   - Markdown 中的原始 HTML 不执行（全部转义后重建结构）。
+//   - 文件路径必须经后端 workspace 守卫，前端不拼接绝对路径。
+// ══════════════════════════════════════════════════════════════════════
+
+/** @type {Map<string, {name: string, path: string}>} 已打开的文件标签 */
+const openFiles = new Map();
+/** 当前激活标签：'chat' 或文件路径 */
+let activeTab = 'chat';
+
+const tabBar = $('#tab-bar');
+const tabList = $('#tab-list');
+const chatView = $('#chat-view');
+const docView = $('#doc-view');
+const docContent = $('#doc-content');
+const docPath = $('#doc-path');
+
+/**
+ * 打开文件标签。
+ * @param {string} filePath - workspace 相对路径（如 'README.md'）
+ * @param {string} [displayName] - 显示名（默认取 basename）
+ */
+async function openFileTab(filePath, displayName) {
+  // 已打开 → 切换到该标签
+  if (openFiles.has(filePath)) {
+    activateTab(filePath);
+    return;
+  }
+  // 创建标签
+  const name = displayName || filePath.split('/').pop() || filePath;
+  openFiles.set(filePath, { name, path: filePath });
+  renderTabBar();
+  activateTab(filePath);
+  // 加载内容
+  await loadDocContent(filePath);
+}
+
+/** 关闭文件标签 */
+function closeFileTab(filePath) {
+  if (!openFiles.has(filePath)) return;
+  openFiles.delete(filePath);
+  renderTabBar();
+  // 如果关闭的是当前标签 → 切回对话或最后一个文件
+  if (activeTab === filePath) {
+    const remaining = [...openFiles.keys()];
+    if (remaining.length > 0) {
+      activateTab(remaining[remaining.length - 1]);
+    } else {
+      activateTab('chat');
+    }
+  }
+}
+
+/** 切换激活标签 */
+function activateTab(tabId) {
+  activeTab = tabId;
+  const isChat = tabId === 'chat';
+  chatView.classList.toggle('hidden', !isChat);
+  docView.classList.toggle('hidden', isChat);
+  // 高亮
+  tabList.querySelectorAll('.tab-item').forEach((el) => {
+    el.classList.toggle('active', el.dataset.tab === tabId);
+  });
+  if (!isChat) {
+    // 重新加载内容（文件可能已被 Agent 修改）
+    loadDocContent(tabId);
+  }
+}
+
+/** 渲染标签栏 */
+function renderTabBar() {
+  // 对话标签始终在第一位
+  let html = `<div class="tab-item ${activeTab === 'chat' ? 'active' : ''}" data-tab="chat">
+    <span class="tab-label">${esc(t('tabChat'))}</span>
+  </div>`;
+  for (const [path, info] of openFiles) {
+    const active = activeTab === path ? ' active' : '';
+    html += `<div class="tab-item${active}" data-tab="${esc(path)}">
+      <span class="tab-label" title="${esc(info.name)}">${esc(info.name)}</span>
+      <button class="tab-close" data-close="${esc(path)}" title="Close">&times;</button>
+    </div>`;
+  }
+  tabList.innerHTML = html;
+  // 绑定事件
+  tabList.querySelectorAll('.tab-item').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.classList.contains('tab-close')) return;
+      activateTab(el.dataset.tab);
+    });
+  });
+  tabList.querySelectorAll('.tab-close').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeFileTab(btn.dataset.close);
+    });
+  });
+}
+
+/** 从后端加载文件内容并渲染 */
+async function loadDocContent(filePath) {
+  try {
+    const r = await fetch('/api/file?path=' + encodeURIComponent(filePath));
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      docContent.textContent = d.error || 'Failed to load file';
+      docContent.className = 'doc-content markdown-body doc-error';
+      return;
+    }
+    const data = await r.json();
+    docPath.textContent = data.path;
+    docContent.className = 'doc-content markdown-body';
+    if (data.name.toLowerCase().endsWith('.md') || data.name.toLowerCase().endsWith('.markdown')) {
+      docContent.innerHTML = renderMarkdown(data.content);
+    } else {
+      // 非 Markdown 文件：纯文本展示
+      docContent.innerHTML = `<pre class="doc-plain-text">${esc(data.content)}</pre>`;
+    }
+    docContent.scrollTop = 0;
+  } catch (e) {
+    docContent.textContent = 'Error: ' + e.message;
+  }
+}
+
+// ── 原生 Markdown 渲染器（零依赖，安全：全部 HTML 转义） ──
+
+/**
+ * 将 Markdown 文本渲染为安全 HTML。
+ * 【安全原则】所有原始文本先 esc()，再按 Markdown 语法重建结构。
+ *   原始 HTML 标签不会执行（被转义为 &lt; &gt; 等实体）。
+ * 支持：H1-H6 / 段落 / 粗斜体 / 有序无序列表 / 引用 / 表格 / 行内代码 /
+ *       代码块 / 分割线 / 链接 / 任务清单。
+ */
+function renderMarkdown(md) {
+  if (!md) return '';
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  let html = '';
+  let i = 0;
+  let inList = false;
+  let listType = ''; // 'ul' | 'ol'
+  let inTable = false;
+  let tableRows = [];
+
+  function closeList() {
+    if (inList) { html += `</${listType}>`; inList = false; listType = ''; }
+  }
+  function closeTable() {
+    if (inTable) {
+      html += '<table>' + tableRows.map((r, idx) => {
+        const tag = idx === 0 ? 'th' : 'td';
+        return '<tr>' + r.map((c) => `<${tag}>${inlineMd(c)}</${tag}>`).join('') + '</tr>';
+      }).join('') + '</table>';
+      inTable = false; tableRows = [];
+    }
+  }
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // 代码块 ```
+    if (line.trimStart().startsWith('```')) {
+      closeList(); closeTable();
+      const lang = line.trim().slice(3).trim();
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
+        codeLines.push(lines[i]); i++;
+      }
+      i++; // skip closing ```
+      html += `<pre class="code-block"><code${lang ? ` data-lang="${esc(lang)}"` : ''}>${esc(codeLines.join('\n'))}</code></pre>`;
+      continue;
+    }
+
+    // 表格
+    if (line.includes('|') && line.trim().startsWith('|')) {
+      // 检测分隔行 |---|---|
+      if (i + 1 < lines.length && /^\|[\s\-:|]+\|/.test(lines[i + 1])) {
+        closeList();
+        const parseRow = (l) => l.split('|').map((c) => c.trim()).filter((c, idx, arr) => idx > 0 && idx < arr.length - 1 || (arr[0].trim() !== '' && idx === 0));
+        // 更可靠的表格行解析
+        const parseRow2 = (l) => {
+          let cells = l.split('|').map((c) => c.trim());
+          if (cells[0] === '') cells = cells.slice(1);
+          if (cells[cells.length - 1] === '') cells = cells.slice(0, -1);
+          return cells;
+        };
+        inTable = true;
+        tableRows = [parseRow2(line)];
+        i += 2; // skip header + separator
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          tableRows.push(parseRow2(lines[i]));
+          i++;
+        }
+        closeTable();
+        continue;
+      }
+    }
+
+    // 分割线
+    if (/^(\s*)(---+|\*\*\*+|___+)\s*$/.test(line)) {
+      closeList(); closeTable();
+      html += '<hr>';
+      i++; continue;
+    }
+
+    // 标题
+    const hMatch = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (hMatch) {
+      closeList(); closeTable();
+      const level = hMatch[1].length;
+      html += `<h${level}>${inlineMd(hMatch[2])}</h${level}>`;
+      i++; continue;
+    }
+
+    // 引用
+    if (line.trimStart().startsWith('>')) {
+      closeList(); closeTable();
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trimStart().startsWith('>')) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      html += `<blockquote>${quoteLines.map((l) => inlineMd(l)).join('<br>')}</blockquote>`;
+      continue;
+    }
+
+    // 无序列表（含任务清单）
+    const ulMatch = /^(\s*)([-*+])\s+(.*)$/.exec(line);
+    if (ulMatch) {
+      closeTable();
+      if (!inList || listType !== 'ul') {
+        closeList();
+        inList = true; listType = 'ul';
+        html += '<ul>';
+      }
+      let content = ulMatch[3];
+      // 任务清单
+      const taskMatch = /^\[([ xX])\]\s*(.*)$/.exec(content);
+      if (taskMatch) {
+        const checked = taskMatch[1].toLowerCase() === 'x';
+        html += `<li class="task-item"><input type="checkbox" disabled ${checked ? 'checked' : ''}> ${inlineMd(taskMatch[2])}</li>`;
+      } else {
+        html += `<li>${inlineMd(content)}</li>`;
+      }
+      i++; continue;
+    }
+
+    // 有序列表
+    const olMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
+    if (olMatch) {
+      closeTable();
+      if (!inList || listType !== 'ol') {
+        closeList();
+        inList = true; listType = 'ol';
+        html += '<ol>';
+      }
+      html += `<li>${inlineMd(olMatch[3])}</li>`;
+      i++; continue;
+    }
+
+    // 空行
+    if (line.trim() === '') {
+      closeList(); closeTable();
+      i++; continue;
+    }
+
+    // 普通段落
+    closeList(); closeTable();
+    const paraLines = [line];
+    i++;
+    while (i < lines.length && lines[i].trim() !== '' && !/^(#{1,6}\s|```|>|\s*[-*+]\s|\s*\d+\.\s|\|)/.test(lines[i])) {
+      paraLines.push(lines[i]); i++;
+    }
+    html += `<p>${inlineMd(paraLines.join(' '))}</p>`;
+  }
+  closeList(); closeTable();
+  return html;
+}
+
+/**
+ * 行内 Markdown：粗体 / 斜体 / 行内代码 / 链接。
+ * 【安全】先 esc() 整个文本，再在转义后的文本上匹配模式。
+ */
+function inlineMd(text) {
+  let s = esc(text);
+  // 行内代码（优先，避免内部被其他规则干扰）
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  // 粗体+斜体
+  s = s.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+  // 粗体
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  // 斜体
+  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  // 链接：[text](url)
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, txt, href) => {
+    // 安全：只允许 http/https/相对路径
+    if (/^(https?:\/\/|\/|#)/i.test(href)) {
+      const safeHref = href.startsWith('http') ? href : href;
+      return `<a href="${safeHref}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>`;
+    }
+    return txt; // 不安全链接 → 只显示文本
+  });
+  return s;
+}
+
+/** 刷新当前文档（重新从后端读取） */
+function refreshCurrentDoc() {
+  if (activeTab !== 'chat') {
+    loadDocContent(activeTab);
+  }
+}
+
+// ── 工具气泡文件路径检测 ──
+
+/**
+ * 从工具调用/结果中提取文件路径，用于"打开文件"按钮。
+ * 匹配 write_file / read_file / edit_file 的 path 参数。
+ * @returns {string|null} workspace 相对路径
+ */
+function extractFilePath(toolName, args) {
+  if (!args) return null;
+  if (['write_file', 'read_file', 'edit_file'].includes(toolName)) {
+    return args.path || null;
+  }
+  if (toolName === 'list_directory') {
+    return null; // 目录不提供"打开"
+  }
+  return null;
+}
+
+// ── End of File Workspace ──
+
 // ── Task Status ──
 function setTaskStatus(text, cls) {
   if (!taskStatus) return;
@@ -864,10 +1218,28 @@ async function runChatTask(message) {
               break;
             case 'tool.call':
               showEmptyState(false);
-              addMessage('tool', `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`);
+              {
+                const fp = extractFilePath(d.name, d.arguments);
+                addMessage('tool', `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`, null,
+                  fp ? { filePath: fp, displayName: fp.split('/').pop() } : null);
+              }
               break;
             case 'tool.result':
-              addMessage('tool', `&#128196; ${esc((d.content || '').slice(0, 300))}`);
+              {
+                // 文件修改操作 → 也提供打开入口（重新读取最新内容）
+                const fp = extractFilePath(d.name, null);
+                // tool.result 不携带 arguments，但 d.name 可用；
+                // 对于 write_file/edit_file，路径已在 tool.call 里显示过了，
+                // 这里只为 read_file 结果提供入口（路径可从 content 前缀提取）
+                let resultFp = null;
+                if (d.name === 'read_file' && d.content) {
+                  // readFile 返回格式: "path  [start-end/total]\n..."
+                  const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
+                  if (m) resultFp = m[1];
+                }
+                addMessage('tool', `&#128196; ${esc((d.content || '').slice(0, 300))}`, null,
+                  resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null);
+              }
               break;
             case 'task.waiting':
               if (!waitingShown) {
@@ -953,7 +1325,7 @@ async function stopTask() {
 }
 
 // ── Messages ──
-function addMessage(role, text, intent) {
+function addMessage(role, text, intent, toolInfo) {
   const div = document.createElement('div');
   div.className = `msg ${role}`;
   const roleSpan = document.createElement('div');
@@ -975,7 +1347,24 @@ function addMessage(role, text, intent) {
   // Tool bubbles are collapsible (NRF-WO-009-A §P3.2: 工具调用应能够折叠展开)
   if (role === 'tool') {
     div.title = lang === 'zh' ? '点击展开/收起' : 'Click to expand/collapse';
-    div.addEventListener('click', () => div.classList.toggle('expanded'));
+    div.addEventListener('click', (e) => {
+      // 如果点击的是"打开文件"按钮，不触发折叠
+      if (e.target.classList.contains('file-open-btn')) return;
+      div.classList.toggle('expanded');
+    });
+
+    // NRF-WO-009-D：文件相关工具 → 显示"打开文件"按钮
+    if (toolInfo && toolInfo.filePath) {
+      const btn = document.createElement('button');
+      btn.className = 'file-open-btn';
+      btn.textContent = t('openFile');
+      btn.title = toolInfo.filePath;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openFileTab(toolInfo.filePath, toolInfo.displayName);
+      });
+      div.appendChild(btn);
+    }
   }
 
   chatMessages.appendChild(div);
@@ -1106,6 +1495,11 @@ function setupEvents() {
   if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
   // 视口跨断点时重新应用面板状态
   window.addEventListener('resize', () => applyPanelState());
+
+  // 文件工作区（NRF-WO-009-D）
+  renderTabBar(); // 初始只有"对话"标签
+  const btnDocRefresh = $('#btn-doc-refresh');
+  if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
 
   // Session search
   $('#session-search').oninput = loadSessions;
