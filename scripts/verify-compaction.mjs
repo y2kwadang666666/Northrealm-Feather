@@ -29,18 +29,11 @@ function record(id, name, status, detail) {
   console.log(`${status === 'PASS' ? '✅' : status === 'FAIL' ? '❌' : '⛔'} ${id} ${name} — ${status}\n   ${detail}`);
 }
 
-// 读模型配置
+// 读模型配置（§3.1 统一配置来源：复用 scripts/model-config.mjs）
+import { resolveModelConfig } from './model-config.mjs';
 function loadCfg() {
-  try {
-    const f = JSON.parse(fs.readFileSync(path.join(repoRoot, 'config', 'feather.json'), 'utf8'));
-    return {
-      baseURL: process.env.FEATHER_BASE || f.baseURL || 'http://127.0.0.1:8085/v1',
-      model: process.env.FEATHER_MODEL || f.model || 'qwen38-27b-vllm-8093',
-      apiKey: f.apiKey || '',
-    };
-  } catch {
-    return { baseURL: process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1', model: process.env.FEATHER_MODEL || 'qwen38-27b-vllm-8093', apiKey: '' };
-  }
+  const mc = resolveModelConfig({ allowDefault: true });
+  return { baseURL: mc.baseURL, model: mc.model, apiKey: mc.apiKey };
 }
 
 async function modelOk(cfg) {

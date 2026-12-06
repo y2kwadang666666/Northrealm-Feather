@@ -64,11 +64,18 @@ async function countNodeProcs() {
 }
 
 async function main() {
-  const m = await fetch('http://127.0.0.1:8085/v1/models').then((r) => r.json()).catch(() => null);
-  const ok = m?.data?.some((x) => x.id === 'qwen38-27b-vllm-8093');
-  const env = ok ? { FEATHER_MODEL: 'qwen38-27b-vllm-8093' } : {};
-  log(`模型在线=${ok}\n`);
-  if (!ok) { for (const id of ['T1', 'T2', 'T3', 'T4']) record(id, '连续工作', 'BLOCKED', '模型不可达'); return; }
+  // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
+  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const mc = resolveModelConfig({ allowDefault: false });
+  if (!mc.configured) {
+    for (const id of ['T1', 'T2', 'T3', 'T4']) record(id, '连续工作', 'BLOCKED', mc.hint);
+    return;
+  }
+  const m = await probeModels(mc.baseURL);
+  const ok = m.ok && m.ids.length > 0;
+  const env = ok ? { FEATHER_BASE: mc.baseURL, FEATHER_MODEL: mc.model || m.ids[0] } : {};
+  log(`模型在线=${ok}（${mc.baseURL}）\n`);
+  if (!ok) { for (const id of ['T1', 'T2', 'T3', 'T4']) record(id, '连续工作', 'BLOCKED', `模型不可达：${m.error || '无模型'}`); return; }
 
   const t0 = Date.now();
   const procBefore = await countNodeProcs();

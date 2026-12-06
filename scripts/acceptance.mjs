@@ -70,17 +70,12 @@ function runCli(args, { cwd, env = {}, timeoutMs = 180000, signalAfterMs = null,
 }
 
 async function modelAvailable() {
-  try {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 4000);
-    const base = process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1';
-    const r = await fetch(`${base.replace(/\/+$/, '')}/models`, { signal: ac.signal });
-    clearTimeout(t);
-    const j = await r.json();
-    return { ok: r.status === 200, ids: (j.data ?? []).map((m) => m.id), base };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+  // §3.1 统一配置来源
+  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const mc = resolveModelConfig({ allowDefault: false });
+  if (!mc.configured) return { ok: false, error: mc.hint };
+  const r = await probeModels(mc.baseURL, 4000);
+  return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
 /**
@@ -618,7 +613,7 @@ async function main() {
   log('');
 
   const env = m.ok && m.ids.length
-    ? { FEATHER_BASE: m.base, FEATHER_MODEL: process.env.FEATHER_MODEL || m.ids[0] }
+    ? { FEATHER_BASE: m.base, FEATHER_MODEL: m.model || m.ids[0] }
     : {};
 
   log('── 真实模型用例（REAL_MODEL）─────────────────');

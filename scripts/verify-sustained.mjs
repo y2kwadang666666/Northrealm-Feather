@@ -44,18 +44,14 @@ function record(id, name, status, detail) {
 
 function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `feather-sust-${tag}-`)); }
 
-/** 探测模型是否在线（用产品实际调用链，非 curl） */
+/** 探测模型是否在线（§3.1 统一配置来源，用产品实际调用链，非 curl） */
 async function modelBase() {
-  const base = process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1';
-  try {
-    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 4000);
-    const r = await fetch(`${base.replace(/\/+$/, '')}/models`, { signal: ac.signal });
-    clearTimeout(t);
-    if (r.status !== 200) return null;
-    const j = await r.json();
-    const ids = (j.data ?? []).map((m) => m.id);
-    return { base, model: process.env.FEATHER_MODEL || ids[0] || 'qwen38-27b-vllm-8093' };
-  } catch { return null; }
+  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const mc = resolveModelConfig({ allowDefault: false });
+  if (!mc.configured) return null;
+  const r = await probeModels(mc.baseURL, 4000);
+  if (!r.ok) return null;
+  return { base: mc.baseURL, model: mc.model || r.ids[0] || '' };
 }
 
 /** 执行一次任务（同进程调用 runTask），返回 { ok, stdout, events } */
@@ -152,66 +148,79 @@ async function main() {
   }
   const memEnd = process.memoryUsage();
   const rssDelta = Math.round((memEnd.rss - memStart.rss) / 1048576);
-  record('B1', `同一 Agent 运行时持续工作（同进程连续 ${B_N} 任务）`, bOk === bTotal ? 'PASS' : bOk >= bTotal * 0.6 ? 'PARTIAL' : 'FAIL',
-    `完成 ${bOk}/${bTotal}；进程 RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memEnd.rss / 1048576)}MB（Δ=${rssDelta}MB）`);
+  record('B1', `同一 Agent 运行时连续工作（同进程连续 ${B_N} 任务，独立验收）`, bOk === bTotal ? 'PASS' : bOk >= bTotal * 0.6 ? 'PARTIAL' : 'FAIL',
+    `完成 ${bOk}/${bTotal}（文件/计算/读文件独立核验）；进程 RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memEnd.rss / 1048576)}MB（Δ=${rssDelta}MB）。` +
+    `【§3.3 结论边界】本测试只验证"同进程连续多任务的基本能力"；短时长 RSS 小幅变化不能证明长期无内存泄漏。`);
 
   // ════════════════════════════════════════════════════════════
-  // C 类：同一会话累计上下文压力（同一 session 连续多轮，上下文累积）
-  // 关键：同一 session 的 messages 会累积，验证工作集/裁剪在长会话中保持任务可用。
+  // C 类：同一会话短期累积验证（§3.3/§3.4 修正后）
+  // 拆成两个**独立**验证，避免早期强信息（8080）干扰后续独立任务：
+  //   C1 早期约束保留：单独 session 读 early.txt 记 8080 → 多轮无关对话后复测 8080
+  //   C2 计算累积：单独 session 连续多轮纯计算（无早期干扰），确定性 JSON 验收
+  // 此前把"记 8080"与"做计算"混在同一 session，导致模型把 8080 当成每轮答案
+  //   （C#1-5 全返回 8080）——那是**任务序列设计缺陷**，不是上下文压力失败。
   // ════════════════════════════════════════════════════════════
-  log('\n── C 类：同一会话累计上下文压力（同 session 连续多轮）──');
-  const wsC = tmp('C');
-  // 预先放一个早期关键事实（端口 8080），验证长会话后仍记得
-  fs.writeFileSync(path.join(wsC, 'early.txt'), 'EARLY PORT=8080\n', 'utf8');
-  const sessionC = store.create({
-    workspace: wsC,
-    model: { baseURL: model.base, model: model.model, contextWindow: 16384, maxOutputTokens: 4096 },
-  });
-  sessionC.artifactDir = store.artifactDirOf(sessionC.id);
-  let cOk = 0, cTotal = 0;
+  log('\n── C 类：同一会话短期累积验证（早期约束保留 + 计算累积，分离设计）──');
   const C_N = Number(process.env.SUST_C ?? 6);
-  for (let i = 0; i < C_N; i++) {
-    const t0 = Date.now();
-    let stdout = ''; const events = [];
-    // 同一 session 多轮：先读 early.txt（第 0 轮），后续轮追加普通任务
-    const goal = i === 0
-      ? '读取 early.txt，记住其中的端口号'
-      : `继续：统计 ${i}+${i} 等于几？直接回答数字`;
+  const mkSession = (tag) => {
+    const ws = tmp(tag);
+    const s = store.create({ workspace: ws, model: { baseURL: model.base, model: model.model, contextWindow: 16384, maxOutputTokens: 4096 } });
+    s.artifactDir = store.artifactDirOf(s.id);
+    return { s, ws };
+  };
+  const runIn = async (s, ws, goal) => {
+    let out = ''; const events = [];
     const task = await runTask({
-      session: sessionC, goal, registry,
-      config: { maxSteps: 4, temperature: 0, maxOutputTokens: 4096, contextWindow: 16384, timeoutMs: 60000, workspace: createWorkspaceGuard(wsC) },
-      onEvent: (e) => { events.push(e); if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') stdout += e.data.delta; },
+      session: s, goal, registry,
+      config: { maxSteps: 4, temperature: 0, maxOutputTokens: 4096, contextWindow: 16384, timeoutMs: 60000, workspace: createWorkspaceGuard(ws) },
+      onEvent: (e) => { events.push(e); if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') out += e.data.delta; },
     });
-    const state = task.state ?? 'UNKNOWN';
-    // 独立验收：C 类核心是"同一会话上下文真实累积 + 任务持续可完成"。
-    // 早期约束（i=0）核验 8080 被读到；后续轮核验模型对该轮任务产出了实质回答（含数字结果）。
-    // 不用裸数字精确匹配（模型可能用"4 加 4 等于 8"等措辞），改核验"产出非空且含该轮答案数字或任务完成"。
-    const expect = String(i + i);
-    const answered = stdout.trim().length > 0 && /\d/.test(stdout);
-    const ok = (i === 0 ? /8080/.test(stdout) : answered) && state === 'COMPLETED';
-    cTotal++; if (ok) cOk++;
     const maxCtx = events.reduce((m, e) => Math.max(m, e.data?.budget?.finalTotal ?? 0), 0);
-    log(`  C#${i} ${i === 0 ? '早期约束' : '累计计算'} ${ok ? '✓' : '✗'} 状态=${state} maxCtx=${maxCtx}（${Math.round((Date.now() - t0) / 1000)}s）`);
+    return { state: task.state ?? 'UNKNOWN', out, maxCtx };
+  };
+  const jsonNum = (s) => { const m = s.match(/"result"\s*:\s*(\d+)/); return m ? Number(m[1]) : null; };
+
+  // ── C1 早期约束保留（单独 session）──
+  {
+    const { s, ws } = mkSession('C1');
+    fs.writeFileSync(path.join(ws, 'early.txt'), 'EARLY PORT=8080\n', 'utf8');
+    let ok = false, got = null, maxCtx = 0;
+    const r0 = await runIn(s, ws, '读取 early.txt，把端口号以 JSON 输出：{"result": <数字>}');
+    got = jsonNum(r0.out); maxCtx = r0.maxCtx;
+    // 多轮无关对话填充上下文（同一 session 累积），再复测早期 8080
+    for (let k = 1; k < C_N; k++) {
+      const rf = await runIn(s, ws, `以 JSON 输出：{"note": "第${k}轮占位对话", "result": ${k * 10}}`);
+      maxCtx = Math.max(maxCtx, rf.maxCtx);
+    }
+    const rl = await runIn(s, ws, '再确认：之前 early.txt 里的端口号是多少？只以 JSON 输出：{"result": <数字>}');
+    got = jsonNum(rl.out); maxCtx = Math.max(maxCtx, rl.maxCtx);
+    ok = got === 8080 && rl.state === 'COMPLETED';
+    record('C1', `同一会话早期约束保留（${C_N} 轮后复测 8080）`, ok ? 'PASS' : 'FAIL',
+      `早期端口复测：期望=8080 实测=${got} maxCtx=${maxCtx}。【§3.3 边界】只验证短期信息保留，非有限上下文压力下的注意力控制。`);
   }
-  // 关键：最后一轮再问早期端口，验证长会话后早期信息仍可用
-  let lastStdout = '';
-  const taskLast = await runTask({
-    session: sessionC, goal: '再确认：之前 early.txt 里的端口号是多少？只回答数字', registry,
-    config: { maxSteps: 4, temperature: 0, maxOutputTokens: 4096, contextWindow: 16384, timeoutMs: 60000, workspace: createWorkspaceGuard(wsC) },
-    onEvent: (e) => { if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') lastStdout += e.data.delta; },
-  });
-  const earlyStill = /8080/.test(lastStdout);
-  record('C1', `同一会话累计上下文压力（同 session ${C_N} 轮 + 早期约束复测）`,
-    (cOk === cTotal && earlyStill) ? 'PASS' : (cOk >= cTotal * 0.6 && earlyStill) ? 'PARTIAL' : 'FAIL',
-    `多轮 ${cOk}/${cTotal}；早期端口 8080 长会话后仍可复述=${earlyStill}`);
+  // ── C2 计算累积（单独 session，纯计算多轮，无早期干扰）──
+  {
+    const { s, ws } = mkSession('C2');
+    let ok = 0, tot = 0;
+    for (let i = 1; i <= C_N; i++) {
+      const r = await runIn(s, ws, `计算 ${i} * ${i}，只以 JSON 输出：{"result": <积的数字>}`);
+      const expect = i * i; const got = jsonNum(r.out);
+      const pass = (got === expect) && r.state === 'COMPLETED';
+      tot++; if (pass) ok++;
+      log(`  C2#${i} ${i}*${i} ${pass ? '✓' : '✗'} 期望=${expect} 实测=${got} 状态=${r.state} maxCtx=${r.maxCtx}`);
+    }
+    record('C2', `同一会话计算累积（${C_N} 轮纯计算，无早期干扰）`, ok === tot ? 'PASS' : ok >= tot * 0.6 ? 'PARTIAL' : 'FAIL',
+      `确定性 JSON 验收 ${ok}/${tot}。【§3.4】独立核验 result 字段值，非"含任意数字"。【§3.3 边界】只验证同会话累积下任务持续可完成。`);
+  }
 
   // ════════════════════════════════════════════════════════════
   // 资源变化审计（同进程全程 RSS/heap 增长是否异常）
   // ════════════════════════════════════════════════════════════
   const memFinal = process.memoryUsage();
-  record('RES', '进程资源变化审计（同进程全程 RSS/heap）',
+  record('RES', '进程资源变化审计（同进程全程 RSS/heap，短时长）',
     (memFinal.rss < memStart.rss * 3) ? 'PASS' : 'PARTIAL',
-    `RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memFinal.rss / 1048576)}MB；heapUsed ${Math.round(memFinal.heapUsed / 1048576)}MB（无异常暴涨）`);
+    `RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memFinal.rss / 1048576)}MB；heapUsed ${Math.round(memFinal.heapUsed / 1048576)}MB（短时长无异常暴涨）。` +
+    `【§3.3 结论边界】这是短时长观测，不构成"长期无泄漏"证明；长期资源稳定性需 ≥1h 持续运行 + GC 后复测。`);
 
   const tally = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
   log(`\n════ 汇总 ════`);

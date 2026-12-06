@@ -48,17 +48,12 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
-  try {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 4000);
-    const base = process.env.FEATHER_BASE || 'http://127.0.0.1:8085/v1';
-    const r = await fetch(`${base.replace(/\/+$/, '')}/models`, { signal: ac.signal });
-    clearTimeout(t);
-    const j = await r.json();
-    return { ok: r.status === 200, ids: (j.data ?? []).map((m) => m.id), base };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+  // §3.1 统一配置来源
+  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const mc = resolveModelConfig({ allowDefault: false });
+  if (!mc.configured) return { ok: false, error: mc.hint };
+  const r = await probeModels(mc.baseURL, 4000);
+  return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
 /** 从 data-dir 解析真实指标（独立于模型自述） */
@@ -190,7 +185,7 @@ async function main() {
     return;
   }
   log(`模型: ${m.base} · ${m.ids.join(',')}`);
-  const env = { FEATHER_BASE: m.base, FEATHER_MODEL: process.env.FEATHER_MODEL || m.ids[0] };
+  const env = { FEATHER_BASE: m.base, FEATHER_MODEL: m.model || m.ids[0] };
 
   // ── C01 任务分层真实运行（显式要求拆分，验证 delegate_task 真实执行链）──
   // 【设计】用一个"显式要求把独立子工作拆给子任务"的任务，强制走 delegate_task，
