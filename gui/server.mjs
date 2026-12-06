@@ -31,6 +31,7 @@ import { registerTerminalTools } from '../tools/terminal.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
+import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
 import { resumeTask } from '../core/loop.mjs';
 import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
 
@@ -49,6 +50,13 @@ const HOST = '127.0.0.1';
 // ── 存储 ──
 const store = createSessionStore(DATA_DIR);
 const sessions = new Map(); // id → session object
+/**
+ * NRF-WO-009-C：正在运行的任务控制器（sessionId → { controller, startedAt, message }）。
+ * 【为什么需要】此前 /api/chat 没有把 AbortSignal 传给 runTask，前端"停止"只断开 SSE，
+ *   服务端任务继续执行（工具照跑），停止按钮不生效。这里保存控制器，供
+ *   POST /api/cancel 与 /api/inject 的取消类指令真实中止执行。
+ */
+const runningTasks = new Map();
 
 // ── 工作目录（GUI 默认使用程序根）──
 const WORKSPACE = path.resolve(__dirname, '..');
@@ -207,9 +215,13 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         // 提取消息列表（user/assistant/tool 角色）
+        // NRF-WO-009-C：附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
+        //   而不是只在当前会话的实时交互里可见。
         const msgs = opened.messages.map((m) => ({
           role: m.role || 'assistant',
           content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          ...(m.intent ? { intent: m.intent } : {}),
+          ...(m._source ? { source: m._source } : {}),
         }));
         json(res, 200, {
           id: opened.id,
@@ -369,7 +381,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 运行期间追加指令（NRF-WO-009 P0-3 修复：等待/运行期间插话持久化）──
+    // ── API: 运行期间追加指令（NRF-WO-009-C：分类 + 优先级处理）──
+    // 【为什么服务端再分类一次】前端传来的内容不可信；分类结果决定调度方式，
+    //   必须在服务端权威判定：
+    //     cancel   → 中止当前任务（control，不进入模型上下文）
+    //     pause    → 如实返回"暂不支持暂停"，不假装已暂停
+    //     question → 写入会话并标记 intent，loop 会在下个 step 优先回答
+    //     其他     → 写入会话，作为普通追加要求
     if (pathname === '/api/inject' && req.method === 'POST') {
       const body = await readBody(req);
       const { sessionId, message } = body;
@@ -377,6 +395,32 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: 'sessionId and message required' });
         return;
       }
+      const intent = classifyMessage(message);
+
+      // 控制类：取消 —— 真实中止，不写入模型上下文（避免模型以为用户改主意要求它停）
+      if (intent.kind === MessageKind.CANCEL) {
+        const entry = runningTasks.get(sessionId);
+        if (entry) {
+          entry.controller.abort('user-cancel');
+          broadcastModelEvent({ type: 'task.cancelling', data: { sessionId, reason: 'user asked to stop' } });
+          json(res, 200, { ok: true, action: 'cancelling', intent });
+        } else {
+          json(res, 200, { ok: false, action: 'no-running-task', intent });
+        }
+        return;
+      }
+
+      // 控制类：暂停 —— 当前任务状态机没有 PAUSED 语义，如实拒绝而不是静默降级
+      if (intent.kind === MessageKind.PAUSE) {
+        json(res, 200, {
+          ok: false,
+          action: 'pause-unsupported',
+          intent,
+          hint: '当前版本没有暂停语义，请使用"停止"来中止任务。',
+        });
+        return;
+      }
+
       // 查找已有 session（内存或磁盘）
       let session = sessions.get(sessionId);
       if (!session) {
@@ -386,13 +430,16 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'session not found' });
         return;
       }
-      // 写入事件日志（持久化）+ 内存消息
-      const userMsg = { role: 'user', content: message };
+      // 写入事件日志（持久化）+ 内存消息；intent 一并落盘，供 loop 判定"待回答问题"
+      const userMsg = { role: 'user', content: message, intent };
       session.events.append('message', { message: userMsg });
       session.messages.push(userMsg);
+      // 标记"注入后尚无 step 消费过它"：若任务在本 step 之后直接收尾，
+      // loop 会据此补一轮回答，避免问题被静默吞掉（见 core/loop.mjs 收尾分支）。
+      session.injectedSinceLastStep = true;
       // 广播给所有 SSE 客户端
-      broadcastModelEvent({ type: 'message.injected', data: { sessionId, message } });
-      json(res, 200, { ok: true, injected: message });
+      broadcastModelEvent({ type: 'message.injected', data: { sessionId, message, intent } });
+      json(res, 200, { ok: true, action: 'appended', injected: message, intent });
       return;
     }
 
@@ -407,6 +454,7 @@ const server = http.createServer(async (req, res) => {
 
       sseInit(res);
       let heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
+      let sessionRef = null; // finally 里清理控制器用（session 在 try 内声明，作用域不可达）
 
       try {
         let session = sessions.get(sessionId);
@@ -423,14 +471,22 @@ const server = http.createServer(async (req, res) => {
           session.artifactDir = store.artifactDirOf(session.id);
           sessions.set(session.id, session);
         }
+        sessionRef = session;
 
         const registry = createRegistry();
         sseSend(res, 'session', { id: session.id });
+
+        // NRF-WO-009-C：为本次任务建立 AbortController，让"停止"真正中止服务端执行。
+        // 此前 /api/chat 没有把 signal 传给 runTask，前端 abort 只断开了 SSE，
+        // 服务端任务仍在继续跑（工具照常执行），停止按钮形同虚设。
+        const controller = new AbortController();
+        runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
 
         const task = await runTask({
           session,
           goal: message,
           registry,
+          signal: controller.signal,
           config: {
             maxSteps: 12,
             temperature: 0,
@@ -446,6 +502,7 @@ const server = http.createServer(async (req, res) => {
             }
           },
         });
+        runningTasks.delete(session.id);
 
         sseSend(res, 'done', {
           state: task.state,
@@ -455,9 +512,39 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         sseSend(res, 'error', { message: e.message });
       } finally {
+        // 无论正常结束、异常还是被取消，都要清掉控制器，避免残留
+        if (sessionRef) runningTasks.delete(sessionRef.id);
         clearInterval(heartbeat);
         res.end();
       }
+      return;
+    }
+
+    // ── API: 立即停止任务（NRF-WO-009-C）──
+    // 真正中止服务端执行：abort 会让 loop 在下一个检查点退出、中断进行中的模型流、
+    // 杀掉正在执行的工具子进程树（terminal 已接 signal）。
+    if (pathname === '/api/cancel' && req.method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sessionId;
+      const entry = sid ? runningTasks.get(sid) : undefined;
+      if (!entry) {
+        // 如实告知：没有正在运行的任务，而不是假装已停止
+        json(res, 200, { ok: false, action: 'no-running-task', sessionId: sid ?? null });
+        return;
+      }
+      entry.controller.abort('user-cancel');
+      // 等一小段时间让 loop 收敛到 CANCELLED（不阻塞太久）
+      const deadline = Date.now() + 2000;
+      while (runningTasks.has(sid) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const still = runningTasks.has(sid);
+      json(res, 200, {
+        ok: true,
+        action: still ? 'abort-signalled' : 'cancelled',
+        sessionId: sid,
+        waitedMs: Math.min(2000, Date.now() - (deadline - 2000)),
+      });
       return;
     }
 
