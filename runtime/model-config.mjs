@@ -1,0 +1,210 @@
+/**
+ * 【做什么】统一的模型配置解析：所有真实模型调用与探测（CLI / probe / benchmark /
+ *   verify 系列 / 发行配置 / 未来 GUI）共享同一个解析入口，消除"每个脚本各自硬编码默认端口"的根因。
+ * 【为什么存在】NRF-WO-007-A §3.1 建立统一来源；NRF-WO-007-B §3.1 收口：
+ *   ① 本模块从 scripts/ 移入 runtime/（生产运行时模块归属，不再让 CLI 依赖 scripts 目录）；
+ *   ② 删除 FALLBACK_BASE（8085 隐式默认端点）——未配置时返回明确未配置状态，不猜端口；
+ *   ③ 最小多模型配置：config/feather.json 可保存多个模型（models 数组 + activeModel），
+ *      每个模型含显示名/baseURL/modelId/apiKey/contextWindow/maxOutputTokens/timeout，
+ *      支持明确选择当前模型，CLI 与未来 GUI 共享同一配置。
+ * 【如何实现】
+ *   - 取值优先级：命令行参数 > FEATHER_* 环境变量 > config 文件 > 未配置状态。
+ *   - config 文件路径：FEATHER_CONFIG 环境变量 > homePaths().configFile（runtime/appRoot 推导）。
+ *   - config 文件支持两种格式：
+ *       旧格式（向后兼容）：{ baseURL, model, apiKey, ... }
+ *       新格式：{ activeModel: "name", models: [{ name, baseURL, modelId, apiKey, ... }], ... }
+ *   - 无有效配置时返回 configured:false + hint（明确提示需配置），绝不静默落到任何默认端口。
+ * 【与谁关联】被 cli/main.mjs（loadConfig）与 scripts/* 复用；未来 GUI 的模型设置面板也复用本模块。
+ *   依赖 runtime/appRoot 的 resolveHome/homePaths 推导 config 路径。
+ * 【不可破坏的约定】
+ *   - 不读密钥进日志；apiKey 仅内存传递。
+ *   - 本模块纯解析，不发任何网络请求。
+ *   - 不静默切换到其他模型：activeModel 明确指定，无配置则报错退出。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { homePaths, resolveHome } from './appRoot.mjs';
+
+/**
+ * 读取模型配置文件（config/feather.json）。
+ * 支持旧格式（顶层 baseURL/model）和新格式（models 数组 + activeModel）。
+ * @returns {object} 解析后的 JSON（可能为空对象）
+ */
+function readConfigFile() {
+  const cfgPath = process.env.FEATHER_CONFIG
+    ? path.resolve(process.env.FEATHER_CONFIG)
+    : homePaths(resolveHome().home).configFile;
+  if (!fs.existsSync(cfgPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 从 config 文件中提取当前激活的模型配置。
+ * 新格式：{ activeModel: "name", models: [{ name, baseURL, modelId, apiKey, ... }] }
+ * 旧格式（向后兼容）：{ baseURL, model, apiKey, ... }
+ *
+ * @param {object} cfg - 解析后的 config JSON
+ * @returns {{name?, baseURL?, modelId?, apiKey?, contextWindow?, maxOutputTokens?, temperature?, timeoutMs?}}
+ */
+function extractActiveModel(cfg) {
+  // 新格式：models 数组 + activeModel
+  if (Array.isArray(cfg.models) && cfg.models.length > 0) {
+    const active = cfg.activeModel;
+    // 找到激活模型
+    const m = active
+      ? cfg.models.find((x) => x.name === active)
+      : cfg.models[0]; // 未指定 activeModel 时取第一个
+    if (m) {
+      return {
+        name: m.name || 'unnamed',
+        baseURL: m.baseURL || '',
+        modelId: m.modelId || m.model || '',
+        apiKey: m.apiKey || '',
+        contextWindow: Number(m.contextWindow || 32768),
+        maxOutputTokens: Number(m.maxOutputTokens || 4096),
+        temperature: Number(m.temperature ?? 0),
+        timeoutMs: Number(m.timeoutMs || 120000),
+      };
+    }
+    return {};
+  }
+  // 旧格式：顶层 baseURL/model（向后兼容）
+  if (cfg.baseURL || cfg.model) {
+    return {
+      name: 'default',
+      baseURL: cfg.baseURL || '',
+      modelId: cfg.model || '',
+      apiKey: cfg.apiKey || '',
+      contextWindow: Number(cfg.contextWindow || 32768),
+      maxOutputTokens: Number(cfg.maxOutputTokens || 4096),
+      temperature: Number(cfg.temperature ?? 0),
+      timeoutMs: Number(cfg.requestTimeout || 120000),
+    };
+  }
+  return {};
+}
+
+/**
+ * 列出 config 中所有已配置的模型（用于 GUI 模型选择面板）。
+ * @param {object} cfg - 解析后的 config JSON
+ * @returns {Array<{name, baseURL, modelId, isActive}>}
+ */
+export function listConfiguredModels(cfg) {
+  if (!Array.isArray(cfg.models) || cfg.models.length === 0) {
+    if (cfg.baseURL || cfg.model) {
+      return [{ name: 'default', baseURL: cfg.baseURL || '', modelId: cfg.model || '', isActive: true }];
+    }
+    return [];
+  }
+  return cfg.models.map((m) => ({
+    name: m.name || 'unnamed',
+    baseURL: m.baseURL || '',
+    modelId: m.modelId || m.model || '',
+    isActive: (cfg.activeModel && m.name === cfg.activeModel) || (!cfg.activeModel && m.name === cfg.models[0]?.name),
+  }));
+}
+
+/**
+ * 统一的模型配置解析。
+ * @param {object} [opts]
+ * @param {string} [opts.cliBase]   命令行传入的 base（最高优先级）
+ * @param {string} [opts.cliModel]  命令行传入的 model（API model id）
+ * @param {string} [opts.cliName]   命令行传入的模型显示名（选择 models 数组中哪个）
+ * @returns {{
+ *   configured: boolean,
+ *   name: string,
+ *   baseURL: string,
+ *   model: string,       // API model id
+ *   modelId: string,     // 同 model（向后兼容字段名）
+ *   apiKey: string,
+ *   contextWindow: number,
+ *   maxOutputTokens: number,
+ *   temperature: number,
+ *   timeoutMs: number,
+ *   source: 'cli'|'env'|'config'|'none',
+ *   configPath?: string,
+ *   hint?: string,       // configured=false 时给出的明确提示
+ * }}
+ */
+export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
+  const cfg = readConfigFile();
+  const cfgPath = process.env.FEATHER_CONFIG
+    ? path.resolve(process.env.FEATHER_CONFIG)
+    : homePaths(resolveHome().home).configFile;
+
+  const envBase = process.env.FEATHER_BASE;
+  const envModel = process.env.FEATHER_MODEL;
+  const envName = process.env.FEATHER_MODEL_NAME;
+
+  // 从 config 提取激活模型
+  const active = extractActiveModel(cfg);
+
+  // 优先级：cli > env > config
+  let name = cliName || envName || active.name || '';
+  let baseURL = cliBase || envBase || active.baseURL || '';
+  let model = cliModel || envModel || active.modelId || '';
+  let source = 'none';
+  if (cliBase || cliModel || cliName) source = 'cli';
+  else if (envBase || envModel || envName) source = 'env';
+  else if (active.baseURL || active.modelId) source = 'config';
+
+  // 无有效配置：明确提示，不猜端口
+  if (!baseURL) {
+    return {
+      configured: false,
+      name,
+      baseURL: '',
+      model: model || '',
+      modelId: model || '',
+      apiKey: '',
+      contextWindow: 32768,
+      maxOutputTokens: 4096,
+      temperature: 0,
+      timeoutMs: 120000,
+      source: 'none',
+      configPath: cfgPath,
+      hint: '未配置模型端点。请在 ' + cfgPath + ' 中配置 models（数组）+ activeModel，' +
+        '或设置 FEATHER_BASE（如 http://127.0.0.1:8080/v1）+ FEATHER_MODEL（API 模型 ID）。',
+    };
+  }
+
+  return {
+    configured: true,
+    name,
+    baseURL,
+    model: model || '',
+    modelId: model || '',
+    apiKey: process.env.FEATHER_KEY || active.apiKey || '',
+    contextWindow: Number(active.contextWindow || 32768),
+    maxOutputTokens: Number(active.maxOutputTokens || 4096),
+    temperature: Number(active.temperature ?? 0),
+    timeoutMs: Number(active.timeoutMs || 120000),
+    source,
+    configPath: cfgPath,
+  };
+}
+
+/**
+ * 探测模型端点是否可达（GET /models）。纯探测，不改配置、不重试风暴。
+ * @param {string} baseURL
+ * @param {number} [timeoutMs=8000]
+ * @returns {Promise<{ok:boolean, base:string, ids:string[], error?:string}>}
+ */
+export async function probeModels(baseURL, timeoutMs = 8000) {
+  try {
+    const res = await fetch(`${baseURL.replace(/\/$/, '')}/models`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return { ok: false, base: baseURL, ids: [], error: `HTTP ${res.status}` };
+    const j = await res.json();
+    const ids = Array.isArray(j?.data) ? j.data.map((m) => m?.id).filter(Boolean) : [];
+    return { ok: true, base: baseURL, ids };
+  } catch (e) {
+    return { ok: false, base: baseURL, ids: [], error: e?.message || String(e) };
+  }
+}

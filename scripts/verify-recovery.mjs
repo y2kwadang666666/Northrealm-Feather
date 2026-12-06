@@ -46,7 +46,7 @@ function eventsOf(dataDir) {
 
 async function main() {
   // §3.1 统一配置来源
-  const { resolveModelConfig, probeModels } = await import('./model-config.mjs');
+  const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) {
     for (const id of ['R1', 'R2', 'R3']) record(id, '可靠性收口', 'BLOCKED', mc.hint);

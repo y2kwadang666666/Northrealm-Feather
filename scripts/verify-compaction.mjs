@@ -30,7 +30,7 @@ function record(id, name, status, detail) {
 }
 
 // 读模型配置（§3.1 统一配置来源：复用 scripts/model-config.mjs）
-import { resolveModelConfig } from './model-config.mjs';
+import { resolveModelConfig } from '../runtime/model-config.mjs';
 function loadCfg() {
   const mc = resolveModelConfig({ allowDefault: true });
   return { baseURL: mc.baseURL, model: mc.model, apiKey: mc.apiKey };
