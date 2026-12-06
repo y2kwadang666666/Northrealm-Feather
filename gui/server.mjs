@@ -122,7 +122,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname.startsWith('/static/')) {
-      const file = path.join(PUBLIC_DIR, pathname.slice(8));
+      // NRF-WO-008 §P8 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
+      const file = path.resolve(PUBLIC_DIR, '.' + pathname.slice(7));
+      if (!file.startsWith(PUBLIC_DIR + path.sep) && file !== PUBLIC_DIR) {
+        json(res, 403, { error: 'forbidden' });
+        return;
+      }
       if (fs.existsSync(file)) {
         const ext = path.extname(file);
         const types = { '.css': 'text/css', '.js': 'application/javascript', '.json': 'application/json' };
@@ -130,6 +135,8 @@ const server = http.createServer(async (req, res) => {
         res.end(fs.readFileSync(file));
         return;
       }
+      json(res, 404, { error: 'not found' });
+      return;
     }
 
     // ── API: 会话列表 ──
@@ -168,7 +175,11 @@ const server = http.createServer(async (req, res) => {
     // ── API: 模型配置 ──
     if (pathname === '/api/config' && req.method === 'GET') {
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
-      const models = listConfiguredModels(cfg);
+      const models = listConfiguredModels(cfg).map((m) => {
+        // NRF-WO-008 §P8 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
+        const { apiKey, ...rest } = m;
+        return { ...rest, hasKey: Boolean(apiKey) };
+      });
       json(res, 200, {
         models,
         activeModel: cfg.activeModel || (models[0]?.name),
@@ -306,14 +317,26 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// NRF-WO-008 §P8 安全：请求体大小限制（1MB），超限断开防止内存耗尽
+const MAX_BODY_BYTES = 1024 * 1024;
 function readBody(req) {
   return new Promise((resolve) => {
     let data = '';
-    req.on('data', (c) => { data += c; });
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        req.destroy();
+        resolve({});
+        return;
+      }
+      data += c;
+    });
     req.on('end', () => {
       try { resolve(JSON.parse(data || '{}')); }
       catch { resolve({}); }
     });
+    req.on('error', () => resolve({}));
   });
 }
 
