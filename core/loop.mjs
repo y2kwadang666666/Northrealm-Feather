@@ -105,17 +105,25 @@ function resultHash(text) {
 }
 
 /**
+ * 事件发射器：写事件日志 + 透传给实时渲染（CLI）。
+ * 【为什么抽出来】drive() 与 resumeTask() 此前各自重复定义了一份完全相同的 emit 闭包，
+ *   抽成单一工厂后，"事件只从一个地方发出"这条不变量由代码结构保证，而非靠自觉。
+ */
+function makeEmit(session, onEvent) {
+  return (type, data) => {
+    session.events.append(type, data);
+    onEvent?.({ type, data });
+  };
+}
+
+/**
  * 执行驱动核心（runTask 与 resumeTask 共用，禁止各写一套循环）。
  * @param {object} o
  * @param {object} o.task       已存在的 task（状态必须是可运行态）
  * @param {boolean} o.isResume  是否续作（影响事件与首条 user 消息处理）
  */
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false }) {
-  const emit = (type, data) => {
-    session.events.append(type, data);
-    onEvent?.({ type, data });
-  };
-
+  const emit = makeEmit(session, onEvent);
   const toolDefs = registry.list();
   const apiTools = toOpenAITools(toolDefs);
   const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name));
@@ -380,11 +388,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
  * @returns {Promise<object>} task（拒绝时状态仍为 INTERRUPTED，stopReason 说明原因）
  */
 export async function resumeTask({ session, task, registry, config, signal, onEvent }) {
-  const emit = (type, data) => {
-    session.events.append(type, data);
-    onEvent?.({ type, data });
-  };
-
+  const emit = makeEmit(session, onEvent);
   if (task.state !== TaskState.INTERRUPTED) {
     throw new FeatherError(
       ErrorCode.INTERNAL,
