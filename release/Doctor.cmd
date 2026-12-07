@@ -3,7 +3,7 @@ rem ============================================================
 rem  NRF . Northrealm Feather . Doctor
 rem  Prints environment, program root and model-service status.
 rem  Model service being offline must NOT be reported as a
-rem  program failure (WO-002 2.4).
+rem  program failure.
 rem ============================================================
 setlocal EnableExtensions
 
