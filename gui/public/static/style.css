@@ -280,29 +280,21 @@ body {
   pointer-events: none;
 }
 
-/* Collapsed */
-#sidebar.collapsed { width: 66px; min-width: 66px; }
-#sidebar.collapsed .brand-text,
-#sidebar.collapsed .search-box,
-#sidebar.collapsed #btn-new-session-label,
-#sidebar.collapsed .session-group-label,
-#sidebar.collapsed .session-item .session-text,
-#sidebar.collapsed .session-item .session-del,
-#sidebar.collapsed .footer-model,
-#sidebar.collapsed .footer-btns { display: none; }
-#sidebar.collapsed .sidebar-header { justify-content: center; padding: 16px 0 10px; }
-#sidebar.collapsed .sidebar-actions { padding: 0 10px 10px; }
-#sidebar.collapsed #btn-new-session { width: 42px; height: 42px; padding: 0; border-radius: var(--r-full); }
-#sidebar.collapsed .session-list { padding: 4px 10px; }
-#sidebar.collapsed .session-item { justify-content: center; padding: 9px 0; }
-#sidebar.collapsed .session-item::before {
-  content: ''; width: 7px; height: 7px; border-radius: 50%;
-  background: var(--text-3);
+/* Collapsed — 完全归零，不留图标残条（对齐 WorkBuddy 的收法）；
+   展开入口改由顶栏 #btn-menu 常驻提供（收起时出现）。 */
+#sidebar.collapsed {
+  flex: 0 0 0 !important;
+  width: 0 !important;
+  max-width: 0 !important;
+  min-width: 0 !important;
+  padding: 0;
+  border: 0 !important;
+  box-shadow: none;
+  overflow: hidden;
 }
-#sidebar.collapsed .session-item.active::before { background: var(--blue); }
-#sidebar.collapsed .sidebar-footer { padding: 10px; }
-#sidebar.collapsed .footer-status { justify-content: center; }
-#sidebar.collapsed #btn-collapse svg { transform: rotate(180deg); }
+#sidebar.collapsed > * { opacity: 0; pointer-events: none; }
+#sidebar.collapsed::after { display: none; }
+body.sidebar-collapsed .menu-btn { display: flex; }
 
 .sidebar-header {
   padding: 18px 16px 12px;
@@ -1934,3 +1926,116 @@ body {
    [hidden] 必须显式覆盖，否则 display:contents 会盖掉 UA 的 display:none */
 .sb-group { display: contents; }
 .sb-group[hidden] { display: none; }
+
+/* ── 预览栏：多文件标签 / 操作条 / 图片预览 ───────────────────────── */
+.preview-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 8px 10px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+.preview-tabs::-webkit-scrollbar { height: 0; }
+.preview-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 132px;
+  padding: 4px 5px 4px 9px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.38);
+  border: 1px solid var(--hairline);
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+[data-theme="dark"] .preview-tab { background: rgba(32, 39, 56, 0.5); }
+.preview-tab:hover { background: rgba(255, 255, 255, 0.62); }
+.preview-tab.active {
+  background: var(--glass-card);
+  color: var(--text);
+  border-color: var(--hairline);
+  box-shadow: 0 -1px 0 var(--edge-top) inset;
+}
+.preview-tab-label { overflow: hidden; text-overflow: ellipsis; }
+.preview-tab-close {
+  flex-shrink: 0;
+  width: 15px; height: 15px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 4px;
+  background: transparent; color: var(--text-3);
+  font-size: 13px; line-height: 1; cursor: pointer;
+}
+.preview-tab-close:hover { background: rgba(120, 135, 160, 0.22); color: var(--text); }
+
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px 7px;
+  border-top: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.30);
+  flex-shrink: 0;
+}
+[data-theme="dark"] .preview-actions { background: rgba(24, 29, 42, 0.42); }
+.pv-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.pv-act:hover { background: var(--blue-soft); color: var(--blue); }
+.pv-act-feedback {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--green);
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.pv-act-feedback.show { opacity: 1; }
+
+.doc-image-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6px;
+}
+.doc-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.6);
+}
+.doc-meta-line {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* ── 预览栏把手 ─────────────────────────────────────────────────────
+   与左栏 #btn-collapse 使用同一套 .icon-btn 规格（透明底、30x30、圆角 9px），
+   不再自造圆形毛玻璃样式，避免同一动作两种外观。
+   定位：30px 宽的按钮右移 -15px，使圆心正好落在 #main 右边缘（= 分界线）上。 */
+.panel-handle {
+  position: absolute;
+  right: -15px;
+  top: 16px;
+  z-index: 40;
+}
+/* 预览栏收起后 #main 占满，把手改贴窗口右缘，避免溢出窗口产生横向滚动 */
+body.preview-collapsed .panel-handle { right: 3px; }

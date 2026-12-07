@@ -746,6 +746,54 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const stat = fs.statSync(abs);
+      const ext = path.extname(abs).toLowerCase();
+ // 图片按二进制原样返回（?raw=1 或图片扩展名）：先前的 readFileSync(utf8)
+ // 会把图片当文本解码成乱码，右栏无法预览。
+ // 安全：仅图片 MIME 白名单走二进制；其他文件即使带 raw=1 也回落到 JSON 文本。
+      const IMAGE_MIME = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        '.bmp': 'image/bmp',
+        '.ico': 'image/x-icon',
+        '.avif': 'image/avif',
+      };
+      const imageMime = IMAGE_MIME[ext];
+ // 下载模式：以附件形式原样返回（前端"下载"按钮用），不经过 utf8 解码
+      if (url.searchParams.get('download') === '1') {
+        if (stat.size > 12 * 1024 * 1024) {
+          json(res, 413, { error: `file too large (${stat.size}B > 12MB)` });
+          return;
+        }
+        const buf = fs.readFileSync(abs);
+        const fname = encodeURIComponent(path.basename(abs));
+        res.writeHead(200, {
+          'Content-Type': imageMime || 'application/octet-stream',
+          'Content-Length': buf.length,
+          'Content-Disposition': `attachment; filename*=UTF-8''${fname}`,
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
+        });
+        res.end(buf);
+        return;
+      }
+      if (imageMime && (url.searchParams.get('raw') === '1' || !url.searchParams.has('json'))) {
+        if (stat.size > 12 * 1024 * 1024) {
+          json(res, 413, { error: `image too large (${stat.size}B > 12MB)` });
+          return;
+        }
+        const buf = fs.readFileSync(abs);
+        res.writeHead(200, {
+          'Content-Type': imageMime,
+          'Content-Length': buf.length,
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
+        });
+        res.end(buf);
+        return;
+      }
       if (stat.size > 2 * 1024 * 1024) {
         json(res, 413, { error: `file too large (${stat.size}B > 2MB)` });
         return;
