@@ -39,15 +39,15 @@
 
 ## 快速開始
 
-靈羽以可攜式程式形式發行。下載發行包、解壓，然後運行 `Start.cmd`（Windows）或 `node app/cli/main.mjs`（已安裝 Node.js 22+ 時）：
+靈羽以可攜式程式形式發行。下載發行包、解壓，然後運行 `Start-GUI.cmd`（Windows）或 `node app/cli/main.mjs`（已安裝 Node.js 22+ 時）：
 
 ```
-Start.cmd doctor                       # 報告執行時、設定與可用模型
-Start.cmd run "讀一下 src 目錄，告訴我這個專案是幹什麼的"
-Start.cmd run "寫一個 fizzbuzz.mjs 並執行它，確認輸出前 15 項"
-Start.cmd chat                         # 互動式工作階段
-Start.cmd resume <任務號>              # 恢復被中斷的任務
-Start.cmd log <工作階段號>             # 檢視工作階段事件日誌
+node app/cli/main.mjs doctor                       # 報告執行時、設定與可用模型
+node app/cli/main.mjs run "讀一下 src 目錄，告訴我這個專案是幹什麼的"
+node app/cli/main.mjs run "寫一個 fizzbuzz.mjs 並執行它，確認輸出前 15 項"
+node app/cli/main.mjs chat                         # 互動式工作階段
+node app/cli/main.mjs resume <任務號>              # 恢復被中斷的任務
+node app/cli/main.mjs log <工作階段號>             # 檢視工作階段事件日誌
 ```
 
 ### 設定

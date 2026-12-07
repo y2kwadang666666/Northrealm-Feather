@@ -1949,6 +1949,9 @@ body.resizing *::after { transition: none !important; }
   background: var(--glass-card);
   margin-right: 4px;
 }
+/* 关键：上面的 display:inline-flex 会覆盖 [hidden] 默认的 display:none，
+   导致无文件时切换控件仍然可见。显式补回。 */
+.doc-view-toggle[hidden] { display: none !important; }
 .dvt-btn {
   border: 0;
   background: transparent;

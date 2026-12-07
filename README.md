@@ -27,9 +27,39 @@
 
 ---
 
-Northrealm Feather is an independently engineered, lightweight, resource-efficient, general-purpose **Agent Harness**. It is optimized for local models and constrained computing environments — limited VRAM, quantized weights, small KV caches, and 8K–32K context windows — while remaining fully model-agnostic: it runs against any OpenAI-compatible endpoint, whether a local inference server or a cloud API.
+<div align="center">
 
-Feather carries its own pinned Node.js runtime, has zero third-party application dependencies, and runs as a single portable folder.
+### 如果你想找到一款，小而干净的，纯净又快的绿色 agent，那就来试试灵羽吧。
+
+*If you want a small, clean, pure and fast portable agent — come and try Feather.*
+
+</div>
+
+## Screenshots
+
+| 干净的新对话 · New chat | 对话 · Conversation |
+|---|---|
+| ![New chat](docs/screenshots/01-new-chat.png) | ![Conversation](docs/screenshots/02-conversation.png) |
+
+| 设置中心 · Settings | 模型切换 · Model switcher |
+|---|---|
+| ![Settings](docs/screenshots/03-settings.png) | ![Model switcher](docs/screenshots/04-model-menu.png) |
+
+---
+
+**Built for the consumer GPU you already own.** Northrealm Feather is a general-purpose
+**Agent Harness** designed for a normal home desktop rather than a datacenter: **8–12 GB of
+VRAM**, a **quantized model** (Q4/Q5/Q8), a **quantized KV cache**, and a **small KV cache**
+(4K–8K of working context instead of a nominal 128K). Everything is tuned inside those limits,
+toward a single goal: **speed**. It stays fully model-agnostic — any OpenAI-compatible endpoint,
+local or cloud — but local models on modest hardware are the primary design target, not an
+afterthought.
+
+**Pure by construction.** Zero application dependencies, zero `npm install`, no web framework,
+no Electron, no database daemon, no container, no installer, no registry writes, no PATH edits.
+The whole product is one folder that starts instantly: a bundled pinned Node.js runtime plus
+plain JavaScript. Nothing else ships — no plugins, no telemetry, no background services.
+
 
 ## Features
 
@@ -46,16 +76,18 @@ Feather carries its own pinned Node.js runtime, has zero third-party application
 
 ## Quick start
 
-Feather ships as a portable program. Download the release archive, extract it, and run `Start-GUI.cmd` to open the web chat interface (browser, `http://127.0.0.1:3000`), or `Start.cmd` for the command line (Windows); with Node.js 22+ installed you can also run `node app/cli/main.mjs` directly:
+Feather ships as a portable program. Download the release archive, extract it, and double-click `Start-GUI.cmd` — it prints the address and port, then opens the web chat interface in your browser automatically. `Stop-GUI.cmd` stops the service from anywhere. With Node.js 22+ installed you can also drive the CLI directly:
 
 ```
-Start-GUI.cmd                      # open the web chat interface in your browser
-Start.cmd doctor                   # report runtime, config, and available models
-Start.cmd run "Read the src/ directory and summarize what this project does"
-Start.cmd run "Write fizzbuzz.mjs, run it, and confirm the first 15 outputs"
-Start.cmd chat                     # interactive session
-Start.cmd resume <task-id>         # resume an interrupted task
-Start.cmd log <session-id>         # inspect a session's event log
+Start-GUI.cmd                              # web chat UI (auto-opens the browser; /nobrowser to skip)
+Stop-GUI.cmd                               # stop the service (respects a custom port)
+Doctor.cmd                                 # environment / config / model-service report
+
+runtime\node\node.exe app\cli\main.mjs doctor
+runtime\node\node.exe app\cli\main.mjs run "Read the src/ directory and summarize this project"
+runtime\node\node.exe app\cli\main.mjs chat
+runtime\node\node.exe app\cli\main.mjs resume <task-id>
+runtime\node\node.exe app\cli\main.mjs log <session-id>
 ```
 
 ### Configuration
