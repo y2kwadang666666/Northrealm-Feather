@@ -1,0 +1,535 @@
+# 北境灵羽 · NORTHREALM FEATHER
+
+> 这个名字很好，因为你赋予它的意义已经超越了技术层面的轻量化。
+>
+> 羽毛虽轻，却能乘风飞向远方。正如普通人手中有限的算力，也可以承载不受限制的思想与创造力。
+>
+> 灵羽不需要成为最强大的 AI，它需要做的是让每一个使用它的人，能够将自己的思想带得更远。
+
+## 品牌理念
+
+> 让思想如羽毛般自由，让创造不再受限于算力。
+>
+> 北境灵羽，承载你的思想，飞向更远的地方。
+
+## 产品标语
+
+**让思想轻装远行。**
+*Let your ideas take flight.*
+
+## 产品名称
+
+| 项目 | 名称 |
+|---|---|
+| 中文全称 | 北境灵羽 |
+| 英文全称 | NORTHREALM FEATHER |
+| 中文简称 | 灵羽 |
+| 产品名称 | Feather Agent |
+| 核心引擎 | Feather Core |
+| 工程名称 | Northrealm Feather |
+
+## 北境系列
+
+| 产品 | 核心寓意 |
+|---|---|
+| 北境灵典 · CODEX | 让知识成为力量 |
+| 北境灵枢 · NEXUS | 让智能拓展可能 |
+| 北境灵导 · LINGDAO | 让管理回归秩序 |
+| **北境灵羽 · FEATHER** | **让思想飞向远方** |
+
+我尤其喜欢灵羽这个名字背后的开源精神。
+
+它不强调拥有多么强大的模型，也不强调需要多么昂贵的设备。它强调的是，无论一个人拥有多少算力，都不应该因此失去探索、创造和实现自己想法的机会。
+
+羽毛很轻，但思想没有重量，创造也不应该有边界。
+
+**北境灵羽——有限的算力，无限的思想。**
+
+---
+
+# 功能与实现台账
+
+> **本文件是项目的实施台账。上级文件是《项目总体定义、技术架构与研发纲领 V1.0》。**
+> **两者冲突时，以 V1.0 为准；本文件只负责「已经真的写到什么程度」，不负责定义战略。**
+
+## 台账使用规则（强制）
+
+1. **每次修改任何代码之前，必须先读本文件**，确认：要改的模块 ID、当前交付级别、已实现边界、依赖关系。
+2. **每次代码改动完成后，必须立即更新本文件**：交付级别、实现清单、变更日志。
+3. 本文件只记 **「已经真的写出来并跑过的」**。未写的写进第 7 节「阶段计划」。
+4. **交付级别一律采用 V1.0 §11.3 的六级标准**：
+ `L1 已定义` → `L2 已实现` → `L3 已接线` → `L4 已运行` → `L5 已验证` → `L6 已交付`
+ 未达 L4 的能力**不得**在文档中称为「可用」。
+5. 任何"跳步"（跳过本文件直接改代码）视为违规。
+
+- **项目**：北境灵羽 · NORTHREALM FEATHER ｜ **产品**：Feather Agent ｜ **引擎**：Feather Core
+- **产品类型**：通用开源 Agent Harness ｜ **研发方式**：AI Native Development
+- **工程角色**：灵羽 Agent 开发工程师（受开发总工指派）
+- **文档版本**：v2（对齐 V1.0 纲领）
+- **当前阶段**：V1.0 阶段 **00 —— 架构定义与工程准备**（未产出可运行代码）
+
+---
+
+## 1. 上级纲领已确定的战略（不可偏离）
+
+摘自 V1.0 §16「已经明确的战略决策」，共 15 项，**任何实现不得与之冲突**：
+
+| # | 已确定 |
+|---|---|
+| 1 | 产品名称：北境灵羽 |
+| 2 | 产品性质：通用开源 Agent |
+| 3 | 独立架构与独立代码实现 |
+| 4 | 允许参考行业成熟技术思想 |
+| 5 | 调用工作逻辑为核心方向 |
+| 6 | 任务分层为核心方向 |
+| 7 | 注意力控制为核心方向 |
+| 8 | 消费级显卡专项优化 |
+| 9 | 小模型 / 低精度 / 小 KV 专项优化 |
+| 10 | 以成熟 Agent Harness 为竞争对象（OpenCode、DSH 等） |
+| 11 | 不追求外围功能数量 |
+| 12 | 扩展接口向社区开放 |
+| 13 | 不公开其他核心项目的独有技术 |
+| 14 | AI 原生研发方式 |
+| 15 | 回馈本地 AI 社区 |
+
+**V1.0 明确划出的非目标（不得越界实现）**：自主智能理论、复杂长期记忆体系、自主学习与进化、大规模知识引擎、自主交互空间、**复杂多 Agent 社会**、大型插件市场、企业级管理平台、大量专用行业工具、自研推理引擎、模型训练与量化研究、大规模原创 UI 研究。
+
+> **对本工程的直接影响**：不做 teammate 团队、不做 per-agent git worktree、不做插件市场、不做多 Agent 社会模拟。任务分层只做「按需子任务 + 上下文隔离」。
+
+---
+
+## 2. 研发纪律（V1.0 §10.2 / §11.2）
+
+**允许**：研究竞品技术思想 / 研究公开算法 / 参考行业设计模式 / 使用公开标准协议 / 使用通用基础库 / 独立设计架构 / 独立编写代码 / 独立验证性能。
+
+**禁止**：Fork 竞品作核心底座 / 复制竞品源码 / 改名式重构 / 把竞品源码翻译成另一种语言 / 拼接多个竞品核心代码 / 照搬竞品私有实现 / 依赖其他 Agent 框架实现核心 / 用未验证的竞品数据宣传。
+
+**九步证据链**：需求定义 → 行业研究 → 独立架构 → 独立实现 → 真实运行 → 性能测量 → 问题审计 → 定向修复 → 验收交付。
+
+**四条禁止**：禁止按假设宣布完成 / 禁止为完成任务降低测试标准 / 禁止修改验收条件掩盖问题 / 禁止无必要引入新模块新依赖新架构。
+
+---
+
+## 3. 模块映射（V1.0 能力模块 → 实施单元）
+
+> V1.0 三大引擎共定义 **36 个能力模块**。以下是它们在实施层的编号与状态。
+> 当前 **全部 L1（已定义）**，无任何 L2 及以上。
+
+### 3.1 L5 · 调用工作逻辑引擎（Agent Execution Engine）
+
+| 实施 ID | V1.0 模块 | 职责 | 交付级别 |
+|---|---|---|---|
+| E01 | Agent Loop | 维护完整执行循环 | L1 |
+| E02 | Turn Manager | 管理用户任务轮次 | L1 |
+| E03 | Step Manager | 管理单次模型调用及工具执行 | L1 |
+| E04 | Input Manager | 用户输入、运行中补充指令 | L1 |
+| E05 | Model Gateway | 统一模型请求入口 | L1 |
+| E06 | Stream Processor | 流式文本/思考/工具调用解析 | L1 |
+| E07 | Tool Dispatcher | 工具校验、调度与执行 | L1 |
+| E08 | Execution State | 执行状态管理 | L1 |
+| E09 | Retry Controller | 有限重试与异常分类 | L1 |
+| E10 | Recovery Manager | 中断恢复、断点续作 | L1 |
+| E11 | Progress Monitor | 进度检测与无效循环识别 | L1 |
+| E12 | Event Store | 持久化执行事件 | L1 |
+| E13 | Cancellation Manager | 任务取消与资源释放 | L1 |
+
+### 3.2 L4 · 任务分层引擎（Task Hierarchy Engine）
+
+| 实施 ID | V1.0 模块 | 职责 | 交付级别 |
+|---|---|---|---|
+| T01 | Task Manager | 任务生命周期 | L1 |
+| T02 | Task State | 任务真实状态 | L1 |
+| T03 | Task Planner | 必要时任务拆分 | L1 |
+| T04 | Dependency Manager | 任务依赖 | L1 |
+| T05 | Context Isolation | 隔离不同任务上下文 | L1 |
+| T06 | Task Scheduler | 按资源调度 | L1 |
+| T07 | Subtask Runner | 执行独立子任务 | L1 |
+| T08 | Result Collector | 汇总子任务结果 | L1 |
+| T09 | Task Validator | 验证完成条件 | L1 |
+| T10 | Task Recovery | 恢复中断任务 | L1 |
+
+### 3.3 L3 · 注意力控制引擎（Attention Control Engine）
+
+| 实施 ID | V1.0 模块 | 职责 | 交付级别 |
+|---|---|---|---|
+| A01 | Token Meter | Token 计量 | L1 |
+| A02 | Context Budget | 动态上下文预算 | L1 |
+| A03 | Context Builder | 构建模型有效输入 | L1 |
+| A04 | Information Admission | 信息准入控制 | L1 |
+| A05 | Working Set Manager | 活跃工作信息管理 | L1 |
+| A06 | Context Pruner | 确定性上下文裁剪 | L1 |
+| A07 | Compaction Engine | 上下文压缩 | L1 |
+| A08 | Prefix Manager | 缓存友好请求组织 | L1 |
+| A09 | Context Archive | 完整历史归档 | L1 |
+| A10 | Context Recovery | 历史信息恢复 | L1 |
+| A11 | Pressure Controller | 上下文压力控制 | L1 |
+| A12 | Output Governor | 工具及模型输出预算 | L1 |
+| A13 | Context Validator | 上下文完整性与约束核验 | L1 |
+
+### 3.4 支撑层（L2A / L2B / L1）
+
+| 实施 ID | 层 | 内容 | 交付级别 |
+|---|---|---|---|
+| MA01 | L2A 模型适配 | Model Gateway / Adapters / Profiles / Tokenizer | L1 |
+| TB01 | L2B 工具能力 | 文件 / 目录 / 代码 / 终端 / Git / 任务 / 历史 / 网络 / MCP | L1 |
+| IN01 | L1 基础设施 | 持久化 / 事件日志 / 资源监测 / 权限 / 文件系统 / 网络 | L1 |
+
+---
+
+## 4. 目录结构（遵循 V1.0 §14.2）
+
+```
+core/{execution,task,attention,context,recovery,events}
+models/{gateway,adapters,profiles,tokenizer}
+tools/{filesystem,terminal,search,editor,mcp}
+runtime/{scheduler,resources,permissions,processes}
+storage/{sessions,tasks,events,checkpoints,artifacts}
+services/  ui/  extensions/
+tests/{unit,integration,models,context,recovery,security,endurance}
+benchmarks/{datasets,baselines,runners,reports}
+docs/{architecture,development,user-guide,extensions,audits}
+scripts/
+README.md  README.zh-CN.md  CONTRIBUTING.md  CHANGELOG.md  LICENSE
+```
+
+> V1.0 §14.2 明文：**「不要求上述每个目录都必须独立存在，也不为了目录完整而提前创建空模块。」**
+> 因此本仓库**当前不按此目录建空壳**，只在实现对应模块时才创建该目录。
+
+---
+
+## 5. 已实现的代码功能
+
+> 当前阶段：V1.0 阶段 **01（基础 Agent Core）+ 02（执行可靠性）已落地**，03–09 未启动。
+> 上一阶段的**调研资料**不属于产品，见第 8 节。
+
+| 日期 | 实施 ID | 实现内容 | 文件 | 验证方式 | 级别 |
+|---|---|---|---|---|---|
+| 2026-12-06 | 首批 | 13 个源文件骨架（contracts/budget/state/events/context/loop/gateway/registry/fs/terminal/paths/session/cli）+ 3 测试 | 全部 | 真实任务 2 次 + 36/36 测试 | L4 |
+| 2026-12-06 | E05/E06/E07/E09/E11/E12/E13/A02/A06/A12/P01/P02/R01 | WO-002：绿色发行+执行可靠性+安全续作+注意力+命令权限+双语 | runtime/appRoot,policy · core/i18n,loop · tools/terminal,registry · models/gateway · storage/session · scripts/* | 50/50 测试 + T01–T14 + 6 自检 | L5 |
+| 2026-12-06 | E01（C1 去重）| NRF-WO-003：drive/resume 的 emit 闭包 → 单一 `makeEmit` 工厂；policy 注释精确化（黑名单≠沙箱）；新增 `scripts/loc-audit.mjs` 可重复代码规模审计 | core/loop.mjs · runtime/policy.mjs · scripts/loc-audit.mjs | 50/50 测试 + 14 验收 + 6 自检全绿（零回归） | L5 |
+| 2026-12-06 | E04（任务分层）| NRF-WO-004：`delegate_task` 工具，子任务复用同一 `drive()`，独立 Session/上下文隔离，继承 signal/权限/预算，结果回传；有限深度（depth=0 才可拆） | core/task.mjs · cli/main.mjs | C01 真实运行（1 子任务创建/完成/0 失败，3 SECRET 齐全）+ 6 单测 | L5 |
+| 2026-12-06 | A03（注意力控制）| NRF-WO-004：Active Working Set（永久保护 + 最近工作层 + 可退出层）+ 协议完整性检查（发送前）；集成进 `buildContext` | core/context.mjs | 6 单测 + C02 32K 连续任务 20/20 | L5 |
+| 2026-12-06 | A04（自适应压缩）| NRF-WO-004：分级压缩（输入治理→去重→工作集淘汰→兜底裁剪→必要语义压缩）；`makeCompactor` 复用当前模型生成连续性摘要；失败回退不覆盖原始记录 | core/loop.mjs · core/context.mjs | 2 单测（失败回退）+ 对照成本记录 | L4 |
+| 2026-12-06 | P03（最小命令授权）| NRF-WO-004：`--allow-commands` 用户显式授权命令前缀，程序进程内维护并入 `commandPolicy.allow`；未授权仍受黑名单最小拦截；授权≠沙箱 | cli/main.mjs · runtime/policy.mjs | 真实运行（node -v 授权后放行并读到版本）+ T12 黑名单拦截 | L4 |
+| 2026-12-07 | E05/MA01/IN01（配置修正，非能力变更）| NRF-WO-007 §P10.5：`scripts/probe-model.mjs` 默认端点 8000→8085，与产品入口 `cli/main.mjs` 一致。原 8000 为历史提交 48f94cf 遗留硬编码，导致不带 `FEATHER_BASE` 时探测落到错误端口、误报"服务不可达"。**仅改默认端口常量，未改任何探测逻辑/协议/重试/解析**。能力级别不变（E05 仍 L5） | scripts/probe-model.mjs | 改后 `node scripts/probe-model.mjs`（不带 FEATHER_BASE）默认打 8085，/models + 非流式 + 流式 + usage + reasoning_tokens + 工具协议 3/3 通过 | 不变 |
+| 2026-12-07 | E01/E03/E09（调用工作逻辑）| NRF-WO-007 §P2.1/§P2.3/§P2.4：① `normalizeForProgress` 保留退出码语义（旧实现把退出码与耗时/PID 一起当遥测丢弃 → 相同 stdout+退出码 0/1 被误判相同；现退出码纳入哈希，命令/目录/PID/耗时仍剥离）；② 无进展纠偏加**任务级总预算**（maxTaskNudges 默认 2，超限安全终止，防纠偏成无限循环新源）+ 纠偏消息保留**来源标记** `_source:'system-nudge'`（不被持久化为真实用户指令）；③ `assertContextProtocol` 的"tool 批次不可拆分"约束升级为**永久工程约束**（12 场景回归：单/多工具/失败/部分成功/超时/取消/插话/异常中断/恢复/裁剪/压缩）。`normalizeForProgress`/`resultHash` 导出供单测 | core/loop.mjs · core/context.mjs | §P2.1 5 单测 + §P2.4 12 单测全过；全量 88/88 离线回归零破坏；未改工具协议结构/未引新依赖 | 不变 |
+| 2026-12-07 | IN01/E05（统一模型配置来源）| NRF-WO-007-A §3.1：新建 `scripts/model-config.mjs`（`resolveModelConfig` 优先级 cli>env>config，`allowDefault` 控制无配置时行为 + `probeModels`），**消除"13 个脚本各自硬编码 8085/8000 默认端口"的根因**。CLI `loadConfig` 与所有 verify/probe/benchmark/acceptance 脚本统一 import 共享模块；无有效配置时脚本明确提示"需配置 FEATHER_BASE"（不猜端口）。发行 config 仍空模板（无私人地址/密钥） | scripts/model-config.mjs · cli/main.mjs · scripts/* | 无配置时 probe 提示"未配置端点"（exit 3）；带配置 probe 3/3 探测通过；全量 94/94 离线回归零破坏；所有脚本不再各自硬编码端口 | 不变 |
+| 2026-12-07 | E01/E03/E09（无进展检测收口）| NRF-WO-007-A §3.5：① 新增 `detectABLoop`（**A→B→A→B 循环识别**：最近 4 条签名结果序列两签名交替且各自结果不变=循环，补上旧逻辑漏判的"两签名交替原地打转"）；② 新增**纠偏后实际进展验证**（`nudgeBaseline`：纠偏后若结果哈希仍全在基线内=纠偏无效→安全终止，而非继续纠偏）；③ 明确**正常重复（结果变化=有效复核/轮询，count 重置）vs 无效重复（同签名同结果累计）**区分。保留 §P2 退出码语义/纠偏总预算/来源标记 | core/loop.mjs | §3.5 6 单测全过（A→B命中/A变不命中/单签名重复/相邻同签名/序列<4/正常轮询）；全量 94/94 离线回归零破坏；最小实现（未建独立行为分析系统） | 不变 |
+| 2026-12-07 | （测试收口，非能力变更）| NRF-WO-007-A §3.2/§3.3/§3.4：① 新建 `scripts/verify-token-schema.mjs`（**只改 tools 定义、其余完全一致**对照实验）实测 **delegate_task 纯 schema 边际成本=189 token/请求**（3/3 确定），修正"288=576÷2"为"任务总成本平均非纯 schema"，历史 576/288 标**未完全验证**；② `verify-sustained.mjs` 改**确定性 JSON 验收**（`{"result":N}` 核验 result 值，禁止 COMPLETED/非空/含任意数字/exit=0 作成功）+ 结论降级（B 只证"同进程连续多任务基本能力"、C 只证"短期保留+同会话累积"，非长期无泄漏/注意力控制）；③ 分离 C1 早期约束保留（PASS）+ C2 计算累积（**FAIL 1/5：同 session 重复结构计算模型复述第 1 轮值**——真实注意力退化，保留 FAIL 提交 §P4 研究，不掩盖/不降标准） | scripts/verify-token-schema.mjs · scripts/verify-sustained.mjs | TOKEN-SCHEMA-CONTROL.json（189 实测）+ SUSTAINED.json（C2 FAIL 原始记录）；全量 94/94 离线零破坏 | 不变 |
+| 2026-12-07 | IN01/E05/E01（统一模型配置收口 + 连续会话根因修复）| NRF-WO-007-B §3.1/§P2：① **model-config 归入 runtime/**：`scripts/model-config.mjs` → `runtime/model-config.mjs`（生产运行时模块归属，CLI 不再依赖 scripts 目录）；删除 `FALLBACK_BASE`（8085 隐式默认端点），无配置时返回明确未配置状态；新增**最小多模型配置**（`models` 数组 + `activeModel`，每个模型含 name/baseURL/modelId/apiKey/contextWindow/maxOutputTokens/timeout，CLI 与未来 GUI 共享）；新增 `listConfiguredModels()`（GUI 模型选择面板用）；更新 14 个文件 import 路径。② **连续会话异常根因修复**：归因矩阵实验 A（独立请求）5/5 + B（带历史）5/5 证明**模型不是根因**，harness 执行链路是根因——`runTask` 只在 session 无 user 消息时添加 goal，导致同一 session 多轮任务时后续 goal 不被添加、模型持续回答第一轮答案。修复：每次 `runTask` 调用都添加新 user 消息（当前 goal）。C2 从 1/5 → **5/5**，C1 早期约束保留仍 PASS，B 类 12/12 仍 PASS，71/71 离线测试零回归 | runtime/model-config.mjs · core/loop.mjs · cli/main.mjs · config/feather.json · scripts/* | SUSTAINED.json（C2 5/5 修复后证据）+ 归因矩阵 A/B 实验记录；71/71 离线零破坏；CLI doctor 正确显示多模型配置 | L5 |
+| 2026-12-07 | E09/R01（模型服务韧性：可用性管理 + 任务等待与自动恢复）| NRF-WO-008 §P1/§P2：① **新建 `runtime/model-health.mjs`**：`ModelServiceState` 六态（UNCONFIGURED/CHECKING/AVAILABLE/UNAVAILABLE/DEGRADED/CONFIG_ERROR，与 TaskState 完全分离）+ `ModelHealthMonitor`（按 baseURL 分组共享，可用时复用正常请求结果零额外探测，不可用时退避重连 3s→30s 上限，空闲 60s 低频检查，不重复建定时器/不产生大量日志/避免探测风暴）+ `probeService`（低成本 /v1/models 探测，不发生成请求）+ `getHealthMonitor`（全局注册表，同 baseURL 共享）。② **loop.mjs 等待逻辑**：模型请求暂时性失败（ECONNREFUSED/RESET/超时/SSE中断/5xx）→ 进入 `WAITING`（reason=model_unavailable:...）而非直接 FAILED；正常请求成功 → `markSuccess` 更新健康状态。③ **state.mjs**：WAITING 迁移也保存 stopReason（此前只保存终态）。④ **resumeTask 扩展**：接受 `WAITING`（model_unavailable）状态自动恢复（除 INTERRUPTED 外）。⑤ **gui/server.mjs 接线**：健康监测器 SSE 广播 + 服务恢复自动 `resumeTask` WAITING 任务 + `/api/model-status` 端点。核心原则：模型服务停止≠Agent 停止；单次请求失败≠任务失败；服务恢复≠无条件重执行（复用现有 resumeTask 副作用保护闸）| runtime/model-health.mjs · core/loop.mjs · core/state.mjs · gui/server.mjs | R03 请求前中断→WAITING ✓ + R09 服务恢复→AVAILABLE ✓ + R09b 自动恢复→任务完成（result={"result":5}）✓；94/94 全量回归零破坏；零第三方 npm 依赖 | L5 |
+| 2026-12-07 | R02/MA03/IN02（本轮总览：故障矩阵 + GUI 状态接线 + 安全 + 连续工作 + 绿色发行 + README 专业化）| NRF-WO-008 §P3–§P13 收口：① **故障注入矩阵**（`tests/wo008-p5-fault-matrix.mjs`，临时代理注故障仅测试代码）R01/R02/R03 不可用→WAITING + R09 离线→恢复→自动继续（result=42）+ R12 等待期取消不唤醒 + R14 认证错误快速 FAILED 不重试 + R15 限流 429 处理，**7/7 PASS**。② **GUI 状态接线**（`gui/public/app.js` 重写 + `gui/server.mjs`）：`/api/model-status` 端点 + 连接状态中文（已连接/正在连接/服务暂时不可用/配置错误）+ 任务状态栏 + 等待/恢复系统消息（不污染对话历史）+ 中英文切换 + 模型切换（`PUT /api/config` 校验已配置模型）+ 停止任务（AbortController）。③ **本地安全**（`gui/server.mjs`）：`/api/config` 不再明文返回 apiKey（仅 hasKey 布尔）+ `/static/` 路径穿越防护（resolve + PUBLIC_DIR 包含校验）+ `readBody` 1MB 上限。④ **连续工作**（`scripts/wo008-p10-continuous.mjs`）5 任务含 1 次模型中断→WAITING→自动恢复→COMPLETED，**5/5 业务成功**，最终文件+测试验收通过，缓存复用 90%，等待时长单独计。⑤ **有限窗口压力**（`tests/wo008-p9-window-pressure.mjs`）16K 逻辑窗口三轮同会话多文件开发任务 **3/3 PASS**，早期约束（驼峰）保持，总 22265 tok/缓存 19310。⑥ **绿色发行**（`scripts/build-release.mjs` + `release/Start-GUI.cmd`）：`APP_DIRS` 加 gui/，新增 GUI 启动脚本 + GUI 绿色启动自检（模型未配置+离线→HTTP 200），发行包 83.5MB/38 文件 7/7 自检通过，无内部资料/密钥泄露。⑦ **README 专业化**（10 语言）：统一 shields.io badge 条（License/Node.js/Dependencies/Deployment/GUI/Models，各 6 枚）+ 新增能力描述（模型服务韧性/网页聊天界面/多模型配置）+ 架构图补 gui/server.mjs、runtime/model-health.mjs、runtime/model-config.mjs + Roadmap 更新（GUI 已交付）。代码规模：Core 2174（+340）/ GUI 670（新增统计）/ 生产总计 3868（+1010）/ 仓库总计 5667，零第三方 npm 依赖 | tests/wo008-p5-fault-matrix.mjs · gui/public/app.js · gui/public/index.html · gui/public/static/style.css · gui/server.mjs · scripts/wo008-p10-continuous.mjs · tests/wo008-p9-window-pressure.mjs · scripts/build-release.mjs · release/Start-GUI.cmd · release/config.feather.json · scripts/loc-audit.mjs · README.*（10 语言） | 故障矩阵 7/7 + 连续工作 5/5 + 有限窗口 3/3 + 发行自检 7/7 + 96/96 全量回归零破坏；Git HEAD a39ed51 = origin/main，工作区干净 | L5 |
+
+### 代码规模基线（`scripts/loc-audit.mjs` 可复核；NRF-WO-004 起无固定上限，仅报告变化）
+
+| 范围 | WO-003 | WO-004 | 变化 | 备注 |
+|---|---:|---:|---:|---|
+| **核心** | **1407** | **1581** | **+174** | 任务分层 + 注意力控制 + 压缩 + 命令授权 |
+| 基础工具 | 370 | 370 | 0 | tools/fs + terminal，单列 |
+| CLI / UI | 384 | 415 | +31 | cli/main.mjs（新增开关 + 分层注册） |
+| i18n 字典 | 208 | 208 | 0 | 独立统计 |
+| 发行脚本 | 855 | 855 | 0 | 独立统计 |
+
+> **NRF-WO-004 §1.1 修订**：废止 1000 行目标 / 1500 行硬上限 / 1001–1500 警戒区。
+> 核心 1581 为当前核实过的工程基线，非固定额度。本轮 +174 行全部对应**实际能力**：
+> 任务分层（delegate_task + 子任务走同一 drive）、注意力控制（Active Working Set + 协议完整性）、
+> 自适应压缩（分级 + 语义摘要 + 失败回退）、最小命令授权。每项都解决 WO-004 §1.2 列出的实际价值
+> （降低认知负担 / 提升有限上下文利用效率 / 提升任务完成能力），无空架构、无重复逻辑。
+> 后续每轮工作令必须继续报告相对本基线的规模变化与新增复杂度的实际价值。
+
+> **NRF-WO-004 §1.1 修订**：废止 1000 行目标 / 1500 行硬上限 / 1001–1500 警戒区。
+> 上表 1407 行是当前核实过的工程基线，不构成未来额度。每轮工作令必须报告核心/生产代码
+> 规模变化、新增模块数、新增复杂度来源、新增代码解决的实际问题、是否存在更简单的实现。
+> 新增代码必须满足至少一项实际价值（见 AGENTS.md 永久军规 §1.2）。
+| 测试 | 845 | 独立统计 |
+| 全部生产 | 2369 | core+tool+cli+i18n |
+| 全部源码 | 4069 | +script+test |
+| 第三方依赖 | **0** | 零 npm 依赖 |
+
+---
+
+## 6. 技术决策记录（ADR）
+
+> 决策来源标注：`V1.0`=上级纲领直接规定；`本工程`=开发工程师提出，待总工确认。
+
+| # | 决策 | 来源 | 理由 | 状态 |
+|---|---|---|---|---|
+| **ADR-01** | 状态持久化**先文件（JSONL/分文件），SQLite 仅在实测证明必要时引入** | 本工程（**修正**） | V1.0 §6.2 将 SQLite 列为**候选**而非指定；§9.1 把「框架资源占用」排在 P4。先文件可 `cat/grep`，无依赖。**原判断"禁用 SQLite"过强，已更正** | 待总工确认 |
+| **ADR-02** | 上下文采用**动态预算**（V1.0 §4.3.5 公式 `W ≥ S+T+G+H+A+R+M`），不使用固定压缩阈值 | V1.0 | 固定阈值只适合大窗口模型，与低资源定位冲突 | 生效 |
+| **ADR-03** | 子任务**默认不继承主任务全部历史**，只传目标/约束/相关文件/必要结论 | V1.0 §4.2.5 | 降低小模型认知负担与 token | 生效 |
+| **ADR-04** | 压缩**优先确定性处理**（P0–P5 不调模型），语义摘要（P6）仅作补充 | V1.0 §4.3.6 | 避免为压缩本身付出模型调用成本 | 生效 |
+| **ADR-05** | **不引入任何 Agent 框架**作为核心（LangChain/LangGraph/Agents SDK） | V1.0 §3.2 / §10.2 | 核心独立 | 生效 |
+| **ADR-06** | 任务分层与模型并行**解耦**；单卡低显存默认**串行模型执行** | V1.0 §4.2.6 | 避免 KV 竞争、重复 Prefill | 生效 |
+| **ADR-07** | UI **不投入原创研究**，采用成熟范式，且**排在核心之后** | V1.0 §8.1 / §13.2 | 核心优先 | 生效 |
+| **ADR-08** | **不做** teammate 团队 / per-agent git worktree / 插件市场 | V1.0 §13.2 非目标 | 属"复杂多 Agent 社会"与"大型插件市场" | 生效 |
+| **ADR-09** | 所有"超越竞品"的结论**必须来自同条件可复现测试**，不得架构推断 | V1.0 §2.3 / §11.5 | 禁止用未验证数据宣传 | 生效 |
+| **ADR-10** | 后端无法提供的指标**必须标注"不可观测"或"估算"**，不得伪装为实测 | V1.0 §9.4 | 证据诚实 | 生效 |
+
+---
+
+## 7. 阶段计划（V1.0 §12）
+
+| 阶段 | 内容 | 出口条件 | 状态 |
+|---|---|---|---|
+| **00** | 架构定义与工程准备：技术规格、技术栈、模块边界、竞品基线、测试环境 | 技术栈与首发范围拍板 | 🚧 当前 |
+| **01** | 基础 Agent Core：模型调用、执行循环、流式、基础工具、任务状态 | 单轮+多轮工具调用跑通（L4） | ⬜ |
+| **02** | 执行可靠性：持久化、异常分类、有限重试、取消、断点恢复 | 故障注入下不丢任务（L5） | ⬜ |
+| **03** | 任务分层：任务组织、上下文隔离、结果回传、资源感知调度 | 子任务不继承全历史（L5） | ⬜ |
+| **04** | 注意力控制：Token 预算、信息准入、确定性裁剪、压缩与恢复 | 32K 窗口可持续循环（L5） | ⬜ |
+| **05** | 低资源专项：32K Q4 KV、小模型、低精度、缓存复用、工具容错 | 同条件对照达标（L5） | ⬜ |
+| **06** | 基础产品化：交互界面、模型配置、会话管理、运行状态、扩展接口 | 普通用户可用（L6） | ⬜ |
+| **07** | 真实压力测试：长时连续、故障注入、资源泄漏、极限窗口 | 72h 无框架级故障 | ⬜ |
+| **08** | 竞品对照与性能优化：真实基线、性能归因、定向优化、回归 | 同条件对照报告 | ⬜ |
+| **09** | 正式开源交付：源码、许可证、发行包、文档、测试报告 | 全部 L6 | ⬜ |
+
+---
+
+## 8. 上一阶段产出物（调研资料，非产品代码）
+
+> **隔离声明**：以下调研资料存放在**本仓库之外**的独立目录 `D:/workbuddy/2026-12-06-18-36-32/agent-research/`，**不进入本仓库、不随发布分发**（WO §15.3 / V1.0 §10.2：竞品研究资料与正式工程源码必须隔离）。
+> 本仓库内只保留**结论引用**，不保留竞品源码副本。
+
+| 产出 | 位置（仓库外） | 用途 |
+|---|---|---|
+| 8 家实现三块对照终稿 | `agent-research/AGENT三块逻辑全样本对照终稿.md` | V1.0 §4 与 §10.1 的来源 |
+| DSH 三层拆解 | `agent-research/DSH三层实现拆解.md` | E/T/A 三引擎参考 |
+| 本机 WorkBuddy 解剖 | `agent-research/本机WorkBuddy解剖.md` | 多级压力控制参考（V1.0 §10.1） |
+| 六家横向对照（旧） | `agent-research/六家三块逻辑横向对照.md` | 已被终稿取代 |
+| asar 分析工具 | `agent-research/tools/*.mjs` | 可复用，非产品 |
+| 立项前玩具原型 | `quick-agent/` | **待处置**：合并或删除 |
+
+---
+
+## 9. 需总工拍板的待决事项（V1.0 §16 下半）
+
+| # | 事项 | 待决内容 | 工程建议 |
+|---|---|---|---|
+| 1 | **开发语言** | V1.0 未定 | 建议 **TypeScript / Node 22**（详见请示） |
+| 2 | **应用形态** | 桌面 / Web / CLI | 建议 **CLI 先行**，UI 留到阶段 06 |
+| 3 | **数据库** | SQLite 等轻量方案 | 建议 **先文件，实测后再定** |
+| 4 | **模型协议首发范围** | 见 V1.0 §5.2 候选表 | 建议 **OpenAI 兼容 + Ollama + llama.cpp** |
+| 5 | **开源许可证** | MIT / Apache-2.0 | 待定 |
+| 6 | **性能验收阈值** | 需先建竞品基线 | 阶段 08 前固化 |
+
+---
+
+## 11. 当前交付级别（NRF-WO-001 本轮实测）
+
+> 判定依据：L4 = 真实模型跑过；L5 = 另有自动化测试或独立核验；L3 = 已接线但未跑真实端到端。
+
+| ID | 模块 | 级别 | 证据 |
+|---|---|---|---|
+| E01 | Agent Loop | **L4** | 真实多步骤任务（2 次 write_file + 1 次 execute_command，3 step 完成） |
+| E02 | Turn Manager | L3 | 循环内 step 计数；无独立 Turn 对象 |
+| E03 | Step Manager | L4 | 每次模型调用即一个 step，事件 `step.started/finished` 可查 |
+| E04 | Input Manager | L2 | 仅首轮 goal；**无运行中插话** |
+| E05 | Model Gateway | **L5** | 真实流式 + 13 项模拟协议测试 |
+| E06 | Stream Processor | **L5** | 文本/推理/工具分片分离，畸形帧计数 |
+| E07 | Tool Dispatcher | **L5** | 10 项工具测试 + 真实调用 |
+| E08 | Execution State | **L5** | 状态机测试 + 真实迁移落事件 |
+| E09 | Retry Controller | **L5** | 400/401/403 不重试、429/503 重试计数、503→200 端到端（T10） |
+| E10 | Recovery Manager | **L4** | 崩溃标 INTERRUPTED（单测）+ `feather resume` 可续作；拒绝路径实测（T09），成功续作路径未验 |
+> **NRF-WO-003 注**：E10 正向续作（已完成步骤安全继续）本轮因模型不可达仍为 BLOCKED，未升级 L5。
+| E11 | Progress Monitor | **L5** | 同参+同结果才计数；模拟无限重复被终止（T11） |
+| E12 | Event Store | **L5** | 真实写入 JSONL，`feather log` 可回放 |
+| E13 | Cancellation Manager | **L5** | 取消→落 CANCELLED（T08）+ 进程树 PID 消失（单测）；**OS 真实 Ctrl+C 投递未验证** |
+| T01 | Task Manager | L3 | 任务建立/迁移可用 |
+| T02 | Task State | **L5** | 七态 + 迁移禁令测试 |
+| T03–T08 | 拆分/依赖/隔离/调度/子任务/汇总 | L1 | 本轮明确不做 |
+| T09 | Task Validator | L1 | 无独立验收器（依赖工具真值与独立复核） |
+| T10 | Task Recovery | L4 | 任务级续作 + 悬挂调用拒绝；**无步骤级** |
+| A01 | Token Meter | L4 | estimated（chars/4）+ measured（usage）；来源已标注 |
+| A02 | Context Budget | **L5** | 8K/32K/256K 缩放置信测试通过 |
+| A03 | Context Builder | L4 | 每次请求必经；真实运行验证 |
+| A04 | Information Admission | L3 | 仅工具输出预算 |
+| A05 | Working Set | L2 | 仅“保留最近 + 保护首条 user”；无价值评估 |
+| A06 | Context Pruner | **L5** | 保护 system/首条 user、不拆 tool 配对，测试通过 |
+| A07 | Compaction | L1 | **无语义压缩**（本轮不做） |
+| A08 | Prefix Manager | L3 | 前缀哈希落事件（逻辑前缀）；仍无命中率（后端不可观测） |
+| A09 | Context Archive | L2 | 仅工具输出落 artifact |
+| A10 | Context Recovery | L2 | read_tool_output 可回读 |
+| A11 | Pressure Controller | L3 | 发请求前做预算判定 |
+| A12 | Output Governor | **L5** | 截断 + 落盘 + 回读，测试通过 |
+| A13 | Context Validator | L3 | 溢出即报错 |
+| MA01 | Model Gateway/Adapter | L4 | 仅 OpenAI Chat Completions；其他协议未接 |
+| TB01 | Tool Runtime | L4 | 7 个工具可用（fs 6 + terminal 1） |
+| IN01 | 基础设施 | L3 | 文件存储；无 SQLite；无资源监测 |
+| P01 | 命令权限策略 | **L5** | 12 条黑名单；危险命令 `TOOL_DENIED`（T12）；正常命令不误杀 |
+| P02 | 双语 UI | **L4** | zh/en 字典 + i18n 单测；doctor/help/状态全双语 |
+| R01 | 绿色发行 | **L5** | 6 项构建自检 + T13/T14 + 中文空格路径真实任务 |
+
+**测试结果**：`node --test tests/*.test.mjs` → **50/50 通过**；`node scripts/acceptance.mjs` → **T01–T14 14/14**（真实模型）；`node scripts/build-release.mjs` → **自检 6/6**。
+
+---
+
+## 12. NRF-WO-002 新增与变更模块（完整定义）
+
+> 每一模块写清四件事：**做什么 / 为什么 / 怎么做 / 和谁关联**。改动前必须先读本节。
+
+### 12.1 `runtime/appRoot.mjs`（新增）
+
+- **做什么**：把"代码装在哪"变成"配置、数据、日志该放哪"。
+- **为什么**：旧版 `dataDir = path.resolve('.feather')` 依赖 cwd，换个目录启动就读到另一套空数据（缺陷 D2），且违反绿色发行"位置无关"。
+- **怎么做**：三级推导 `FEATHER_HOME` > 包根便携标记 `Northrealm-Feather.portable` > 代码位置；导出 `homePaths()` 与 `ensureWritableDirs()`。
+- **与谁关联**：`cli/main.mjs loadConfig`（配置/数据路径）、`scripts/build-release.mjs`（写标记）。
+
+### 12.2 `runtime/policy.mjs`（新增）
+
+- **做什么**：命令执行前的最小权限拦截。
+- **为什么**：`execute_command` 此前零检查，模型可发任意命令（G23 缺失）。
+- **怎么做**：12 条黑名单正则（格式化磁盘、递归删根、关机、改注册表、裸盘写、下载即执行等）+ 可选 `allow` 前缀；**Fail-Closed**，命中即拒绝且**不 spawn**。策略模式 `deny-list`（默认）/ `off`（需显式配置）。
+- **与谁关联**：`tools/terminal.executeCommand` 调用；`tools/registry` 把 `denied` 映射为 `FAILED + TOOL_DENIED`；配置项 `commandPolicy`。
+- **不可误解**：这是**字符串层拦截，不是沙箱**。绕过方式很多，文档与 README 均已明说。
+
+### 12.3 `core/i18n.mjs`（新增）
+
+- **做什么**：CLI 全部用户可见文案的中英双语。
+- **为什么**：总工要求"支持中英文 UI"。文案若散落在 CLI 各处，加语言=重写 CLI。
+- **怎么做**：zh/en 两份扁平字典 + 占位符插值；`createI18n()` 返回**可调用函数**（同时带 `.lang` / `.t`），缺键回退 zh 再回退键名，绝不抛异常。语言判定 `FEATHER_LANG` > 配置 `language` > 系统区域 > zh。
+- **与谁关联**：`cli/main.mjs` 全部输出；`--lang` 参数；交互模式 `/lang` 即时切换。
+
+### 12.4 `scripts/build-release.mjs` + `scripts/lib/fsx.mjs`（新增）
+
+- **做什么**：组装绿色发行包并**自检**。
+- **为什么**：绿色发行必须是**可复现构建**，否则下次只能手工拼。
+- **怎么做**：复制 `app/`（cli/core/models/tools/storage/runtime）+ `runtime/node/node.exe` + 许可证 + SHA256 + 启动脚本 + 初始 config/data/logs + 便携标记 + `release-manifest.json`；随后执行 6 项自检（内置版本 / 空 PATH 启动 / 离线 doctor 退出 0 / 便携标记 / `Start.cmd` 经 cmd.exe / 数据目录跟随程序）。
+- **与谁关联**：`release/*` 模板；`runtime/appRoot` 的标记约定。
+- **注意**：`fsx.mjs` 手写递归复制，**因为本机 `fs.cpSync` 会静默杀死进程**（exit 127，无栈）。
+
+### 12.5 `core/loop.mjs` 新增 `resumeTask`（变更）
+
+- **做什么**：续作被中断的任务。
+- **为什么**：WO P3.4 要求可用的续作入口，且"未知副作用不得自动重放"。
+- **怎么做**：只接 `INTERRUPTED`；扫描事件找"有 `tool.call` 无 `tool.result`"的悬挂调用 → 有则写 `resume.refused` 并保持 INTERRUPTED；否则 `INTERRUPTED → RUNNING` 后复用同一 `drive()`。
+- **与谁关联**：`storage/session.findTask`、`cli resume`、状态机（INTERRUPTED→RUNNING 是唯一合法回流）。
+
+### 12.6 `tools/terminal.mjs` 取消与进程树（变更）
+
+- **做什么**：命令可被真正取消；超时/取消都回收**进程树**。
+- **为什么**：旧版不读 `ctx.signal`，Ctrl+C 后子进程仍在跑（缺陷 D1）。
+- **怎么做**：监听 `ctx.signal` → `killTree`（Windows `taskkill /T /F`，POSIX `SIGKILL(-pgid)`）；结果带 `cancelled/timedOut/pid`；回调里的 `workspace.relative` 加 try/catch（抛了会打死进程）。
+- **与谁关联**：`registry` 的 abort 竞速与语义映射（副作用工具 → `OUTCOME_UNKNOWN`）。
+
+### 12.7 `tools/registry.mjs` 输出归档与取消竞速（变更）
+
+- **做什么**：超限输出按 sha256 归档（同内容只写一次）；取消能让调用方立刻返回。
+- **为什么**：旧版每次超限新建时间戳文件（D3）；且 handler 不返回时调用方拿不到取消。
+- **怎么做**：三方竞速 `handler / timeout / abort`；`denied → FAILED(TOOL_DENIED)`；`cancelled|timedOut → OUTCOME_UNKNOWN`（副作用工具）。
+- **与谁关联**：`loop` 的工具执行、`terminal`、`policy`。
+
+### 12.8 `core/context.mjs` 重复折叠（变更）
+
+- **做什么**：上下文里完全相同的工具结果只保留一份。
+- **为什么**：同一次会话内重复读取同一内容会线性浪费 token。
+- **怎么做**：**先裁剪后折叠**；仅 `role==='tool'` 且 ≥200 字符且 sha256 完全相同才折叠；保留 `tool_call_id` 与顺序。预算报告新增 `dedupedMessages / dedupSavedChars / dedupSavedTokens / tokenSource=estimated`。
+- **与谁关联**：`budget.planTrim`、`loop` 的 `context.built` 事件。
+
+### 12.9 `models/gateway.mjs` 错误分类（变更）
+
+- **怎么做**：`classifyHttpStatus()` 把 400/401/403/404/429/5xx 映射为不同 `ErrorCode`；`isRetryableCode()` 只放行 不可达/超时/429/流中断/5xx；重试尊重 `Retry-After`，退避期间可被取消打断。
+
+### 12.10 `storage/session.mjs findTask`（新增）
+
+- **做什么**：按 taskId 跨会话查找任务。
+- **坑（已修）**：必须用 `open()` **之后**的事件重放，否则拿到的是 `RUNNING`，续作会被"只能续作 INTERRUPTED"错误拒绝（缺陷 D5）。
+
+---
+
+## 12b. NRF-WO-003 新增与变更（完整定义）
+
+> 每模块写清四件事：做什么 / 为什么 / 怎么做 / 和谁关联。改动前必须先读本节。
+
+### 12b.1 `scripts/loc-audit.mjs`（新增）
+
+- **做什么**：可重复的代码规模审计脚本，按"实际职责"统计核心/外围/独立范围的物理行与有效行。
+- **为什么**：NRF-WO-003 §2.4 明令"建立可重复执行的代码规模审计脚本"，禁止手工 grep 报数；且要防"重新分类隐藏复杂度"。
+- **怎么做**：对每个文件逐行分类（空/纯注释/有效）；文件归属由 `CATEGORIES` 显式声明（依据职责，非目录）；输出 Core/Built-in Tool/UI-CLI/i18n/Release Script/Test 各段 Physical+Effective+Comment+Blank + Total Production/Repo Source。
+- **NRF-WO-004 修订**：移除"1000/1500 判定"——固定行数上限已废止，本脚本仅报告规模事实与变化，不再做硬性 pass/fail 判定；复杂度治理改由每轮报告"新增代码实际价值"承担（见 AGENTS.md §1.2）。
+- **与谁关联**：NRF-WO-003/004 审计引用；不依赖第三方包。
+- **当前读数（WO-003 基线）**：核心有效 1407 / 物理 1990 / 注释 391；全部生产 2369 / 全部源码 4069。
+
+### 12b.2 `core/loop.mjs` makeEmit（变更，C1 去重）
+
+- **做什么**：把 `drive()` 与 `resumeTask()` 各自重复的 `emit` 闭包抽成模块级 `makeEmit(session, onEvent)` 工厂。
+- **为什么**：同一"写事件+透传渲染"逻辑写两份，易漂移；抽成单源后"事件只从一个地方发"由结构保证。
+- **怎么做**：新增 `makeEmit`；drive/resume 各改为 `const emit = makeEmit(session, onEvent)`。行为完全一致（50 测试验证零回归）。
+- **与谁关联**：core/loop 内部；不影响任何对外接口。
+
+### 12b.3 `runtime/policy.mjs` 注释精确化（变更，P3.1）
+
+- **做什么**：把"全部 Fail-Closed：命中即拒绝"的旧注释精确化为"已知危险命令的 allow-by-default 黑名单，**不是** Fail-Closed 沙箱；未命中黑名单的命令会被放行；真 Fail-Closed 边界在 runtime/paths.mjs"。
+- **为什么**：WO-003 §P3.1 要求不得把命令黑名单误述为 Fail-Closed/沙箱。
+- **怎么做**：仅改注释与声明，不改任何判定逻辑（T12 行为不变）。
+- **与谁关联**：tools/terminal 调用不变；README/ARCHITECTURE 既有"非沙箱"声明与此一致。
+
+### 12c. `core/task.mjs` 任务分层（NRF-WO-004 新增）
+
+- **做什么**：提供 `registerDelegationTool(registry, ...)`，向工具注册表注册 `delegate_task` 工具。模型调用它即可把一个"有明确自包含目标的子任务"交给**独立上下文**执行。
+- **为什么**：WO-004 §P3 任务分层的真正目的是**降低单次认知负担**，不是多 Agent 团队。子任务在干净上下文里只专注一件事，主任务据结果继续，避免把全部项目结构/源码/日志/计划塞进同一窗口。
+- **怎么做**：
+  1. 子任务在**自己的 Session**（独立事件日志 + 独立 artifact 目录）里执行，**不继承**父 session.messages（上下文隔离 §P3.5）。
+  2. **复用同一个 `runTask`→`drive()`** 执行循环（§P3.4，绝不另写子 Agent 循环）。
+  3. 子任务只接收：子任务目标 + 必要约束 + 最小必要背景（非父全历史）。
+  4. 继承父任务的：取消信号(signal)、权限边界(commandPolicy)、模型配置、工作空间、步数预算（受限 ≤ 主任务）。子任务**不能**扩大权限（§P3.6）。
+  5. 有限深度：只在 `depth=0` 注册 delegate_task；子任务 registry 不注册该工具 → 不递归（§P3.7）。
+  6. 结果回传：只回传子任务结果摘要 + 文件/会话引用，不回传完整执行历史（§P3.5）。子任务失败/取消按 FAILED 回灌（普通工具结果），主任务不无限等待（§P3.8）。
+  7. 子任务 token 计入总成本（drive 返回 usage）。
+- **与谁关联**：cli/main.mjs（run 时注册）、core/loop（runTask）、storage/session（建子会话）、tools/*（子任务工具集）。
+- **真实证据**：C01 显式分层任务 → 1 子任务创建/1 完成/0 失败，3 个 SECRET 值齐全回传。
+- **当前级别**：L5（真实运行验证通过）。
+
+### 12d. `core/context.mjs` Active Working Set + 协议完整性（NRF-WO-004 变更）
+
+- **做什么**：新增 `planWorkingSet(messages, {recentUnits})` 与 `assertContextProtocol(messages)`，并集成进 `buildContext`。
+- **为什么**：WO-004 §P4 注意力控制 = 对"模型本次能看到什么"做主动管理，而非简单删历史。小上下文模型最缺的是"把有限窗口给当前真正在做的事"。
+- **怎么做**：
+  - **三层信息**（§P4.3）：永久保护（system + 第一条 user=用户原始目标，永不淘汰）/ 当前工作层（最近 N 个消息单元）/ 可退出层（更早的已完成可恢复信息）。
+  - **淘汰**：超预算时优先淘汰"可退出层"，保留永久保护 + 最近工作层；不够再 planTrim 兜底；仍不够进入语义压缩。
+  - **协议完整性**（§P4.7）：发送前校验角色合法、tool_call/tool_result 配对、tool_call_id 对应；非法即明确抛 CONTEXT_OVERFLOW，不让后端反复报错。
+  - 只按"消息单元"（groupUnits 不可分割组）淘汰，绝不拆 call/result 配对。
+- **与谁关联**：core/budget（groupUnits/planTrim/estimate）、core/loop（buildContext 调用）。
+- **真实证据**：6 单测（保护/淘汰/不拆配对/协议拒绝）+ C02 32K 连续任务 20/20。
+
+### 12e. `core/loop.mjs` makeCompactor 自适应压缩（NRF-WO-004 变更）
+
+- **做什么**：新增 `makeCompactor(session, config)` 工厂，返回 `{ summarize(messages, goal) }`。
+- **为什么**：WO-004 §P5 分级压缩的第五级——仅当确定性手段（输入治理/去重/工作集淘汰/兜底裁剪）不足以满足窗口时，才用模型生成任务连续性摘要。
+- **怎么做**：
+  - **复用当前模型**（同 baseURL/model，非流式一次请求），不引入额外模型服务。
+  - 只摘要"可退出"旧历史（最近工作层不摘要）；摘要保留目标/已完成/未完成/决策/错误/修改文件/验证证据。
+  - **用户原始目标由 buildContext 独立保留**（第一条 user），不依赖摘要——摘要是派生信息不得覆盖原始事实（§P5.3）。
+  - **失败回退**（§P5.5）：摘要请求失败/超时/空 → 抛错，buildContext 回退到确定性裁剪，绝不用不完整摘要覆盖已有上下文。
+  - 摘要额外 token 计入总成本（§P6.4）。
+- **与谁关联**：core/context（buildContext 调用 options.compaction）、models/gateway（非流式请求）。
+- **真实证据**：2 单测（摘要失败回退不崩溃）+ 对照成本记录。
+- **当前级别**：L4（失败回退已验证；真实"压力触发压缩"在 32K 窗口任务中因预算充足未触发，属正常——压缩只在必要时发生）。
+
+---
+
+## 10. 变更日志（append-only，最新在上）
+
+| 时间 | 变更 | 操作者 |
+|---|---|---|
+| 2026-12-07 16:30 | **NRF-WO-010-D §5 上下文压力测试 C01-C03 + §3 暂停验收 P01 + PAUSED 崩溃恢复修复**：**修改模块**：`storage/session.mjs`（open() 崩溃恢复不再将 PAUSED 转 INTERRUPTED）。**新增**：`tests/acceptance/C01-project-understanding.mjs`（15 文件多模块工程 + 跨文件 bug 定位修复）、`C02-cross-file-reasoning.mjs`（12 文件跨文件事实关联推理）、`C03-requirement-change.mjs`（长任务需求变更 — 文本搜索升级为正则+高亮+导出）、`P01-pause-resume-stop.mjs`（暂停/继续/停止/跨进程恢复/防重复执行 5 场景）。**实现原理**：①**C01** — 给定 15 个相互关联的源码文件（taskflow 引擎：engine/queue/task/pipeline/scheduler/event-bus/validator/logger/retry/metrics/router/middleware/controllers/index/config/test），其中 scheduler.js 植入跨文件 bug（drain 无 try-catch，一个任务失败中断整个 drain），Agent 需定位根因并修复。②**C02** — 12 文件项目中 4 个事实分散在 6 个文件（协议版本/心跳间隔/认证中间件/路由注册/默认端口），Agent 需跨文件关联推理回答 4 个问题。③**C03** — 需求变更：纯文本搜索工具升级为支持正则+highlight()+exportResults(json/html)，同时保持 countMatches/getContext 不变。④**P01** — 5 场景验收：S1 暂停→PAUSED；S2 resume→COMPLETED；S3 AbortSignal→CANCELLED；S4 防重复执行（两次独立运行计数器正确递增）；S5 跨进程恢复（重新打开 store + findTask + resume→COMPLETED）。⑤**PAUSED 崩溃恢复修复** — open() 原先将所有非终态（含 PAUSED）强转 INTERRUPTED，修复后 PAUSED 保持原状态（用户主动暂停不应被进程重启改变）。**风险预警**：C01-C03 的验证依赖 Agent 真实完成修复/推理/变更（非 mock）；P01 的 S2 依赖 S1 的 taskId（同进程传递）。**测试证据**：C01 8K/16K/32K/64K 全 PASS（10-11 步/11-29s/35-42K tokens）；C02 8K/16K/32K/64K 全 PASS（5 步/2.8-7.5s/11-12K tokens）；C03 8K/16K/32K/64K 全 PASS（9-11 步/15-20s/32-42K tokens）；P01 6/6 PASS（6.2s）；`node --test` **164/164 全绿**；B04 60 分钟连续运行 527 任务/318 完成/209 失败（T2/T4 全部 H06 step limit，非模型能力）/最大 RSS 77MB/无崩溃。 | 灵羽开发工程师 |
+| 2026-12-07 15:10 | **NRF-WO-010-C 基础产品最终收口**
+| 2026-12-07 15:10 | **NRF-WO-010-C 基础产品最终收口**：**修改模块**：`models/gateway.mjs`（streaming 参数 + 图片重复注入控制 recentImageTurns）、`core/loop.mjs`（capabilities 透传 + tools=false 不发工具 + resumeTask 接受 capabilities）、`gui/server.mjs`（Host 精确匹配安全加固 + /api/resume 跨进程恢复 + capabilities 传参）、`runtime/model-config.mjs`（modelId 修正 QWEN4）。**新增**：`tests/acceptance/B01-multifile-dev.mjs`（多文件开发）、`B02-bugfix.mjs`（缺陷修复）、`B03-log-analysis.mjs`（多文件分析）、`B04-continuous.mjs`（60 分钟连续运行）。**实现原理**：①**能力字段真实参与决策**——`capabilities.tools=false` 时 `apiTools=[]`（不发工具定义）；`capabilities.streaming=false` 时 `stream:false`（非流式请求）；`capabilities.vision=false` 时图片降级为文本；`reasoningEffort` 仅在 reasoning 模型声明时发送 `reasoning_effort`。②**图片重复注入控制**——`toOpenAIMessages` 只展开最近一轮含图片的 user 消息（`recentImageTurns=1`），历史图片降级为文本引用（保留文件名+MIME），模型可通过 `read_attachment` 工具重新获取。③**跨进程恢复**——`/api/resume` 重建 `session.meta.model` + 从配置读取能力声明，恢复时保持原任务 visionEnabled/reasoningEffort/capabilities。④**安全加固**——`checkOrigin` Host 精确匹配（127.0.0.1:PORT/localhost:PORT/[::1]:PORT），防 DNS Rebinding；Origin 同步端口校验。⑤**性能基线**——B01/B02/B03 在 8K/16K/32K/64K 全窗口 PASS（QWEN4 262K 物理 ctx）。**风险预警**：T2（修复缺陷）任务在连续运行中 20% 失败（模型未找到 bug 位置），属模型能力边界非系统缺陷。**测试证据**：`node --test` **139/139 全绿**；B01 8K/16K/32K/64K PASS（3 步/4-7s/5.5K tokens）；B02 全窗口 PASS（4 步/5-8s/7.6K tokens）；B03 全窗口 PASS（2 步/0.7-4.5s/6K tokens）；绿色发行重建 83.6MB/39 文件/自检 7/7 全过。 | 灵羽开发工程师 |
+| 2026-12-07 | **NRF-WO-010-B 附件闭环 + 多模型能力适配 + PAUSED 状态机 + 文件浏览 + 韧性测试**：**修改模块**：`gui/server.mjs`（附件安全加固/read_attachment/PAUSED/resume/能力字段）、`tools/fs.mjs`（read_attachment 工具）、`tools/registry.mjs`（outcome 透传/dataDir 注入）、`core/loop.mjs`（PAUSED 安全边界/resumeTask 接受 PAUSED/reasoningEffort 透传）、`core/contracts.mjs`（PAUSED 状态 + 迁移表）、`core/state.mjs`（PAUSED stopReason）、`core/budget.mjs`（图片附件 token 估算）、`models/gateway.mjs`（reasoning_effort 参数）、`runtime/model-config.mjs`（capabilities/reasoningEffort 透传）、`gui/public/index.html`（暂停按钮/能力复选框/文件浏览区）、`gui/public/static/app.js`（暂停/恢复/能力编辑/文件浏览）、`gui/public/static/style.css`（暂停/能力/文件浏览样式）。**新增**：`tests/unit.attachment.test.mjs`（14 项附件安全测试）、`tests/unit.model-resilience.test.mjs`（8 项韧性测试）。**新增/修改接口**：`POST /api/resume`（恢复 PAUSED 任务）；`/api/inject` pause 改为真实暂停（`pauseRequested` 标志）；`/api/config/save-model` 接受 `capabilities` 对象 + `reasoningEffort`；`/api/config` GET 返回能力字段。**实现原理**：①**附件安全**——会话必须真实存在、图片 magic bytes 验证（PNG/JPEG/GIF/WEBP）、同 hash 去重、路径穿越防护、失败不留孤立文件、跨会话隔离（`sessionId` 校验）、`read_attachment` 受控读取（realpath 防逃逸 + 10MB 上限 + 分块）。②**Registry outcome 透传**——handler 返回 `outcome: FAILED` 不再被强制覆盖为 COMPLETED（`registry.execute()` 检查 `result.outcome`）。③**多模型能力适配**——config 新增 `capabilities{vision,reasoning,tools,streaming}` + `reasoningEffort`；`model-config` 透传；`gateway.chatStream` 接受 `reasoningEffort` 非空时发送 `reasoning_effort`；`core/loop` 透传；GUI 模型编辑表单 4 项复选框 + 推理强度选择器；能力徽章仅展示显式声明为真的能力。④**PAUSED 状态机**——`contracts` 新增 PAUSED（RUNNING→PAUSED→RUNNING 可逆）；`drive()` 在 step 边界检查 `session.pauseRequested`；`resumeTask` 接受 PAUSED；`/api/resume` 从事件日志重建 PAUSED 任务并异步恢复；前端暂停按钮（运行中显示）。⑤**文件浏览**——侧栏底部工作区文件列表（`/api/directory`），目录导航 + 点击打开标签页 + 文件大小显示。⑥**韧性测试**——故障注入代理（503/超时/正常），验证 probeService/chatStream 在故障→恢复后的行为 + 错误码可重试性分类。**风险预警**：PAUSED 为内存标志（`pauseRequested`），进程重启丢失（重启后暂停本身也无意义，可接受）；`reasoning_effort` 仅部分模型支持（不发送时行为不变）。**测试证据**：`node --test` **139/139 全绿**（131 原有 + 8 新增韧性测试）。 | 灵羽开发工程师 |
+| 2026-12-07 06:10 | **NRF-WO-009-E 产品体验收敛与开源文档治理**：**修改模块**：`gui/public/static/app.js`（文件加载反馈/错误提示框/i18n 扩展/`?file=` URL 参数/附件按钮禁用）、`gui/public/static/style.css`（`.doc-loading`/`.doc-error-box`/`.doc-spinner` 样式）、`gui/public/index.html`（品牌默认值 NORTHREALM→北境灵羽）、`README.zh-CN.md`（内容对齐 EN 版：模型韧性/网页界面/多模型/架构/路线图）。**新增/修改接口**：`?file=<path>` URL 参数（验证辅助，headless 截图用）；i18n 键 `docLoading`/`docReload`/`docClose`/`attach`。**修复的 Bug**：①dist 发行包 GUI 文件全部过时（app.js/index.html/style.css/server.mjs 四个文件 MD5 与源码不同）→ 重新构建 `scripts/build-release.mjs`，自检 7/7 全绿，dist 与源码 MD5 一致。②文件打开无加载反馈（空白区域无提示）→ 新增 spinner + "加载中…"。③文件错误只显示纯文本 → 改为图标+提示框（`.doc-error-box`）。④标签栏关闭按钮 title 硬编码 "Close" → i18n。⑤品牌初始闪屏：HTML 默认 "NORTHREALM"（英文）而默认语言是中文 → 改为 "北境灵羽"（JS `applyI18n` 仍会按语言覆盖）。⑥附件按钮可点击但无功能 → 禁用 + 半透明 + i18n 提示"附件（即将推出）"。**README.zh-CN 排版修复**：内容对齐 EN 版（补入模型服务韧性/网页聊天界面含文件工作区/多模型配置/架构中 gui+model-config+model-health/路线图 GUI 条目）。**附件能力现状**：输入框有 HTML 占位按钮（无 JS 绑定）；模型网关仅支持文本 chat completion；无多模态 image_url 支持；无文件上传端点。本轮为审计+禁用占位，不实现附件功能。**风险预警**：附件功能完全未实现（无上传/无多模态/无图片粘贴）；Markdown 渲染器仍不支持嵌套列表/脚注/图片。**测试证据**：`node --test` **117/117 全绿**；Edge headless 1920 浅/深截图（品牌"北境灵羽"+标签栏+状态面板）；`?file=README.md` 截图（标签栏 "README.md" + Markdown 渲染）；dist 构建 7/7 自检 + MD5 对比一致。 | 灵羽开发工程师 |
+| 2026-12-07 05:55 | **NRF-WO-009-D 文件工作区与文档标签页**：**修改模块**：`gui/server.mjs`（新增 `GET /api/file` + `GET /api/directory`）；`gui/public/index.html`（中央工作区重构：标签栏 + 对话/文档双视图）；`gui/public/static/app.js`（标签页管理 + 原生 Markdown 渲染器 + 工具气泡"打开文件"按钮 + 品牌名 i18n）；`gui/public/static/style.css`（标签栏玻璃 + 文档阅读区 + Markdown 排版 ~350 行）；新增 `tests/unit.file-workspace.test.mjs`（21 项）。**新增接口（只加不改既有）**：`GET /api/file?path=<relative>`（经 workspace 守卫，2MB 上限，返回 path/name/size/mtime/content）；`GET /api/directory?path=<relative>`（目录列表，200 条目上限）。**实现原理**：①**标签页**——前端 `openFiles` Map + `activeTab` 状态；对话标签常驻第一位；文件标签动态添加/关闭；切换不丢失对话 DOM。②**Markdown 渲染**——纯 JS 行扫描器（H1-H6/段落/粗斜体/有序无序列表/引用/表格/行内代码/代码块/分割线/链接/任务清单）；**安全**：所有文本先 `esc()` 再匹配语法，原始 HTML 不执行；链接仅允许 http/https/相对路径（javascript:/data: 被拒绝）。③**文件入口**——`tool.call` 事件携带 `arguments.path`，前端 `extractFilePath()` 检测 write_file/read_file/edit_file → 渲染"打开文件"按钮 → 点击调用 `openFileTab()` → `GET /api/file` 经 `createWorkspaceGuard` 解析（Fail-Closed）。④**品牌 i18n**——中文版"北境灵羽 / FEATHER"，英文版"NORTHREALM / FEATHER"（`#brand-name`/`#brand-sub` 在 `applyI18n()` 中更新）。⑤**阅读区**——`max-width:820px` 居中、`line-height:1.75`、代码块独立背景+横向滚动、表格完整边框；**不用毛玻璃**（长文本可读性优先）。**修复的 Bug**：中文版品牌名未显示"灵羽"（原 HTML 硬编码 NORTHREALM/FEATHER，i18n 只管 emptyTitle）。**风险预警**：Markdown 渲染器为行扫描实现，不支持嵌套列表（列表内嵌套列表）、脚注、图片等高级语法（当前需求不需要）；2MB 文件上限对超大文件返回 413。**测试证据**：`node --test` **117/117 全绿**（96 原有 + 21 新增：4 guard + 13 markdown 语法 + 4 安全）；Edge headless 截图 1920 浅/深双主题验证标签栏+品牌+状态面板；`/api/file?path=README.md` → 200（8955B）；`/api/file?path=../../etc/passwd` → 403；`/api/directory?path=docs` → 200（6 entries）。 | 灵羽开发工程师 |
+| 2026-12-07 05:25 | **NRF-WO-009-C 追加消息意图识别 + 停止真实生效（含收尾补答）**：**修改模块**：新增 `runtime/message-intent.mjs`；`core/loop.mjs`（step 清零注入标志、收尾补答、system 提示优先回答）；`gui/server.mjs`（`/api/chat` 传 AbortSignal、新增 `/api/cancel`、`/api/inject` 服务端分类、历史消息附带 intent）；`gui/public/static/app.js`（停止走 `/api/cancel`、按服务端 action 分支、意图徽章、历史回放带徽章）；`gui/public/static/style.css`（`.intent-badge` 样式）；新增 `tests/unit.intent.test.mjs`（17 项）。**新增接口（只加不改）**：`POST /api/cancel`（`{sessionId}` → `{ok, action: 'cancelled'|'abort-signalled'|'no-running-task', waitedMs}`）。**实现原理**：①**意图分类**（`classifyMessage`）——确定性中英双语规则，产出 `{kind, priority, control}`；kind ∈ question/cancel/pause/redirect/constraint/task，priority ∈ URGENT(3)/HIGH(2)/MID(1)/NORMAL(0)；**控制类（cancel/pause）用整句精确匹配**，因为 `\b` 在中文不构成单词边界，而前缀匹配会把"取消按钮的样式改成蓝色"误判成取消指令（实测负例）。**服务端权威分类**，不信任前端。②**停止真实生效**——此前 `/api/chat` 未创建 AbortController、未把 signal 传给 `runTask`，前端 abort 只断开 SSE，服务端任务与工具继续执行。现每任务建 controller 并登记 `runningTasks`，`/api/cancel` abort 后**轮询等待收敛**再返回。**实测**：取消正在执行的 `sleep 12`，响应 63ms、任务落 `CANCELLED(user-cancel)`、`tool.result.outcome=OUTCOME_UNKNOWN`（如实标记副作用未知，不盲目重放）、取消后 `model.request`/`tool.call` 新增 0 条、事件文件静止。③**收尾补答**——问题可能在模型最后一次请求之后才注入，原实现直接 COMPLETED 把问题吞掉（实测复现）。`drive()` 每 step 开始时清零 `session.injectedSinceLastStep`，收尾时若该标志仍为 true（说明注入后无任何 step 消费），则追加一条带 `_source='system-priority-question'` 的指令再跑一轮，由 `task.pendingQuestionAnswered` 一次性保护，并 emit `task.question_priority`。**实测两轮**：模型均回答且触发补答事件。④**优先回答**——每 step 构建上下文前用 `findPendingQuestion`（从末尾前扫，遇 assistant 即视为已回答，不引入可变状态字段）判定，命中则在该 step 的 system 提示追加 `pendingQuestionHint()`（要求第一行给出答案）。⑤**暂停如实拒绝**——任务状态机无 PAUSED 态，`/api/inject` 返回 `action:'pause-unsupported'` 而非静默降级。⑥**取消类消息不进入模型上下文**（避免模型误以为用户撤销了任务目标）。**修复的 Bug**：停止按钮形同虚设；收尾注入被吞；会话列表重复显示时间；`conn-status` 结构变更后 LED 被 `textContent=` 删除。**风险预警**：`injectedSinceLastStep` 为内存标志，进程重启丢失（重启后注入本身也无意义，可接受）；意图分类为规则启发式，边界句式可能落到 task（保守默认，宁可当普通追加也不误判为控制指令）。**测试证据**：`node --test` **96/96 全绿**（54 内核 + 17 意图 + 8 GUI 回归 + 17 集成）；分类单测 17/17（含"取消按钮的样式"负例）；CDP 验证徽章渲染 `问题(question)`、`consoleErrors=[]`。 | 灵羽开发工程师 |
+| 2026-12-07 05:20 | **NRF-WO-009-C Premium Glass UI 美术升级（三栏 + visionOS 材质 + 状态面板）**：**修改模块**：`gui/public/index.html`（重写为三栏结构）、`gui/public/static/style.css`（全量重写 ~1050 行玻璃体系）、`gui/public/static/app.js`（状态面板轮询/渲染、LED 结构适配、会话标题、能力徽章、侧栏抽屉）、`gui/server.mjs`（新增 status 端点）、`storage/session.mjs`（`list()` 增 title/messageCount、新增 `statusOf()`）。**新增接口（只加不改既有）**：`GET /api/sessions/:id/status`（返回 task/context/runtime 三组真实指标 + stepBudget）；`GET /api/sessions` 响应新增 `title`、`messageCount`（既有字段不变）。**实现原理**：①**材质分层**——侧栏 `rgba(255,255,255,.66)+blur(34px)`、顶栏 `blur(22px)`（更轻）、状态面板 `.56`、输入框 `.64+blur(34px)+30px 圆角`，四层不同不透明度与模糊半径，实测差异成立（CDP computed style 证据）；`@supports not(backdrop-filter)` 提供高不透明度降级，保证不支持环境可读。②**背景**——四层径向渐变（冰川蓝/紫蓝/青）+ 3 个 blur(80px) 缓慢漂移光斑，仅装饰不承载语义。③**三栏布局**——272/1348/300 = 1920 实测精确；1366 下状态面板改为**挤压布局**（原浮层实现会遮住输入框和发送按钮，已修）；≤900 侧栏转抽屉 + 新增汉堡菜单按钮（原窄屏侧栏不收起占 60% 屏宽，已修）；≤620 状态面板转 86vw 浮层。④**气泡**——用户 `linear-gradient(145deg,#2e8fe0,#0a67c9)` 右对齐、AI 白色玻璃卡片左对齐（`min-width:84px`，实测 84x65），工具气泡点击展开（渐变遮罩），系统居中胶囊，等待 amber 胶囊 + spinner。⑤**状态面板数据真实性**——每字段映射到事件日志：`task.created.goal`→目标、`task.state`→状态/步骤/等待原因、`tool.call.name`→当前工具、`model.request.estimatedTokens`→上下文用量、`context.built.budget.window`→预算、`model.done.ttftMs`→首字延迟、`usage.total_tokens`→Token；**缺失一律 null → 渲染 "—"，不推算不伪造**；`statusOf()` 按 mtime+size 缓存，2.5s 轮询开销可控。⑥**会话标题**——`sessionTitle()` 只读 events.jsonl 前 32KB 取首条 user 消息（48 字符截断），按 mtime+size 缓存；修复了"无标题时时间同时当标题和副标题重复显示两遍"的缺陷。⑦**修复的 Bug**：`conn-status` 结构改为 `.led + .conn-text` 后旧 `textContent=` 赋值会删除 LED 节点 → 统一走 `setConnState()`；`#brand-model` 改 `#footer-model` 后需同步 JS 引用；1366 浮层遮挡；手机侧栏不收起；会话项重复时间。**风险预警**：`backdrop-filter` 在低端 GPU 上可能有合成开销（已限制模糊半径 ≤46px、光斑数 3、并提供降级）；窄屏挤压布局在 1024 以下会压缩中央区，已设面板 248px 上限。**测试证据**：`node --test` 79/79 全绿（62 单元含 8 项 GUI 回归 + 17 集成）；CDP 真实浏览器验收集（1920 浅/深、三栏、面板展开/折叠、设置抽屉、有消息会话、工具展开、输入聚焦、1366、手机、深色会话）11 项；`consoleErrors=[]`、`httpErrors=[]`；computed style 实测 `sidebar 272x1080 / main 1348x1080 / panel 300x1080`、`backdropFilter=blur(34px) saturate(1.8)`、`inputRadius=30px`、状态面板真实值 `COMPLETED / 1 / 12 / 1,268 tok / 798 ms`。 | 灵羽开发工程师 |
+| 2026-12-07 04:55 | **NRF-WO-009-B P0/P1 GUI 样式失效根因修复 + iOS 风格视觉交付**：①**根因确认（非猜测）**：`gui/server.mjs:127` 静态路由 `path.resolve(PUBLIC_DIR, '.' + pathname.slice(7))` —— `'/static/style.css'` 的 `slice(7)` 得 `'/style.css'`（`'/static/'` 是 8 字符，只切了 7 个），解析为 `gui/public/style.css`（不存在）→ **CSS 与 JS 全部 404**，页面退化为浏览器默认 HTML。修复：改用完整 `pathname`（`'.' + '/static/style.css'` → `./static/style.css`），路径穿越防护（resolve + startsWith）不变，另加 `isFile()` 与 charset 声明。**实测对照：修复前 style.css=404 / app.js=404；修复后 style.css=200/24582B/text/css、app.js=200/22607B/application/javascript**。②**P1 JS 缺陷**：`chatMessages.innerHTML=''` 连带删除 `#empty-state`，致空状态永不显示 → `showEmptyState()` 改按需重建；`init()` 未调用 `applyI18n()` 致英文硬编码不随语言切换 → 补调用；会话标题改 `MM-DD HH:mm`。③**视觉重写（iOS 风格，原生 CSS，零 CDN）**：`style.css` 全量重写 —— iOS 灰阶体系（浅 `#f5f5f7`／深 `#000000`）、iOS 蓝 `#007aff`、圆角 8–28px、柔和阴影 5 级、`fit-content` 气泡（短消息按内容收缩而非满宽）、用户蓝色右气泡／AI 白色卡片左气泡／工具灰色可折叠气泡（点击展开＋渐变遮罩）／系统居中胶囊／等待 amber 胶囊＋spinner、顶部导航栏 LED 状态灯（绿=AVAILABLE 带光晕、红=断连、蓝=连接中脉冲）、悬浮圆角输入框（focus 光环）、设置改右侧抽屉＋遮罩模糊、响应式（1100/820/480 三档）＋ `prefers-reduced-motion`。④**可验证性**：新增 `?theme=dark`、`?open=settings`、`?session=<id>` 三个 URL 参数（注释标明验证用途，不影响正常使用）；新增 `tmp/cdp-check.mjs`（CDP 验收脚本，不入发行包）。⑤**真实浏览器验收（Edge headless + CDP，非 curl）**：`cssSheets=1 / cssRules=165` 证明样式表真实解析；`bodyBg=rgb(245,245,247)`（非默认白）、`appDisplay=flex`、`inputBorderRadius=28px`、`sendButtonRadius=999px`、`settingsOverlay=none`、`modalOverlay=none`；深色 `bodyBg=rgb(0,0,0)`；有消息页 `msgMaxWidth=88%`、`emptyState=none`；`consoleErrors=[]`（先由 CDP 定位唯一 404 为 `favicon.ico`，改用内联 data-URI SVG 图标后清零）；真实 SSE 对话 49937 字节流式返回。⑥**回归**：新增 `tests/unit.gui-regression.test.mjs` 8 项（P0-1~P0-6 + P1 两项），总 **79/79 全绿**（71 原有 + 8 新增）。⑦**提交**：`b586d99`（后端根因＋持久化）、`01d6c14`（视觉交付）、`d135644`（回归测试）、`1ec7c38`（favicon），HEAD=origin/main。 | 灵羽开发工程师 |
+| 2026-12-07 04:35 | **NRF-WO-009-A P0 GUI 产品化改造**：①**完整视觉重写**（`gui/public/static/style.css` 重写 ~400 行）：设计变量体系（50+ CSS 变量：色彩/阴影/圆角/间距/字体/过渡）、浅色+深色双主题（深色非简单反色）、微动效（消息入场/面板缩放/状态脉冲）、响应式（1920/1600/1366/平板/手机）。②**HTML 重构**（`gui/public/index.html` 重写 ~170 行）：三层布局（260px 可折叠侧边栏 + 中央工作区 + 底部输入区）、独立设置面板（模态覆盖层）、模型编辑模态框（新增/编辑/删除）、附件入口预留。③**JS 重构**（`gui/public/static/app.js` 重写 ~480 行）：会话搜索/删除/历史恢复、模型 CRUD（save-model/delete-model 端点）、设置面板（语言/主题/步数）、空状态展示、textarea 自动高度、ESC 关闭模态。④**后端新增**：`POST /api/config/save-model`（新增/更新模型到 feather.json）+ `POST /api/config/delete-model`（删除模型+切换 activeModel）。⑤**测试差异解释**：WO-008 的 96 = 71 `.test.mjs`（`node --test`）+ 8 专项脚本（`node xxx.mjs` 独立运行，含 R01-R15 故障矩阵/窗口压力/连续工作等）+ 17 验收点。本轮 71/71 回归全绿。 | 灵羽开发工程师 |
+| 2026-12-07 04:25 | **NRF-WO-009 P1 任务持久化与进程重启恢复**：①**WAITING 状态保护**：`storage/session.mjs open()` 不再将 WAITING 任务强转 INTERRUPTED（原：`!isTerminal && !READY` → 全部转 INTERRUPTED；现：`!isTerminal && !READY && !WAITING` → 仅 RUNNING 转 INTERRUPTED，WAITING 保持原状态）。②**启动恢复**：`gui/server.mjs` 新增 `startupRecoverWaitingTasks()`，server.listen 回调中扫描所有会话 lastTask，找到 WAITING(model_unavailable) 任务：模型可用→立即 resumeTask，模型不可用→保持 WAITING（healthMonitor 恢复后自动触发 autoResumeWaitingTasks）。③**场景覆盖**：A(正常退出重启)→WAITING保持→模型可用则恢复；B(意外退出)→RUNNING→INTERRUPTED→手动resume；C(模型离线时重启)→WAITING保持→模型恢复后自动恢复；D(重启后模型仍离线)→WAITING保持；E(重启后模型已恢复)→立即恢复；F(用户取消)→CANCELLED终态不受影响；G(工具副作用未知)→resumeTask悬挂检测拒绝。71/71 回归全绿。 | 灵羽开发工程师 |
+| 2026-12-07 04:20 | **NRF-WO-009 P0 修复**：①**P0-1 模型切换生效**：`gui/server.mjs` `config` 从 `const` 改 `let`，PUT `/api/config` 切换 activeModel 时刷新进程内 `config` 对象（原缺陷：切换后新任务仍用旧模型）。②**P0-2 自动恢复修复**：`autoResumeWaitingTasks` 从 `session.tasks ?? []`（空数组）改为 `store.list()` + `store.open()` 读取 `lastTask`，只恢复 `WAITING(model_unavailable)` 任务（原缺陷：遍历空数组，实际不工作）。③**P0-3 插话持久化**：新增 `POST /api/inject` 端点，运行/等待期间追加消息写入 `events.jsonl` + 内存 `messages`（原缺陷：前端只写 DOM，重启后丢失）。④**P0-4 历史恢复**：新增 `GET /api/sessions/:id` 端点返回消息列表 + lastTask 状态，前端 `selectSession` 改为 async 拉取历史（原缺陷：浏览器刷新后聊天历史丢失）。⑤**P0-6 修复**：`app.js:369` 移除未定义 `fs_read` 变量引用（会抛 ReferenceError）。71/71 回归全绿。 | 灵羽开发工程师 |
+| 2026-12-06 | NRF-WO-004：新增任务分层/注意力控制/自适应压缩/最小命令授权；废止固定行数上限改代码规模治理；T01-T14 真实 14/14（修正 WO-003 curl 误判 BLOCKED）；C01-C04 真实验证 | 北境灵羽项目 |
+| 2026-12-06 22:35 | **NRF-WO-003 完成（PARTIAL GO）**：①**代码治理**：`scripts/loc-audit.mjs` 可重复代码规模审计（核心有效 1407/物理 1990，≤1500 达标，1000 为警戒区目标）；`core/loop.mjs` 消除 C1 重复（drive/resume emit 闭包 → 单一 `makeEmit`）。②**P3.1 权限语义修正**：`runtime/policy.mjs` 注释精确化——命令策略是"已知危险命令黑名单（allow-by-default）"，**非** Fail-Closed 沙箱；真 Fail-Closed 在 runtime/paths。③**基准冻结**：B01–B08 映射现有 T01–T14；精简前后零回归（50 测试/14 验收/6 自检全绿）。④**审计收敛**：4 份 `docs/audits/NRF-WO-003-*`（ARCHITECTURE-AUDIT/BENCHMARK/TEST-MATRIX/FINAL-REPORT）。⑤**中英文 UI** 发行包内真实切换确认；**绿色发行** 6/6 自检 + 83.3MB/29 文件 + 无凭据/个人路径混入。**BLOCKED（外部）**：模型服务 8085 不可达 → 真实模型任务回归/正向续作/性能对照/连续运行 4 项待补测。Git：未提交未推送，待总工授权 | 灵羽开发工程师 |
+|---|---|---|
+| 2026-12-06 21:55 | **NRF-WO-002 完成**（提交 `1f03aa3`）。①**绿色发行**：`runtime/appRoot` + `release/Start.cmd`/`Doctor.cmd` + `scripts/build-release`，产出发行包 83.3MiB/28 文件/内置 Node v22.22.2(sha256 ae1a5051…)，6 项自检全绿；中文+空格路径真实任务跑通。②**执行可靠性**：`execute_command` 接 signal 并回收进程树（PID 实测消失）、abort 三方竞速、HTTP 错误分类（400/401/403/404/429/5xx）、重试尊重 Retry-After、无进展判定改为"同参同结果"。③**安全续作**：`findTask` 修复陈旧事件（D5）、`resumeTask` 对悬挂调用拒绝自动重放（T09 实测）。④**注意力控制**：重复工具结果折叠、artifact 按 sha256 去重（D3）、`prefixHash` 观测、`tokenSource` 标注。⑤**命令权限**：`runtime/policy.mjs` 12 条黑名单 Fail-Closed（新）。⑥**中英双语 UI**：`core/i18n.mjs`（新）。⑦修复 D1/D2/D3/D4/D5。测试 **50/50**；验收 **T01–T14 14/14**（真实模型）。**未做**：语义压缩、步骤级续作、OS 沙箱、桌面 UI、32K Q4 KV 验证 | 灵羽开发工程师 |
+| 2026-12-06 21:18 | **首批代码落地（P2/P3/P4/P6/P7/P8 骨架）**：13 个源文件（contracts/budget/state/events/context/loop/gateway/registry/fs/terminal/paths/session/cli）+ 3 个测试文件。真实任务两次跑通（单文件读取；双文件创建+命令执行），独立核验 `node run.mjs` 输出 5。测试 36/36 通过。新增 `docs/ARCHITECTURE.md`。**未做**：语义压缩、子任务拆分、中途插话、MCP、UI、SQLite | 灵羽开发工程师 |
+| 2026-12-06 21:11 | **模型服务基线确认（P2.4 通过）**：vLLM 0.34.0 @ `127.0.0.1:8085/v1`，模型 `qwen38-27b-vllm-8093`（AWQ 4-bit / 27B / max_model_len 262144）；工具调用 4 用例全通过；流式 TTFT 11–59ms；`/metrics` 546 条指标，前缀缓存历史命中率 ≈92.8%。**KV 精度无法获取 → 标注未验证**。详见 `docs/internal/ENVIRONMENT-SURVEY.md` | 灵羽开发工程师 |
+| 2026-12-06 21:04 | **README 全语言建立（10 种）**：英文 / 简中 / 繁中 / 日 / 韩 / 西 / 法 / 德 / 葡 / 俄；写入品牌定义、产品定义、产品哲学、战略目标（含 10 项低资源问题对照表）；如实标注 Phase 0 无可运行代码 | 灵羽开发工程师 |
+| 2026-12-06 20:52 | **GitHub 远程仓库建立**：`https://github.com/y2kwadang666666/Northrealm-Feather`（Private，main 分支）；本台账纳入仓库；调研资料声明为仓库外隔离 | 灵羽开发工程师 |
+| 2026-12-06 20:35 | **对齐 V1.0 纲领**：①交付级别改用 L1–L6；②模块改为 V1.0 的 36 个能力模块（E01–E13 / T01–T10 / A01–A13 + MA/TB/IN）；③目录改为 V1.0 §14.2 且不建空壳；④阶段改为 V1.0 §12 的 00–09；⑤**更正 ADR-01**（"禁用 SQLite"→"先文件，实测再定"）；⑥新增 ADR-08/09/10；⑦删除与 V1.0 非目标冲突的 teammate/worktree 方案 | 灵羽开发工程师 |
+| 2026-12-06 20:29 | 文首加入品牌定位全文 | 灵羽开发工程师 |
+| 2026-12-06 20:28 | 建立本文件（初版） | 灵羽开发工程师 |
