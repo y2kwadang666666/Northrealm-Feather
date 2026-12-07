@@ -24,7 +24,27 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { homePaths, resolveHome } from './appRoot.mjs';
+
+// ── API Key 轻量解密（与 gui/server.mjs 的 encryptApiKey 配对） ──────────
+// 格式：enc:<iv-b64>:<ct-b64>:<tag-b64>，密钥派生自 workspace 路径。
+// 兼容旧明文：不以 "enc:" 开头则原样返回。
+function decryptApiKey(stored, workspace) {
+  if (!stored || !stored.startsWith('enc:')) return stored || '';
+  const parts = stored.split(':');
+  if (parts.length < 4) return '';
+  try {
+    const material = 'feather::' + path.resolve(workspace || '');
+    const key = crypto.scryptSync(material, 'feather-salt-v1', 32);
+    const iv = Buffer.from(parts[1], 'base64');
+    const ct = Buffer.from(parts[2], 'base64');
+    const tag = Buffer.from(parts[3], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return decipher.update(ct, 'utf8') + decipher.final('utf8');
+  } catch { return ''; }
+}
 
 /**
  * 读取模型配置文件（config/feather.json）。
@@ -55,16 +75,20 @@ function extractActiveModel(cfg) {
  // 新格式：models 数组 + activeModel
   if (Array.isArray(cfg.models) && cfg.models.length > 0) {
     const active = cfg.activeModel;
- // 找到激活模型
+ // 找到激活模型。
+ // 【NRF-WO-021 防护】activeModel 指向的 name 在 models 里找不到时（数据不一致），
+ // 旧代码会让 m=undefined → return {} → baseURL 为空 → 前端测试连接报
+ // "Failed to parse URL from /models"。改为 fallback 到第一个模型，
+ // 保证 config.baseURL 永远有效，绝不静默产生空 URL。
     const m = active
-      ? cfg.models.find((x) => x.name === active)
-      : cfg.models[0]; // 未指定 activeModel 时取第一个
+      ? (cfg.models.find((x) => x.name === active) || cfg.models[0])
+      : cfg.models[0]; // 未指定 activeModel 或找不到匹配时取第一个
     if (m) {
       return {
         name: m.name || 'unnamed',
         baseURL: m.baseURL || '',
         modelId: m.modelId || m.model || '',
-        apiKey: m.apiKey || '',
+        apiKey: decryptApiKey(m.apiKey || '', cfg.workspace || ''),
         contextWindow: Number(m.contextWindow || 32768),
         maxOutputTokens: Number(m.maxOutputTokens || 4096),
         temperature: Number(m.temperature ?? 0),
@@ -76,13 +100,13 @@ function extractActiveModel(cfg) {
     }
     return {};
   }
- // 旧格式：顶层 baseURL/model（向后兼容）
+  // 旧格式：顶层 baseURL/model（向后兼容）
   if (cfg.baseURL || cfg.model) {
     return {
       name: 'default',
       baseURL: cfg.baseURL || '',
       modelId: cfg.model || '',
-      apiKey: cfg.apiKey || '',
+      apiKey: decryptApiKey(cfg.apiKey || '', cfg.workspace || ''),
       contextWindow: Number(cfg.contextWindow || 32768),
       maxOutputTokens: Number(cfg.maxOutputTokens || 4096),
       temperature: Number(cfg.temperature ?? 0),
@@ -195,6 +219,9 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     maxSteps: Number(cfg.maxSteps || 20),
     // 界面语言（顶层），供 GUI 启动时读取；缺省跟随系统判定。
     language: cfg.language || '',
+    // 服务端口（顶层）：GUI 启动端口。优先级 env FEATHER_GUI_PORT > config.port > 3000。
+    // 供 GUI 设置页读写；改动需重启服务生效（监听端口无法热切换）。
+    port: Number(cfg.port || 3000),
     source,
     configPath: cfgPath,
     // §NRF-WO-010-B 能力适配

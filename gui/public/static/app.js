@@ -36,11 +36,13 @@ const I18N = {
     waiting: '等待恢复', configError: '配置错误', offline: '离线', noModel: '未配置模型',
     completed: '已完成', running: '执行中', waitingState: '等待模型恢复',
     taskWaiting: '模型服务暂时不可用，任务已保留，将在服务恢复后自动继续。',
+    thinkingNoContent: '模型只产出了思考过程，没有正文。可重发，或换一个非思考型模型。',
+    thinkingStopped: '未产出正文，任务结束状态：',
     taskRecovered: '模型服务已恢复，正在继续任务。',
     typeMsg: '输入消息…（Enter 发送，Shift+Enter 换行）',
     modelSettings: '设置', activeModel: '当前模型', testConn: '测试连接',
     testing: '检测中…', close: '关闭',
-    thinking: '思考中…',
+    thinking: '思考过程',
     models: '模型', preferences: '偏好', language: '语言', themeLabel: '主题',
     light: '浅色', dark: '深色', maxSteps: '最大步数',
     addModel: '+ 添加模型', editModel: '编辑模型', addModelTitle: '添加模型', editModelTitle: '编辑模型',
@@ -83,13 +85,13 @@ const I18N = {
  // ── 设置中心（NRF-WO-021）──
     settings: '设置',
     sc: { general: '常规', model: '模型', personal: '个性化', agent: 'Agent 工作', memory: '记忆', security: '安全', data: '数据', about: '关于' },
-    general: { workspace: '当前工作区', sessRestore: '会话恢复策略', restoreAuto: '自动恢复等待中任务', restoreManual: '仅手动恢复' },
+    general: { workspace: '当前工作区', sessRestore: '会话恢复策略', restoreAuto: '自动恢复等待中任务', restoreManual: '仅手动恢复', port: '服务端口', savePort: '保存', portHint: '改动需重启服务生效（停止后重新启动）' },
     pref: { language: '语言', langZh: '中文', langEn: 'English', theme: '主题', light: '浅色', dark: '深色', system: '跟随系统' },
     personal: { appearance: '界面外观', anim: '动画', layout: '布局偏好', sidebars: '左右栏宽度 / 展开', resetLayout: '恢复默认布局', layoutHint: '拖动栏边缘调整宽度，自动记忆；恢复默认将清除本地记忆。', instructions: '用户个性化指令' },
     persona: { ph: '例如：回答尽量简洁；优先中文；代码注释用中文', clear: '清空', note: '该指令计入上下文预算，会追加到系统提示，不覆盖安全规则。', saved: '已保存', cleared: '已清空', failed: '保存失败' },
-    model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。' },
+    model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', none: '未配置模型', configCustom: '配置模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。' },
     agent: { maxSteps: '最大步数（默认）', maxStepsHint: '单个任务的最大工具调用步数，超出即停止。默认 20，可在 1–200 调整。', advanced: '高级（已内置稳定策略）', budget: '动态执行预算', recall: '历史结果召回', inject: '插话优先回答', builtin: '内置 · 按剩余预算自适应', advHint: '以上为经过验证的核心能力，非可关闭开关；为保持行为稳定不对外暴露。' },
-    memory: { project: '项目约定', docPath: 'AGENTS.md 路径', docFound: '状态', sessions: '会话', total: '会话总数', empty: '空会话', dataDir: '存储位置', cleanEmpty: '清理空会话', cleanHint: '仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。', confirmed: '已清理 {n} 个空会话', failed: '清理失败', notFound: '未找到', found: '已找到' },
+    memory: { project: '项目约定', docPath: 'AGENTS.md 路径', docFound: '状态', sessions: '会话', total: '会话总数', empty: '空会话', dataDir: '存储位置', cleanEmpty: '清理空会话', cleanHint: '仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。', confirmed: '已清理 {n} 个空会话', failed: '清理失败', notFound: '未找到', found: '已找到', saveDoc: '保存', docHint: '编辑项目约定后保存，Agent 每次任务会自动读取并遵循。留空则无项目约定。' },
     sec: { workspace: '工作区保护', pathGuard: '路径穿越防护', scope: '访问范围', local: '本地服务', listen: '监听', origin: 'Host / Origin 校验', enabled: '已启用', note: '仅绑定本机回环，不对外网开放；设置中心不提供放宽安全边界的开关。' },
     data: { config: '配置导入 / 导出', exportCfg: '导出配置', importCfg: '导入配置', credNote: '导出默认排除 API Key；导入前先预览与校验，合并导入优先，覆盖需确认。', session: '会话导出', exportSess: '导出当前会话', exported: '已导出', imported: '已导入', importInvalid: '导入失败：文件不合法', noSession: '当前没有活动会话' },
     about: { node: 'Node 运行时', env: '运行环境', dataDir: '数据目录' },
@@ -103,11 +105,13 @@ const I18N = {
     waiting: 'Waiting', configError: 'Config Error', offline: 'Offline', noModel: 'No model',
     completed: 'Done', running: 'Running', waitingState: 'Waiting for model',
     taskWaiting: 'Model service unavailable. Task preserved, will resume automatically.',
+    thinkingNoContent: 'The model produced only reasoning, no answer text. Retry, or switch to a non-thinking model.',
+    thinkingStopped: 'No answer text produced. Task ended with state: ',
     taskRecovered: 'Model service recovered, resuming task.',
     typeMsg: 'Type a message… (Enter to send, Shift+Enter for newline)',
     modelSettings: 'Settings', activeModel: 'Active', testConn: 'Test Connection',
     testing: 'Testing…', close: 'Close',
-    thinking: 'Thinking…',
+    thinking: 'Reasoning',
     models: 'Models', preferences: 'Preferences', language: 'Language', themeLabel: 'Theme',
     light: 'Light', dark: 'Dark', maxSteps: 'Max Steps',
     addModel: '+ Add Model', editModel: 'Edit Model', addModelTitle: 'Add Model', editModelTitle: 'Edit Model',
@@ -150,13 +154,13 @@ const I18N = {
  // ── Settings Center (NRF-WO-021) ──
     settings: 'Settings',
     sc: { general: 'General', model: 'Models', personal: 'Personal', agent: 'Agent', memory: 'Memory', security: 'Security', data: 'Data', about: 'About' },
-    general: { workspace: 'Current workspace', sessRestore: 'Session recovery', restoreAuto: 'Auto-resume waiting tasks', restoreManual: 'Manual recovery only' },
+    general: { workspace: 'Current workspace', sessRestore: 'Session recovery', restoreAuto: 'Auto-resume waiting tasks', restoreManual: 'Manual recovery only', port: 'Service port', savePort: 'Save', portHint: 'Takes effect after restarting the service (stop then start again).' },
     pref: { language: 'Language', langZh: '中文', langEn: 'English', theme: 'Theme', light: 'Light', dark: 'Dark', system: 'System' },
     personal: { appearance: 'Appearance', anim: 'Animation', layout: 'Layout', sidebars: 'Sidebar width / expand', resetLayout: 'Reset layout', layoutHint: 'Drag a panel edge to resize (remembered). Reset clears local memory.', instructions: 'Personal instructions' },
     persona: { ph: 'e.g. Answer concisely; prefer Chinese; code comments in Chinese', clear: 'Clear', note: 'Appended to the system prompt within the context budget; never overrides safety rules.', saved: 'Saved', cleared: 'Cleared', failed: 'Save failed' },
-    model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.' },
+    model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', none: 'No models configured', configCustom: 'Configure models', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.' },
     agent: { maxSteps: 'Max steps (default)', maxStepsHint: 'Max tool-call steps per task. Default 20, range 1–200.', advanced: 'Advanced (built-in stable policies)', budget: 'Dynamic execution budget', recall: 'History result recall', inject: 'Interruption priority', builtin: 'Built-in · adaptive to remaining budget', advHint: 'These are verified core capabilities, not togglable switches; kept hidden to preserve stable behavior.' },
-    memory: { project: 'Project conventions', docPath: 'AGENTS.md path', docFound: 'Status', sessions: 'Sessions', total: 'Total sessions', empty: 'Empty sessions', dataDir: 'Storage location', cleanHint: 'Removes only empty sessions (no messages, attachments or task state). Real history is kept.', confirmed: 'Cleaned {n} empty sessions', failed: 'Cleanup failed', notFound: 'Not found', found: 'Found' },
+    memory: { project: 'Project conventions', docPath: 'AGENTS.md path', docFound: 'Status', sessions: 'Sessions', total: 'Total sessions', empty: 'Empty sessions', dataDir: 'Storage location', cleanHint: 'Removes only empty sessions (no messages, attachments or task state). Real history is kept.', confirmed: 'Cleaned {n} empty sessions', failed: 'Cleanup failed', notFound: 'Not found', found: 'Found', saveDoc: 'Save', docHint: 'Edit project conventions and save. The agent reads and follows them on every task. Leave empty for none.' },
     sec: { workspace: 'Workspace protection', pathGuard: 'Path traversal guard', scope: 'Access scope', local: 'Local service', listen: 'Listening', origin: 'Host / Origin check', enabled: 'Enabled', note: 'Bound to loopback only, never exposed to the network; no switch here weakens these boundaries.' },
     data: { config: 'Config import / export', exportCfg: 'Export config', importCfg: 'Import config', credNote: 'Export excludes API keys by default. Import previews & validates first; merge preferred, overwrite requires confirmation.', session: 'Session export', exportSess: 'Export current session', exported: 'Exported', imported: 'Imported', importInvalid: 'Import failed: invalid file', noSession: 'No active session' },
     about: { node: 'Node runtime', env: 'Runtime', dataDir: 'Data directory' },
@@ -178,6 +182,8 @@ const taskStatus = $('#task-status');
 const emptyState = $('#empty-state');
 const sessionTitle = $('#session-title');
 const modelIndicator = $('#model-indicator');
+const modelIndicatorText = $('#model-indicator-text');
+const modelPickerDropdown = $('#model-picker-dropdown');
 const previewPanel = $('#preview-panel');
 const statusBar = $('#status-bar');
 const statusPopover = $('#status-popover');
@@ -305,6 +311,9 @@ async function init() {
   await loadConfig();
   await loadSessions();
   setupEvents();
+  initModelPicker();
+  initModelPresets();
+  initDocViewToggle(); // HTML 源码/预览切换
   setupDropZone(); // 附件拖放 + 粘贴
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
@@ -517,10 +526,12 @@ async function loadConfig() {
     modelBadge.textContent = data.activeModel || t('noModel');
     const fm = $('#footer-model');
     if (fm) fm.textContent = data.activeModel || '';
-    modelIndicator.textContent = data.activeModel || '';
+    modelIndicatorText.textContent = data.activeModel || '—';
+    modelIndicator.title = data.activeModel || '';
     renderModelList(data);
     $('#pref-steps').value = data.maxSteps || 20;
     $('#pref-lang').value = lang;
+    if ($('#pref-port')) $('#pref-port').value = data.port || 3000;
  // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
     setStat('#st-model', data.activeModel || null);
     setBarText('#sb-model', data.activeModel || null);
@@ -561,6 +572,120 @@ function renderModelList(data) {
     select.appendChild(opt);
   });
   renderModelCards(data);
+  renderModelPicker(data);
+}
+
+// 输入框旁的模型切换下拉（点击 model-indicator 弹出）
+// 模型切换下拉：只显示模型名字 + 选中勾 + 配置入口（精简）
+function renderModelPicker(data) {
+  if (!modelPickerDropdown) return;
+  modelPickerDropdown.innerHTML = '';
+  const models = data.models || [];
+  const active = data.activeModel;
+
+  // 模型为空：提示
+  if (!models.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mp-empty';
+    empty.textContent = t('model.none');
+    modelPickerDropdown.appendChild(empty);
+  }
+
+  // 纯名字列表
+  models.forEach((m) => {
+    const item = document.createElement('div');
+    item.className = 'mp-item' + (m.name === active ? ' mp-active' : '');
+    item.innerHTML = `<span class="mp-name">${esc(m.name)}</span>${m.name === active ? '<span class="mp-check">✓</span>' : ''}`;
+    item.onclick = async () => {
+      modelPickerDropdown.hidden = true;
+      try {
+        const r = await fetch('/api/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activeModel: m.name }),
+        });
+        if (r.ok) {
+          modelIndicatorText.textContent = m.name;
+          modelIndicator.title = m.name;
+          renderModelPicker(data); // 刷新勾
+          const cards = document.querySelectorAll('.model-card');
+          cards.forEach((c) => c.classList.toggle('active', c.dataset.name === m.name));
+        }
+      } catch (e) { console.error('switchModel:', e); }
+    };
+    modelPickerDropdown.appendChild(item);
+  });
+
+  // 配置入口（保留：方便去添加/管理模型）
+  const cfg = document.createElement('div');
+  cfg.className = 'mp-config';
+  cfg.innerHTML = '⚙ ' + t('model.configCustom');
+  cfg.onclick = () => {
+    modelPickerDropdown.hidden = true;
+    openSettings('model');
+  };
+  modelPickerDropdown.appendChild(cfg);
+}
+
+// 预设模板：点击自动填充模型编辑表单
+const MODEL_PRESETS = {
+  deepseek:   { name: 'DeepSeek',    baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat', hint: '需要 DeepSeek API Key' },
+  zhipu:      { name: '智谱 GLM',    baseURL: 'https://open.bigmodel.cn/api/paas/v4', modelId: 'glm-4-flash', hint: '需要智谱 API Key' },
+  openai:     { name: 'OpenAI',      baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o-mini', hint: '需要 OpenAI API Key' },
+  anthropic:  { name: 'Anthropic',   baseURL: 'https://api.anthropic.com/v1', modelId: 'claude-sonnet-4-20250514', hint: '需要 Anthropic API Key（需 OpenAI 兼容代理）' },
+  moonshot:   { name: '月之暗面',    baseURL: 'https://api.moonshot.cn/v1', modelId: 'moonshot-v1-8k', hint: '需要 Moonshot API Key' },
+  doubao:     { name: '豆包',        baseURL: 'https://ark.cn-beijing.volces.com/api/v3', modelId: 'doubao-lite-4k', hint: '需要火山引擎 API Key' },
+  qwen:       { name: '通义千问',    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelId: 'qwen-plus', hint: '需要阿里云 DashScope API Key' },
+  openrouter: { name: 'OpenRouter',  baseURL: 'https://openrouter.ai/api/v1', modelId: 'meta-llama/llama-3.1-8b-instruct', hint: '需要 OpenRouter API Key（可聚合多家模型）' },
+  ollama:     { name: 'Ollama',      baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:9b', hint: '本地 Ollama，无需 Key' },
+  vllm:       { name: 'vLLM',        baseURL: 'http://127.0.0.1:8085/v1', modelId: '', hint: '本地 vLLM，无需 Key' },
+  llamacpp:   { name: 'llama.cpp',   baseURL: 'http://127.0.0.1:8080/v1', modelId: '', hint: '本地 llama.cpp，无需 Key' },
+  custom:     { name: '',            baseURL: '', modelId: '', hint: '自定义 OpenAI 兼容端点' },
+};
+
+function initModelPresets() {
+  const container = $('#model-presets');
+  if (!container) return;
+  container.querySelectorAll('.preset-btn').forEach((btn) => {
+    btn.onclick = () => {
+      const key = btn.dataset.preset;
+      const p = MODEL_PRESETS[key];
+      if (!p) return;
+      // 打开编辑弹窗并预填
+      openModelEdit(-1);
+      setTimeout(() => {
+        const n = $('#me-name'); if (n && p.name) n.value = p.name;
+        const b = $('#me-base'); if (b && p.baseURL) b.value = p.baseURL;
+        const mid = $('#me-modelId'); if (mid && p.modelId) mid.value = p.modelId;
+        const key2 = $('#me-key'); if (key2) key2.value = '';
+        if (p.hint) {
+          const hint = $('#me-hint');
+          if (hint) hint.textContent = p.hint;
+        }
+      }, 100);
+    };
+  });
+}
+
+// 绑定模型切换器点击
+function initModelPicker() {
+  if (!modelIndicator || !modelPickerDropdown) return;
+  modelIndicator.onclick = (e) => {
+    e.stopPropagation();
+    const wasHidden = modelPickerDropdown.hidden;
+    modelPickerDropdown.hidden = !wasHidden;
+    if (wasHidden) {
+      // 只渲染内容；定位完全由 CSS 负责（absolute 锚定按钮行上方，向上弹出）。
+      // 不再在 JS 计算坐标：input-wrap 的 backdrop-filter 会创建包含块，使 fixed 定位失效。
+      renderModelPicker(featherConfig);
+    }
+  };
+  // 点击其他区域关闭
+  document.addEventListener('click', (e) => {
+    if (!modelPickerDropdown.contains(e.target) && e.target !== modelIndicator) {
+      modelPickerDropdown.hidden = true;
+    }
+  });
 }
 
 function renderModelCards(data) {
@@ -1028,6 +1153,10 @@ const docContent = $('#doc-content');
 const docPath = $('#doc-path');
 /** 当前预览的文件路径（null = 右栏无内容） */
 let currentDocPath = null;
+// HTML 预览：保存当前 .html 文件源码，供「源码 / 预览」切换复用。
+// docViewMode: 'source' 显示源码文本；'preview' 用 sandbox iframe 渲染成网页。
+let docHtmlSource = null;
+let docViewMode = 'source';
 /** 预览栏已打开的文件标签：path -> { name } */
 const openFiles = new Map();
 
@@ -1093,6 +1222,8 @@ function renderPreviewTabs() {
 /** 预览栏空态（无打开文件） */
 function showPreviewEmpty() {
   docPath.textContent = '';
+  docHtmlSource = null;
+  setDocViewToggle(false);
   docContent.className = 'doc-content markdown-body';
   docContent.innerHTML = '<div class="doc-empty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>';
   syncPreviewChrome();
@@ -1160,6 +1291,55 @@ async function handlePreviewAction(e) {
 /** 图片扩展名：走二进制流（/api/file?raw=1）渲染为 <img>，不当文本解码 */
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 
+//  ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
+// 【做什么】让 .html 文件在右侧预览栏可切换「源码」与「网页渲染」两种视图。
+// 【为什么】此前所有非 Markdown 文件都按纯文本展示，HTML 只能看到代码，无法当网页打开。
+// 【如何实现】预览模式用 sandbox iframe 的 srcdoc 注入源码渲染；切换按钮仅对 .html 显示。
+// 【安全】iframe 加 sandbox="allow-scripts"（不给 allow-same-origin），
+//         脚本可运行但 origin 为不透明源，读不到宿主 localStorage / 调不到 /api。
+function setDocViewToggle(show) {
+  const toggle = $('#doc-view-toggle');
+  if (toggle) toggle.hidden = !show;
+}
+
+function applyDocView() {
+  const toggle = $('#doc-view-toggle');
+  if (toggle) {
+    toggle.querySelectorAll('.dvt-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === docViewMode);
+    });
+  }
+  if (docHtmlSource == null) return;
+
+  if (docViewMode === 'preview') {
+    // 用 DOM 赋值 srcdoc，避免属性转义问题
+    docContent.className = 'doc-content doc-iframe-mode';
+    docContent.innerHTML = '';
+    const frame = document.createElement('iframe');
+    frame.className = 'doc-html-preview';
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals');
+    frame.setAttribute('title', 'HTML 预览');
+    frame.srcdoc = docHtmlSource;
+    docContent.appendChild(frame);
+  } else {
+    docContent.className = 'doc-content markdown-body';
+    docContent.innerHTML = `<pre class="doc-plain-text">${esc(docHtmlSource)}</pre>`;
+  }
+  docContent.scrollTop = 0;
+}
+
+function initDocViewToggle() {
+  const toggle = $('#doc-view-toggle');
+  if (!toggle) return;
+  toggle.querySelectorAll('.dvt-btn').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      docViewMode = btn.dataset.view === 'preview' ? 'preview' : 'source';
+      applyDocView();
+    };
+  });
+}
+
 async function loadDocContent(filePath) {
  // 加载反馈
   docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
@@ -1190,10 +1370,21 @@ async function loadDocContent(filePath) {
     const btnRefresh = $('#btn-doc-refresh');
     if (btnRefresh) btnRefresh.title = t('docReload');
     docContent.className = 'doc-content markdown-body';
-    if (data.name.toLowerCase().endsWith('.md') || data.name.toLowerCase().endsWith('.markdown')) {
+    const lowerName = (data.name || '').toLowerCase();
+    if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
+      docHtmlSource = null;
+      setDocViewToggle(false);
       docContent.innerHTML = renderMarkdown(data.content);
+    } else if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
+      // HTML 文件：保存源码，默认显示源码，并显示「源码 / 预览」切换
+      docHtmlSource = data.content;
+      setDocViewToggle(true);
+      docViewMode = 'source';
+      applyDocView();
     } else {
- // 非 Markdown 文件：纯文本展示
+      // 其他纯文本
+      docHtmlSource = null;
+      setDocViewToggle(false);
       docContent.innerHTML = `<pre class="doc-plain-text">${esc(data.content)}</pre>`;
     }
     docContent.scrollTop = 0;
@@ -1686,6 +1877,10 @@ async function runChatTask(message, attachmentIds) {
     let assistantDiv = null;
     let content = '';
     let waitingShown = false;
+    // 思考型模型（如 qwen3.5）会先吐大量 reasoning 增量，正文延迟出现。
+    // 这里把 reasoning 累积成一个「思考过程」折叠块：实时可见、默认收起、点击展开。
+    let reasoningText = '';
+    let thinkingBlock = null;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -1706,10 +1901,31 @@ async function runChatTask(message, attachmentIds) {
         try {
           const d = JSON.parse(dataStr);
           switch (event) {
+            // 服务端原始事件 model.delta 携带 type=reasoning|text。
+            // reasoning → 累积进「思考过程」折叠块；text 由独立 delta 事件下发。
+            case 'model.delta':
+              if (d.type === 'reasoning' && d.delta) {
+                reasoningText += d.delta;
+                showEmptyState(false);
+                if (!assistantDiv) assistantDiv = addMessage('assistant', '');
+                if (!thinkingBlock) thinkingBlock = ensureThinkingBlock(assistantDiv);
+                const body = thinkingBlock.querySelector('.thinking-body');
+                if (body) {
+                  body.textContent = reasoningText;
+                  // 用户展开着时跟随最新思考，收起时不动
+                  if (!thinkingBlock.classList.contains('collapsed')) body.scrollTop = body.scrollHeight;
+                }
+                const lenEl = thinkingBlock.querySelector('.thinking-len');
+                if (lenEl) lenEl.textContent = `· ${reasoningText.length} 字`;
+                thinkingBlock.classList.add('live');
+              }
+              break;
             case 'delta':
               if (d.text) {
                 showEmptyState(false);
                 if (!assistantDiv) assistantDiv = addMessage('assistant', '');
+                // 正文开始产出：思考块不再标记"进行中"
+                if (thinkingBlock) thinkingBlock.classList.remove('live');
                 content += d.text;
                 assistantDiv.querySelector('.content').textContent = content;
               }
@@ -1767,6 +1983,16 @@ async function runChatTask(message, attachmentIds) {
             case 'done':
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
+              // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）
+              if (thinkingBlock) thinkingBlock.classList.remove('live');
+              if (assistantDiv && !content) {
+                const el = assistantDiv.querySelector('.content');
+                if (el) {
+                  el.innerHTML = `<span class="thinking-empty">${esc(st === 'COMPLETED'
+                    ? t('thinkingNoContent')
+                    : t('thinkingStopped') + ' (' + st + ')')}</span>`;
+                }
+              }
               if (d.usage?.total_tokens) {
                 connStatusMain.textContent = `${t('completed')} (${d.usage.total_tokens} tok)`;
                 connStatusMain.className = 'conn-status online';
@@ -1929,6 +2155,41 @@ function addMessage(role, text, intent, toolInfo) {
   return div;
 }
 
+/**
+ * 为助手消息插入「思考过程」折叠块（思考型模型的 reasoning 内容）。
+ * 【做什么】在 .content 之前插入一个可折叠区域，实时显示模型思考链。
+ * 【为什么】qwen3.5 等思考模型先输出大量 reasoning，正文延迟；不展示会像"卡死"。
+ * 【如何实现】button 切换 collapsed 类；.thinking-body 承载 reasoning 文本；
+ *             live 类表示"仍在思考"（显示脉冲点）。
+ * 【与谁关联】sendMessage 的 SSE 循环（model.delta/reasoning、delta、done）。
+ */
+function ensureThinkingBlock(msgDiv) {
+  const existing = msgDiv.querySelector('.thinking-block');
+  if (existing) return existing;
+  const block = document.createElement('div');
+  block.className = 'thinking-block collapsed';
+  block.innerHTML = `
+    <button class="thinking-toggle" type="button">
+      <span class="thinking-caret">▸</span>
+      <span class="thinking-label">${esc(t('thinking'))}</span>
+      <span class="thinking-len"></span>
+    </button>
+    <div class="thinking-body"></div>`;
+  const content = msgDiv.querySelector('.content');
+  if (content) msgDiv.insertBefore(block, content);
+  else msgDiv.appendChild(block);
+  const toggle = block.querySelector('.thinking-toggle');
+  if (toggle) {
+    toggle.onclick = (e) => {
+      e.stopPropagation();
+      block.classList.toggle('collapsed');
+      const caret = block.querySelector('.thinking-caret');
+      if (caret) caret.textContent = block.classList.contains('collapsed') ? '▸' : '▾';
+    };
+  }
+  return block;
+}
+
 /** 在消息的 role 行上追加意图徽章 */
 function attachIntentBadge(msgEl, kind) {
   const labelMap = {
@@ -1971,6 +2232,9 @@ function autoResize() {
 // 不变约定：模型离线/无会话/左右栏收起时仍可打开；不改正在运行任务的模型绑定。
 let scActiveCat = 'general';
 function openSettings() {
+  // 打开设置前，先关闭模型下拉与状态浮层，避免多层菜单叠加
+  const mp = $('#model-picker-dropdown'); if (mp) mp.hidden = true;
+  const sp = $('#status-popover'); if (sp) sp.classList.add('hidden');
   $('#settings-overlay').classList.remove('hidden');
   loadSettingsForCat(scActiveCat);
 }
@@ -2016,7 +2280,7 @@ async function loadMemoryCat() {
     const te = $('#sc-sess-empty'); if (te) te.textContent = String(empty);
     const dd = $('#sc-data-dir'); if (dd) dd.textContent = data.dataDir || '';
   } catch (e) { console.error('memory cat:', e); }
-  // 项目约定
+  // 项目约定（可编辑）
   try {
     const dr = await fetch('/api/session-doc');
     const d = await dr.json();
@@ -2025,7 +2289,33 @@ async function loadMemoryCat() {
       af.textContent = d.found ? t('memory.found') : t('memory.notFound');
       af.className = 'stat-v' + (d.found ? ' sc-on' : '');
     }
+    const ta = $('#sc-agents-edit'); if (ta) ta.value = d.text || '';
   } catch (e) { /* 约定端点可能不存在，留空 */ }
+}
+
+// 保存 AGENTS.md（项目约定）
+async function saveAgentsDoc() {
+  const ta = $('#sc-agents-edit');
+  const status = $('#sc-agents-save-status');
+  if (!ta) return;
+  if (status) { status.textContent = '…'; status.className = 'sc-save-status'; }
+  try {
+    const r = await fetch('/api/session-doc', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: ta.value }),
+    });
+    const d = await r.json();
+    if (r.ok) {
+      if (status) { status.textContent = t('memory.found'); status.className = 'sc-save-status sc-on'; }
+      const af = $('#sc-agents-found'); if (af) { af.textContent = t('memory.found'); af.className = 'stat-v sc-on'; }
+    } else {
+      if (status) { status.textContent = d.error || t('memory.failed'); status.className = 'sc-save-status'; }
+    }
+  } catch (e) {
+    if (status) { status.textContent = t('memory.failed'); status.className = 'sc-save-status'; }
+    console.error('saveAgentsDoc:', e);
+  }
 }
 
 // 安全分类：工作区保护 + 本地服务（只读展示真实状态）
@@ -2623,10 +2913,25 @@ function setupEvents() {
  // 个性化指令
   $('#sc-persona-clear').onclick = clearPersona;
   $('#sc-persona').onchange = savePersona;
+ // 服务端口（保存需重启生效）
+  const btnSavePort = $('#btn-save-port');
+  if (btnSavePort) btnSavePort.onclick = async (e) => {
+    const n = parseInt($('#pref-port').value, 10);
+    if (!n || n < 1 || n > 65535) { $('#pref-port').value = 3000; return; }
+    const r = await fetch('/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: n }) });
+    if (r.ok) {
+      btnSavePort.textContent = '✓ ' + (t('general.savePort') === '保存' ? '已保存，重启生效' : 'Saved, restart to apply');
+      setTimeout(() => { btnSavePort.textContent = t('general.savePort'); }, 2500);
+    } else {
+      btnSavePort.textContent = '✗';
+      setTimeout(() => { btnSavePort.textContent = t('general.savePort'); }, 2000);
+    }
+  };
  // 布局恢复默认
   $('#sc-reset-layout').onclick = resetLayout;
- // 记忆：清理空会话
+ // 记忆：清理空会话 + 保存项目约定
   $('#sc-sess-clean').onclick = cleanEmptySessions;
+  const btnSaveAgents = $('#btn-save-agents'); if (btnSaveAgents) btnSaveAgents.onclick = saveAgentsDoc;
  // 数据：导出/导入配置、导出会话
   $('#sc-export-cfg').onclick = exportConfig;
   $('#sc-import-cfg').onclick = () => $('#sc-import-file').click();

@@ -39,13 +39,58 @@ import { loadProjectDoc } from '../runtime/project-doc.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+// ── API Key 轻量加密（AES-256-GCM，密钥派生自 workspace 路径） ──────────
+// 目的：feather.json 里不存明文 apiKey，但无需外部密钥文件（便携绿色要求）。
+// 强度：防"翻文件看到明文"，非防"拿到机器 + 知道算法的人"。
+const _keyDerive = (workspace) => {
+  const material = 'feather::' + path.resolve(workspace || '');
+  return crypto.scryptSync(material, 'feather-salt-v1', 32);
+};
+const _encKey = (ws) => {
+  const key = _keyDerive(ws);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(process.env.FEATHER_KEY_PLACEHOLDER || '', 'utf8'), cipher.final()]);
+  return { iv: iv.toString('base64'), ct: enc.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+};
+function encryptApiKey(plain, workspace) {
+  if (!plain) return '';
+  const key = _keyDerive(workspace);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return `enc:${iv.toString('base64')}:${ct.toString('base64')}:${cipher.getAuthTag().toString('base64')}`;
+}
+function decryptApiKey(stored, workspace) {
+  if (!stored) return '';
+  if (!stored.startsWith('enc:')) return stored; // 旧明文 → 原样返回（兼容）
+  const parts = stored.split(':');
+  if (parts.length < 4) return '';
+  try {
+    const key = _keyDerive(workspace);
+    const iv = Buffer.from(parts[1], 'base64');
+    const ct = Buffer.from(parts[2], 'base64');
+    const tag = Buffer.from(parts[3], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return decipher.update(ct, 'utf8') + decipher.final('utf8');
+  } catch { return ''; }
+}
+
 //  配置
 // P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
 let config = resolveModelConfig({});
 const HOME = resolveHome().home;
 const HP = homePaths(HOME);
 const DATA_DIR = HP.dataDir;
-const PORT = Number(process.env.FEATHER_GUI_PORT || 3000);
+//  服务端口：优先级 命令行 --port > env FEATHER_GUI_PORT > config.port > 3000。
+// 支持 --port 3001 形式；改动 config.port 需重启生效。
+function parsePortArg(argv) {
+  const i = argv.indexOf('--port');
+  if (i !== -1 && argv[i + 1]) return Number(argv[i + 1]);
+  return NaN;
+}
+const PORT = Number(parsePortArg(process.argv) || process.env.FEATHER_GUI_PORT || config.port || 3000);
 const HOST = '127.0.0.1';
 
 //  存储
@@ -220,7 +265,28 @@ const server = http.createServer(async (req, res) => {
         path: doc ? doc.source : 'AGENTS.md',
         tokens: doc ? doc.tokens : 0,
         clipped: doc ? doc.clipped : false,
+        text: doc ? doc.text : '',
       });
+      return;
+    }
+
+ //  API: 保存项目约定（AGENTS.md）——设置中心"记忆"分类可编辑
+ // 安全：workspace 路径守卫 + 只写 AGENTS.md 文件，不碰其他文件。
+    if (pathname === '/api/session-doc' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const text = typeof body?.text === 'string' ? body.text : '';
+      const file = path.join(WORKSPACE, 'AGENTS.md');
+      // 路径守卫：确保写入路径在 workspace 内
+      if (!file.startsWith(path.resolve(WORKSPACE) + path.sep) && file !== path.resolve(WORKSPACE) + path.sep + 'AGENTS.md') {
+        json(res, 403, { error: 'path outside workspace' });
+        return;
+      }
+      try {
+        fs.writeFileSync(file, text, 'utf8');
+        json(res, 200, { ok: true, path: 'AGENTS.md', bytes: Buffer.byteLength(text) });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
       return;
     }
 
@@ -351,6 +417,7 @@ const server = http.createServer(async (req, res) => {
         maxOutputTokens: config.maxOutputTokens,
         maxSteps: cfg.maxSteps || 20,
         language: cfg.language || '',
+        port: Number(cfg.port || 3000),
       });
       return;
     }
@@ -392,7 +459,17 @@ const server = http.createServer(async (req, res) => {
         cfg.language = body.language;
       }
 
-      if (modelChanged || body.maxSteps != null || body.language != null) {
+ // 4) 服务端口（整数 1–65535；改动需重启服务生效）
+      if (body.port != null) {
+        const n = Number(body.port);
+        if (!Number.isInteger(n) || n < 1 || n > 65535) {
+          json(res, 400, { error: 'port must be an integer in [1, 65535]' });
+          return;
+        }
+        cfg.port = n;
+      }
+
+      if (modelChanged || body.maxSteps != null || body.language != null || body.port != null) {
         fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       }
  // 刷新进程内 config（maxSteps/language/活动模型 全部从同一来源重新解析）
@@ -433,6 +510,11 @@ const server = http.createServer(async (req, res) => {
         cfg.models[idx] = model;
       } else {
         cfg.models.push(model);
+      }
+      // 加密 apiKey（防明文落盘）
+      const ws = WORKSPACE || HP.configFile;
+      for (const m of cfg.models) {
+        if (m.apiKey && !m.apiKey.startsWith('enc:')) m.apiKey = encryptApiKey(m.apiKey, ws);
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
  // 刷新进程内 config
