@@ -110,15 +110,6 @@
       </div>
     </header>
 
-    <!-- 标签栏：对话 + 文件文档 -->
-    <nav id="tab-bar" class="tab-bar glass-bar">
-      <div id="tab-list" class="tab-list">
-        <div class="tab-item active" data-tab="chat">
-          <span class="tab-label" id="tab-chat-label">对话</span>
-        </div>
-      </div>
-    </nav>
-
     <div id="task-status" class="task-status"></div>
 
     <!-- 对话视图 -->
@@ -136,21 +127,7 @@
       </div>
     </div>
 
-    <!-- 文档视图：Markdown 阅读器 -->
-    <div id="doc-view" class="work-view hidden">
-      <div class="doc-toolbar">
-        <span id="doc-path" class="doc-path mono"></span>
-        <span class="doc-actions">
-          <button id="btn-doc-refresh" class="icon-btn" title="Reload">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
-                 stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3h-3"/>
-            </svg>
-          </button>
-        </span>
-      </div>
-      <div id="doc-content" class="doc-content markdown-body"></div>
-    </div>
+    <!-- 文档视图已迁至右侧预览栏（#preview-panel），不再与对话争用中央区 -->
 
     <div id="input-area">
       <div id="input-wrap" class="input-wrap">
@@ -183,57 +160,112 @@
         </div>
       </div>
     </div>
+
+    <!-- ══ 底部状态条 ══
+         【做什么】常驻一行，只显示关键数字：连接灯、模型、KV 占用（含量条）、步骤、耗时、累计 token。
+         【为什么存在】原右侧 300px 状态面板常驻 18 行字段，占掉 20% 屏宽但信息密度极低；
+         收起成一行后，宽度全部还给对话区，详情按需弹出。
+         【如何实现】整条可点击，点开 #status-popover（向上浮层）；Esc 或再次点击收起。
+         【与谁关联】app.js refreshStatusPanel()（数据来自 GET /api/sessions/:id/status）。 -->
+    <div id="status-bar" class="status-bar" role="status" aria-live="polite">
+      <span id="sb-led" class="sb-led" title="模型服务状态"></span>
+      <span id="sb-model" class="sb-item sb-strong">—</span>
+      <span class="sb-group" id="grp-kv" hidden>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item">KV <b id="sb-kv">—</b></span>
+        <span class="sb-track" aria-hidden="true"><span id="sb-kvbar" class="sb-fill"></span></span>
+      </span>
+      <span class="sb-group" id="grp-step" hidden>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item"><b id="sb-step">—</b></span>
+      </span>
+      <span class="sb-group" id="grp-dur" hidden>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item"><b id="sb-dur">—</b></span>
+      </span>
+      <span class="sb-group" id="grp-token" hidden>
+        <span class="sb-sep" aria-hidden="true"></span>
+        <span class="sb-item"><b id="sb-token">—</b></span>
+      </span>
+      <button id="btn-status-expand" class="sb-toggle" title="展开状态详情" aria-label="展开状态详情">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
+             stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l5-5 5 5"/></svg>
+      </button>
+    </div>
+
+    <!-- ══ 状态详情浮层（向上弹出，覆盖对话区底部，不改变布局高度） ══ -->
+    <div id="status-popover" class="status-popover hidden" role="dialog" aria-label="状态详情">
+      <div class="panel-scroll">
+
+        <!-- 模型 -->
+        <section class="status-card">
+          <h3 class="status-card-title">模型</h3>
+          <div class="stat-row"><span class="stat-k">当前模型</span><span id="st-model" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">连接</span><span id="st-conn" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">Base URL</span><span id="st-base" class="stat-v mono">—</span></div>
+          <div class="stat-row"><span class="stat-k">上下文窗口</span><span id="st-window" class="stat-v">—</span></div>
+        </section>
+
+        <!-- 任务 -->
+        <section class="status-card">
+          <h3 class="status-card-title">任务</h3>
+          <div class="stat-row"><span class="stat-k">状态</span><span id="st-task-state" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">步骤</span><span id="st-step" class="stat-v">—</span></div>
+          <div class="stat-progress"><div id="st-progress" class="stat-progress-fill"></div></div>
+          <div class="stat-row"><span class="stat-k">当前工具</span><span id="st-tool" class="stat-v mono">—</span></div>
+          <div class="stat-row"><span class="stat-k">耗时</span><span id="st-duration" class="stat-v">—</span></div>
+          <div class="stat-row" id="row-waiting" hidden><span class="stat-k">等待原因</span><span id="st-waiting" class="stat-v">—</span></div>
+          <div class="stat-goal"><span class="stat-k">目标</span><p id="st-goal" class="goal-text">—</p></div>
+        </section>
+
+        <!-- 上下文 -->
+        <section class="status-card">
+          <h3 class="status-card-title">上下文</h3>
+          <div class="stat-row"><span class="stat-k">已用</span><span id="st-ctx-used" class="stat-v">—</span></div>
+          <div class="stat-progress"><div id="st-ctx-bar" class="stat-progress-fill accent"></div></div>
+          <div class="stat-row"><span class="stat-k">预算</span><span id="st-ctx-budget" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">消息数</span><span id="st-ctx-msgs" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">裁剪</span><span id="st-ctx-trim" class="stat-v">—</span></div>
+        </section>
+
+        <!-- 运行时 -->
+        <section class="status-card">
+          <h3 class="status-card-title">运行</h3>
+          <div class="stat-row"><span class="stat-k">最近请求</span><span id="st-req" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">首字延迟</span><span id="st-ttft" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">响应耗时</span><span id="st-resp" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">Token</span><span id="st-tokens" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k">请求数</span><span id="st-reqs" class="stat-v">—</span></div>
+        </section>
+
+      </div>
+    </div>
   </main>
 
-  <!-- ══ C. 右侧状态面板（玻璃） ══ -->
-  <aside id="status-panel" class="glass-panel">
+  <!-- ══ C. 右侧内容预览（玻璃） ══
+       【做什么】显示左栏工作区或工具气泡里点开的文件内容，Markdown 渲染或纯文本。
+       【为什么存在】原来文件在中栏开标签，会把对话视图顶掉；任务执行中想看文件就得来回切。
+       现在对话始终在中栏，文件在右侧并排看。
+       【如何实现】默认 collapsed（宽度 0，不占空间）；openPreview() 打开时滑出。
+       【与谁关联】app.js openPreview()/loadDocContent()、gui/server.mjs GET /api/file。 -->
+  <aside id="preview-panel" class="glass-panel collapsed" aria-label="内容预览">
     <div class="panel-header">
-      <span class="panel-title">状态</span>
-      <span id="panel-updated" class="panel-updated"></span>
+      <span id="doc-path" class="doc-path mono"></span>
+      <span class="doc-actions">
+        <button id="btn-doc-refresh" class="icon-btn" title="重新加载" aria-label="重新加载">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
+               stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3h-3"/>
+          </svg>
+        </button>
+        <button id="btn-close-preview" class="icon-btn" title="关闭预览" aria-label="关闭预览">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </span>
     </div>
-    <div class="panel-scroll">
-
-      <!-- 模型 -->
-      <section class="status-card">
-        <h3 class="status-card-title">模型</h3>
-        <div class="stat-row"><span class="stat-k">当前模型</span><span id="st-model" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">连接</span><span id="st-conn" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">Base URL</span><span id="st-base" class="stat-v mono">—</span></div>
-        <div class="stat-row"><span class="stat-k">上下文窗口</span><span id="st-window" class="stat-v">—</span></div>
-      </section>
-
-      <!-- 任务 -->
-      <section class="status-card">
-        <h3 class="status-card-title">任务</h3>
-        <div class="stat-row"><span class="stat-k">状态</span><span id="st-task-state" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">步骤</span><span id="st-step" class="stat-v">—</span></div>
-        <div class="stat-progress"><div id="st-progress" class="stat-progress-fill"></div></div>
-        <div class="stat-row"><span class="stat-k">当前工具</span><span id="st-tool" class="stat-v mono">—</span></div>
-        <div class="stat-row"><span class="stat-k">耗时</span><span id="st-duration" class="stat-v">—</span></div>
-        <div class="stat-row" id="row-waiting" hidden><span class="stat-k">等待原因</span><span id="st-waiting" class="stat-v">—</span></div>
-        <div class="stat-goal"><span class="stat-k">目标</span><p id="st-goal" class="goal-text">—</p></div>
-      </section>
-
-      <!-- 上下文 -->
-      <section class="status-card">
-        <h3 class="status-card-title">上下文</h3>
-        <div class="stat-row"><span class="stat-k">已用</span><span id="st-ctx-used" class="stat-v">—</span></div>
-        <div class="stat-progress"><div id="st-ctx-bar" class="stat-progress-fill accent"></div></div>
-        <div class="stat-row"><span class="stat-k">预算</span><span id="st-ctx-budget" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">消息数</span><span id="st-ctx-msgs" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">裁剪</span><span id="st-ctx-trim" class="stat-v">—</span></div>
-      </section>
-
-      <!-- 运行时 -->
-      <section class="status-card">
-        <h3 class="status-card-title">运行</h3>
-        <div class="stat-row"><span class="stat-k">最近请求</span><span id="st-req" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">首字延迟</span><span id="st-ttft" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">响应耗时</span><span id="st-resp" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">Token</span><span id="st-tokens" class="stat-v">—</span></div>
-        <div class="stat-row"><span class="stat-k">请求数</span><span id="st-reqs" class="stat-v">—</span></div>
-      </section>
-
+    <div id="doc-content" class="doc-content markdown-body">
+      <div class="doc-empty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>
     </div>
   </aside>
 </div>
