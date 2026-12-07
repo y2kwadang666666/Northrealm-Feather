@@ -29,19 +29,17 @@
 
 <div align="center">
 
-### 如果你想找到一款，小而干净的，纯净又快的绿色 agent，那就来试试灵羽吧。
-
-*If you want a small, clean, pure and fast portable agent — come and try Feather.*
+## If you want a small, clean, pure and fast portable agent — come and try Feather.
 
 </div>
 
 ## Screenshots
 
-| 干净的新对话 · New chat | 对话 · Conversation |
+| New chat | Conversation |
 |---|---|
 | ![New chat](docs/screenshots/en/01-new-chat.png) | ![Conversation](docs/screenshots/en/02-conversation.png) |
 
-| 设置中心 · Settings | 模型切换 · Model switcher |
+| Settings | Model switcher |
 |---|---|
 | ![Settings](docs/screenshots/en/03-settings.png) | ![Model switcher](docs/screenshots/en/04-model-menu.png) |
 
