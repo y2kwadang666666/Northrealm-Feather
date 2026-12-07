@@ -11,6 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { ToolOutcome } from '../core/contracts.mjs';
 
 const MAX_READ_BYTES = 256 * 1024;   // 单次读取上限
 const MAX_LIST_ENTRIES = 200;
@@ -187,6 +188,103 @@ export function readToolOutput(args, ctx) {
   };
 }
 
+/**
+ * 读取用户上传的附件内容（受控入口，独立于工作区文件工具）。
+ * 【做什么】按 attachment_id + session_id 从会话附件目录读取文件正文，支持 offset/limit 分块。
+ * 【为什么存在】附件存储目录（data/sessions/<id>/attachments/）与用户工作区不是同一目录，
+ * 普通 read_file 工具被 workspace guard 限制在工作区内，无法读取附件。
+ * 此工具是"受控附件读取入口"：基于明确的 Session + Attachment ID 授权关系，
+ * 不扩大普通文件工具的任意路径权限，不允许跨会话访问。
+ * 【如何实现】
+ * - 入参：attachment_id（UUID）、session_id（会话 ID）、offset/limit（可选，分块读取）
+ * - 校验：session_id 必须真实存在（meta.json）；attachment_id 必须在该 session 的
+ *   attachment.add 事件中登记且 sessionId 匹配
+ * - 读取：从 data/sessions/<session_id>/attachments/<storedName> 读取
+ * - 安全：realpath 校验防符号链接逃逸；storedName 必须是普通文件名（无路径分隔符）
+ * - 返回：附件文件名、MIME、大小、本次读取范围、正文（默认 8000 字符，上限 50000）
+ * 【与谁关联】被 registerAttachmentTool 注册；依赖会话目录结构（meta.json + events.jsonl + attachments/）
+ * 【不可破坏的约定】
+ * - 不允许跨会话读取（attachment 必须属于指定的 session_id）
+ * - 不允许绕过 session 直接按 storedName 读取
+ * - 不暴露附件目录的绝对路径给模型（只返回相对文件名）
+ */
+export function readAttachment(args, ctx) {
+  const dataDir = ctx.dataDir; // 由 registry 注入（storage 根目录）
+  if (!dataDir) return { outcome: ToolOutcome.FAILED, error: 'attachment store not configured', content: '当前环境未启用附件存储。' };
+  const attachmentId = String(args.attachment_id ?? '');
+  const sessionId = String(args.session_id ?? '');
+  if (!attachmentId || !sessionId) {
+    return { outcome: ToolOutcome.FAILED, error: 'missing required args', content: '参数错误：attachment_id 和 session_id 都必填。' };
+  }
+  // 会话目录合法性（拒绝路径穿越）
+  if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) {
+    return { outcome: ToolOutcome.FAILED, error: 'invalid session id', content: '拒绝：非法会话 ID。' };
+  }
+  const sessDir = path.join(dataDir, 'sessions', sessionId);
+  if (!fs.existsSync(path.join(sessDir, 'meta.json'))) {
+    return { outcome: ToolOutcome.FAILED, error: 'session not found', content: `会话不存在：${sessionId}` };
+  }
+  // 从事件日志找 attachment.add（必须属于本 session）
+  // §NRF-WO-010-B 修复：跨会话隔离。
+  // attachment.add 事件的 sessionId 必须与请求的 sessionId 严格相等，
+  // 防止同一 attachment_id 在不同会话中被误读。
+  const eventsFile = path.join(sessDir, 'events.jsonl');
+  if (!fs.existsSync(eventsFile)) {
+    return { outcome: ToolOutcome.FAILED, error: 'no events', content: '会话没有事件日志，找不到附件记录。' };
+  }
+  let found = null;
+  try {
+    const lines = fs.readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean);
+    for (const ln of lines) {
+      let ev;
+      try { ev = JSON.parse(ln); } catch { continue; }
+      if (ev.type === 'attachment.add' && ev.data?.attachment?.id === attachmentId &&
+          ev.data.attachment.sessionId === sessionId) {
+        found = ev.data.attachment;
+        break;
+      }
+    }
+  } catch { /* 读取失败 */ }
+  if (!found) {
+    return { outcome: ToolOutcome.FAILED, error: 'attachment not found', content: '该会话中找不到此附件（ID 不匹配或属于其他会话）。' };
+  }
+  // 路径校验 + realpath 防逃逸
+  const storedName = found.storedName;
+  if (!storedName || storedName.includes('/') || storedName.includes('\\') || storedName.includes('..')) {
+    return { outcome: ToolOutcome.FAILED, error: 'invalid stored name', content: '拒绝：附件存储名非法。' };
+  }
+  const attachDir = path.join(sessDir, 'attachments');
+  const filePath = path.join(attachDir, storedName);
+  if (!fs.existsSync(filePath)) {
+    return { outcome: ToolOutcome.FAILED, error: 'file missing', content: '附件文件在磁盘上不存在（可能已被清理）。' };
+  }
+  try {
+    const realAttach = fs.realpathSync(attachDir);
+    const realFile = fs.realpathSync(filePath);
+    if (!realFile.startsWith(realAttach + path.sep)) {
+      return { outcome: ToolOutcome.FAILED, error: 'path escape', content: '拒绝：附件路径逃逸出会话目录。' };
+    }
+  } catch (e) {
+    return { outcome: ToolOutcome.FAILED, error: 'path verification failed', content: `路径校验失败：${e.message}` };
+  }
+  // 读取 + 分块
+  const buf = fs.readFileSync(filePath);
+  if (buf.length > 10 * 1024 * 1024) {
+    return { outcome: ToolOutcome.FAILED, error: 'file too large', content: '附件过大（>10MB），无法读取。' };
+  }
+  const fullText = buf.toString('utf8');
+  const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
+  const limit = Math.min(Number.isInteger(args.limit) ? args.limit : 8000, 50000);
+  const chunk = fullText.slice(offset, offset + limit);
+  const totalLen = fullText.length;
+  const remaining = totalLen - (offset + chunk.length);
+  return {
+    content: `附件：${found.filename} (${found.mime}, ${buf.length} 字节)\n读取范围：字符 ${offset}-${offset + chunk.length} / 共 ${totalLen}` +
+      (remaining > 0 ? `\n（继续读取请用 offset=${offset + chunk.length}）` : '') +
+      `\n---\n${chunk}`,
+  };
+}
+
 /** 统一注册 */
 export function registerFsTools(registry) {
   registry.register({
@@ -284,5 +382,23 @@ export function registerFsTools(registry) {
     sideEffect: false,
     timeoutMs: 15000,
     handler: readToolOutput,
+  });
+
+  registry.register({
+    name: 'read_attachment',
+    description: '读取用户上传的附件文件内容。传 attachment_id 和 session_id，offset/limit 可选（大文件分块读取）。用于查看用户附带的文档、代码、数据文件。',
+    parameters: {
+      type: 'object',
+      properties: {
+        attachment_id: { type: 'string', description: '附件 UUID（来自对话中的附件元数据）' },
+        session_id: { type: 'string', description: '附件所属会话 ID' },
+        offset: { type: 'integer', description: '起始字符偏移，默认 0' },
+        limit: { type: 'integer', description: '最多读取字符数，默认 8000，上限 50000' },
+      },
+      required: ['attachment_id', 'session_id'],
+    },
+    sideEffect: false,
+    timeoutMs: 15000,
+    handler: readAttachment,
   });
 }
