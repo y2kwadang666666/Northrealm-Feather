@@ -48,21 +48,59 @@ function classifyNetworkError(e) {
  * - 不含图片的消息绝不改为数组（保持 KV Cache 前缀稳定）。
  * - base64 数据必须来自已校验的附件，不接受任意 URL。
  */
-export function toOpenAIMessages(messages) {
+/**
+ * §NRF-WO-010-C 注意力控制：只展开最近一轮的图片，历史图片降级为文本引用。
+ * 【为什么】每轮重复发送所有历史图片 base64 会无意义消耗大量 token 和带宽，
+ * 且图片内容不变（同一文件）。模型在第一轮已"看到"图片，后续轮次
+ * 通过文本引用即可关联。如果当前任务仍需视觉证据，模型可通过
+ * read_attachment 工具重新获取。
+ */
+export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
+  // 找到最后一个含图片附件的 user 消息索引
+  let lastImgIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user' && Array.isArray(messages[i].attachments) &&
+        messages[i].attachments.some((a) => a.isImage && a.base64)) {
+      lastImgIdx = i;
+      break;
+    }
+  }
+  if (lastImgIdx < 0) return messages; // 无图片，原样返回
+
+  // 计算需要展开图片的索引范围（最近 recentImageTurns 个含图片的 user 消息）
+  const imgMsgIdxs = [];
+  for (let i = lastImgIdx; i >= 0 && imgMsgIdxs.length < recentImageTurns; i--) {
+    if (messages[i].role === 'user' && Array.isArray(messages[i].attachments) &&
+        messages[i].attachments.some((a) => a.isImage && a.base64)) {
+      imgMsgIdxs.push(i);
+    }
+  }
+  const expandSet = new Set(imgMsgIdxs);
+
   let changed = false;
-  const out = messages.map((m) => {
+  const out = messages.map((m, idx) => {
     if (m.role !== 'user' || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
     const imgs = m.attachments.filter((a) => a.isImage && a.base64);
     if (imgs.length === 0) return m;
-    changed = true;
-    const content = [
-      { type: 'text', text: m.content || '' },
-      ...imgs.map((a) => ({
-        type: 'image_url',
-        image_url: { url: `data:${a.mime};base64,${a.base64}` },
-      })),
-    ];
-    return { role: m.role, content };
+
+    if (expandSet.has(idx)) {
+      // 最近轮次：完整展开 image_url
+      changed = true;
+      const content = [
+        { type: 'text', text: m.content || '' },
+        ...imgs.map((a) => ({
+          type: 'image_url',
+          image_url: { url: `data:${a.mime};base64,${a.base64}` },
+        })),
+      ];
+      return { role: m.role, content };
+    } else {
+      // 历史轮次：降级为文本引用（保留文件名，不发送 base64）
+      changed = true;
+      const refs = imgs.map((a) => `[历史图片: ${a.filename || a.id} (${a.mime})]`);
+      const text = (m.content || '') + '\n' + refs.join('\n');
+      return { role: m.role, content: text };
+    }
   });
   return changed ? out : messages;
 }
@@ -104,7 +142,8 @@ export async function chatStream({
   const url = `${baseURL.replace(/\/+$/, '')}/chat/completions`;
 
   // 多模态转换：仅当 visionEnabled 且消息含图片附件时，展开为 content 数组
-  const apiMessages = visionEnabled ? toOpenAIMessages(messages) : messages;
+  // §NRF-WO-010-C：只展开最近一轮图片，历史图片降级为文本引用（控制 token 消耗）
+  const apiMessages = visionEnabled ? toOpenAIMessages(messages, { recentImageTurns: 1 }) : messages;
 
   const body = {
     model,
