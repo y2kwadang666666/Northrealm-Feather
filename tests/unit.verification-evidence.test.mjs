@@ -99,3 +99,98 @@ describe('验证证据判定（§8-E：退出码 0 ≠ 任务完成）', () => {
     assert.equal(r.passed, false, '最新一条是 ls，不应沿用更早那次测试的结论');
   });
 });
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-B §3.2：完成证据的"保守识别"边界
+// 【为什么必须锁死】判据只要稍宽，"验证已通过请收尾"就会误触发，
+// 把尚未完成的任务草草结束。以下每条都是可复现的误判路径。
+// ───────────────────────────────────────────────────────────
+describe('[§3.2] 完成证据保守识别', () => {
+  test('echo 打印 "14 passed" → 不构成验证通过（命令不是测试类）', () => {
+    const r = extractLastVerification(msgsWith('echo "14 passed"', '14 passed', 0));
+    assert.equal(r.passed, false);
+  });
+
+  test('cat 日志（正文含历史 "14 passed"）→ 不构成验证通过', () => {
+    const r = extractLastVerification(msgsWith('cat build.log', 'old run: 14 passed\nnow broken', 0));
+    assert.equal(r.passed, false, '日志正文里的历史通过记录不得冒充当前验证结论');
+  });
+
+  test('node -e 打印 "4 passed" → 不构成验证通过', () => {
+    const r = extractLastVerification(msgsWith('node -e print', '4 passed', 0));
+    assert.equal(r.passed, false);
+  });
+
+  test('"0 passed, 0 failed" → 不构成验证通过（一个用例都没跑）', () => {
+    const r = extractLastVerification(msgsWith('node test/x.js', '0 passed, 0 failed', 0));
+    assert.equal(r.passed, false, '零通过计数不表示验证成功');
+  });
+
+  test('测试命令真实全绿 → 判定通过', () => {
+    const r = extractLastVerification(msgsWith('node test/x.js', '14 passed, 0 failed', 0));
+    assert.equal(r.passed, true);
+  });
+
+  test('命令路径含 test/ 也能被识别为测试命令', () => {
+    const r = extractLastVerification(msgsWith('node test/run-all.js', '11 passed, 0 failed', 0));
+    assert.equal(r.passed, true, 'run-all.js 属于测试命令');
+  });
+
+  test('含子串但不是测试命令（latest/contest）→ 不误判', () => {
+    const r1 = extractLastVerification(msgsWith('cat latest.md', '3 passed', 0));
+    assert.equal(r1.passed, false);
+    const r2 = extractLastVerification(msgsWith('cat contest.txt', '3 passed', 0));
+    assert.equal(r2.passed, false);
+  });
+
+  test('测试输出被截断（只有半行）→ 保守判 false', () => {
+    const r = extractLastVerification(msgsWith('node test/x.js', '12 pas', 0));
+    assert.equal(r.passed, false);
+  });
+});
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-B §3.3：验证结果的保守失效
+// 【为什么需要】"测试通过"只在"此后没有改动"时才算当前证据。
+// 模型常常改完代码忘了重跑测试；若 Harness 仍拿旧的通过结果提示收尾，
+// 会让未验证的改动被当作已验证（§3.4 禁止）。
+// ───────────────────────────────────────────────────────────
+describe('[§3.3] 验证结果保守失效', () => {
+  test('测试通过后又改文件 → 该结果不再作为当前通过证据', () => {
+    const msgs = [
+      ...msgsWith('node test/run-all.js', '11 passed, 0 failed', 0),
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'w1', type: 'function', function: { name: 'edit_file', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'w1', content: '已修改 a.js' },
+    ];
+    const r = extractLastVerification(msgs);
+    assert.equal(r.passed, false, '改过文件后，旧测试结果不代表当前状态');
+    assert.equal(r.stale, true, '应标记为已失效，便于上层观测');
+  });
+
+  test('测试通过后没有任何写入 → 仍视为有效证据', () => {
+    const msgs = [
+      ...msgsWith('node test/run-all.js', '11 passed, 0 failed', 0),
+      { role: 'assistant', content: '', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'r1', content: 'body' },
+    ];
+    const r = extractLastVerification(msgs);
+    assert.equal(r.passed, true, '纯只读复查不影响已验证结论');
+    assert.equal(r.stale, false);
+  });
+
+  test('改文件后又重新跑测试且全绿 → 以最新一次为准', () => {
+    const msgs = [
+      ...msgsWith('node test/run-all.js', '11 passed, 0 failed', 0),
+      { role: 'assistant', content: '', tool_calls: [{ id: 'w1', type: 'function', function: { name: 'write_file', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'w1', content: 'ok' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c2', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node test/run-all.js' }) } }] },
+      { role: 'tool', tool_call_id: 'c2', content: '命令：node test/run-all.js\n退出码：0\n--- stdout ---\n11 passed, 0 failed' },
+    ];
+    const r = extractLastVerification(msgs);
+    assert.equal(r.passed, true, '重新验证通过应恢复有效状态');
+  });
+});

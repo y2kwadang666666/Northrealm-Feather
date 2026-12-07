@@ -204,3 +204,54 @@ describe('[§7] 错误反馈质量', () => {
     assert.ok(values.length >= 3, `应有多种结果状态，实际 ${values.join(',')}`);
   });
 });
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-B §7.1-C：错误信息必须真正进入下一次模型请求
+// 【为什么单独验证】"工具安全拒绝了错误"（B 层）与"模型能据此恢复"（C/D/E 层）
+// 是两件事。中间的必要条件是：错误内容必须留在会话历史里，并出现在后续请求中。
+// 若错误只是被丢弃或只在事件日志里，模型永远看不到，恢复就无从谈起。
+// ───────────────────────────────────────────────────────────
+describe('[§7.1-C] 错误反馈进入请求', async () => {
+  const { buildContext } = await import('../core/context.mjs');
+
+  test('工具错误内容会被保留并进入 buildContext 产出的请求', async () => {
+    const msgs = [
+      { role: 'user', content: '修复 src/helper.js' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/helper.js' }) } }],
+      },
+      { role: 'tool', tool_call_id: 'c1', content: '文件不存在：src/helper.js' },
+    ];
+    const r = await buildContext({
+      systemPrompt: 'sys', toolDefs: [], goal: '修复 src/helper.js',
+      messages: msgs, contextWindow: 16384, maxOutputTokens: 1024,
+    });
+    const joined = r.messages.map((m) => String(m.content ?? '')).join('\n');
+    assert.match(joined, /文件不存在/, '错误反馈必须出现在发给模型的请求里，否则模型无法自我纠正');
+  });
+
+  test('错误消息与触发它的调用保持配对（协议不破）', async () => {
+    const msgs = [
+      { role: 'user', content: 'x' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'c9', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'c9', content: '参数错误：max_lines 应为 integer。请修正后重试。' },
+    ];
+    const r = await buildContext({
+      systemPrompt: 'sys', toolDefs: [], goal: 'x',
+      messages: msgs, contextWindow: 16384, maxOutputTokens: 1024,
+    });
+    const callIds = new Set();
+    const resultIds = new Set();
+    for (const m of r.messages) {
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls)) for (const tc of m.tool_calls) callIds.add(tc.id);
+      if (m.role === 'tool') resultIds.add(m.tool_call_id);
+    }
+    for (const id of resultIds) assert.ok(callIds.has(id), `工具结果 ${id} 缺少对应调用（协议破损）`);
+  });
+});

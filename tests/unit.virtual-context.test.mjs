@@ -216,9 +216,9 @@ test('H05 清单带结构化标记且声明不是新指令（历史结果不得�
 // ── H10：文件变化后，旧验证证据不得被当成当前证据（提取函数只看"最新一次"） ──
 test('H10 完成证据取最近一次命令结果（旧结果不会冒充当前结论）', () => {
   const msgs = [
-    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node t.js' }) } }] },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node test/t.js' }) } }] },
     { role: 'tool', tool_call_id: 'c1', content: '退出码：1\n\n--- stdout ---\n3 passed, 1 failed' },
-    { role: 'assistant', content: null, tool_calls: [{ id: 'c2', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node t.js' }) } }] },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c2', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node test/t.js' }) } }] },
     { role: 'tool', tool_call_id: 'c2', content: '退出码：0\n\n--- stdout ---\n4 passed, 0 failed' },
   ];
   // 通过 buildContext 暴露的 extractLastVerification 行为间接验证（最近一条为准）
