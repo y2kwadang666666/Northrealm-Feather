@@ -85,6 +85,18 @@ export function estimateMessage(msg) {
       est += estimateText(JSON.stringify({ name: tc?.function?.name, args: tc?.function?.arguments })).tokens;
     }
   }
+  // §NRF-WO-010-B 多模态预算：图片附件的 token 开销远大于文本
+  // OpenAI 兼容 API 中，一张 1024x1024 图片约 765 token（低分辨率）~ 1290 token（高分辨率）
+  // 保守估算：每张图 1000 token
+  if (Array.isArray(msg.attachments)) {
+    for (const att of msg.attachments) {
+      if (att.isImage && att.base64) {
+        // base64 数据长度 / 4 ≈ 原始字节数；图片约 1 token per 1KB（保守）
+        const bytes = Math.ceil((att.base64.length * 3) / 4);
+        est += Math.max(1000, Math.ceil(bytes / 1024));
+      }
+    }
+  }
   return est + 4;
 }
 
