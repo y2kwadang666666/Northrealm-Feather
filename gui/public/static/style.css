@@ -296,6 +296,16 @@ body {
 #sidebar.collapsed::after { display: none; }
 body.sidebar-collapsed .menu-btn { display: flex; }
 
+/* 拖动调整宽度期间：关掉所有 transition（否则每帧被动画插值拖慢），
+   同时锁定整页滚动，让 mousemove 的位移干净可控。 */
+body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+body.resizing *,
+body.resizing *::before,
+body.resizing *::after { transition: none !important; }
+/* 边栏收起后分隔带没有可拖的边界，直接隐藏 */
+#sidebar.collapsed ~ #divider-left { display: none; }
+#preview-panel.collapsed ~ #divider-right { display: none; }
+
 .sidebar-header {
   padding: 18px 16px 12px;
   display: flex;
@@ -579,15 +589,51 @@ body.sidebar-collapsed .menu-btn { display: flex; }
 .cap-check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
 .cap-check input[type="checkbox"] { accent-color: var(--blue); }
 .btn-pause { color: var(--warn, #f59e0b); }
-.sidebar-files { padding: 8px 12px; border-top: 1px solid var(--border); }
-.file-browse-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.file-browse-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); }
-.file-browse-list { max-height: 160px; overflow-y: auto; }
-.file-browse-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; color: var(--text); }
-.file-browse-item:hover { background: var(--bg-hover); }
-.file-browse-item .file-icon { font-size: 12px; opacity: 0.7; }
-.file-browse-item .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-browse-item .file-size { margin-left: auto; font-size: 11px; color: var(--text2); flex-shrink: 0; }
+/* ══ 活跃文件面板（左栏工作区，替代原静态目录浏览）══
+   【做什么】默认折叠成一条入口（标题 + 数量徽标 + 文件夹图标）；
+             悬停或点入口展开为列表，只列最近 3–5 个 Agent 读/写的活跃文件。
+   【为什么存在】静态目录树看不出 Agent 在巡视哪些文件；联动后读=高亮、写=闪烁+红点。
+   【如何实现】#active-files.collapsed 时列表隐藏、只露 .af-header 入口条；
+             .af-item 写入项加 .af-dirty 红点 + .af-flash 闪烁动画（1.2s）；
+             读取项 .af-name 加 .af-active 高亮。
+   【与谁关联】app.js renderActiveFiles()/trackActiveFile()/wireActiveFilesHover()。
+   【不可破坏】外层 .active-files 不参与整栏 .collapsed 收起逻辑（那是 #sidebar 层）。 */
+.active-files { padding: 8px 10px 6px; border-top: 1px solid var(--border); }
+/* 入口条：折叠态唯一可见部分 */
+.af-header { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 6px;
+  border-radius: var(--r-sm); transition: background var(--t-fast) var(--ease); }
+.af-header:hover { background: var(--bg-hover); }
+.af-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); }
+.af-count { font-size: 10px; font-weight: 600; color: var(--blue); background: var(--blue-soft);
+  border-radius: var(--r-full); padding: 0 6px; min-width: 16px; text-align: center; line-height: 16px; }
+.af-fold-icon { margin-left: auto; opacity: 0.55; }
+/* 折叠态：隐藏列表，只留入口条 */
+.active-files.collapsed .active-files-list { display: none; }
+/* 展开列表 */
+.active-files-list { margin-top: 4px; display: flex; flex-direction: column; gap: 1px; }
+.af-empty { font-size: 12px; color: var(--text2); opacity: 0.7; padding: 4px 8px; }
+/* 单个活跃文件项 */
+.af-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--r-sm);
+  cursor: grab; font-size: 13px; color: var(--text); position: relative; }
+.af-item:hover { background: var(--bg-hover); }
+.af-item:active { cursor: grabbing; }
+.af-glyph { font-family: var(--font-mono); font-size: 10px; color: var(--text2); flex-shrink: 0; width: 22px; }
+.af-parent { font-size: 11px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46%; }
+.af-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+/* 读取=高亮：名字加亮色 */
+.af-item.af-active .af-name { color: var(--blue); }
+/* 写入=红点（文件名右侧） */
+.af-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger, #e24b4a);
+  margin-left: auto; flex-shrink: 0; }
+/* 写入闪烁：短暂脉动 1.2s 后停（保留红点） */
+@keyframes af-flash {
+  0%, 100% { background: transparent; }
+  50% { background: var(--blue-soft); }
+}
+.af-item.af-flash { animation: af-flash 0.6s ease-in-out 2; }
+.af-item.af-flash .af-name { color: var(--blue); }
+/* 拖拽起点：整个活跃文件区轻微提亮，提示"正在拖一个文件" */
+.active-files.af-dragging { background: var(--bg-hover); }
 
 /* Task status strip */
 .task-status {
@@ -645,6 +691,36 @@ body.sidebar-collapsed .menu-btn { display: flex; }
   max-width: 330px;
   line-height: 1.55;
 }
+.empty-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 460px;
+}
+.empty-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--glass-card);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
+              border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.empty-chip:hover {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: rgba(61, 155, 233, 0.42);
+  transform: translateY(-1px);
+}
+[data-theme="dark"] .empty-chip { background: rgba(32, 39, 56, 0.5); }
+[data-theme="dark"] .empty-chip:hover { background: rgba(61, 155, 233, 0.16); }
 
 /* ── Bubbles ─────────────────────────────────────────────────────────── */
 .msg {
@@ -940,6 +1016,37 @@ body.sidebar-collapsed .menu-btn { display: flex; }
 }
 #preview-panel .doc-path { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 #preview-panel .doc-content { padding: 14px 18px 36px; }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   拖拽调整宽度（左栏 / 右预览栏）
+   【做什么】两侧边栏与中栏对话之间各有一条隐形分隔带，鼠标按 col-resize 左右拖动
+             即可改边栏宽度，拖完记回 localStorage，下次打开沿用。
+   【为什么存在】固定 272px / 340px 在宽屏下两侧都偏窄，用户经常想放大文件列表
+             或文件预览；拖拽是最直接、无需菜单的方式。
+   【如何实现】两条 6px 宽的全高分隔带绝对贴在 #app 左 / 右 0，z-index 盖过边栏。
+             拖动时写 CSS 变量 --sidebar-w / --preview-w 实时改宽，
+             body.resizing 关掉 transition 并锁滚动，保证跟手。
+             宽度约束：侧栏 200–460，预览 240–640，防拖成 0 或吞掉中栏。
+   【与谁关联】app.js initResizeHandles()；变量 --sidebar-w / --preview-w。
+   ═══════════════════════════════════════════════════════════════════════ */
+.divider-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 40;
+  background: transparent;
+  transition: background var(--t-fast, 140ms) var(--ease);
+}
+/* 左栏分隔带贴在 #app 左缘（侧栏右边界）；右预览分隔带贴在右缘（预览左边界） */
+#divider-left  { left: 0; }
+#divider-right { right: 0; }
+/* 悬停 / 按下时透出淡蓝条，提示"这里可拖" */
+.divider-handle:hover,
+.divider-handle.dragging {
+  background: color-mix(in srgb, var(--blue, #2f6bff) 35%, transparent);
+}
 
 /* ── 底部状态条（常驻一行） ─────────────────────────────────────────
    【做什么】把原 300px 竖栏里的 18 行字段压成一行关键数字。
@@ -2028,14 +2135,10 @@ body.sidebar-collapsed .menu-btn { display: flex; }
 }
 
 /* ── 预览栏把手 ─────────────────────────────────────────────────────
-   与左栏 #btn-collapse 使用同一套 .icon-btn 规格（透明底、30x30、圆角 9px），
-   不再自造圆形毛玻璃样式，避免同一动作两种外观。
-   定位：30px 宽的按钮右移 -15px，使圆心正好落在 #main 右边缘（= 分界线）上。 */
+   放在顶栏 #chat-header-right 内、"已连接"右侧（普通 flex 子项，不再绝对定位骑线）。
+   与左栏 #btn-collapse 同一套 .icon-btn 规格（透明底、30x30、圆角 9px），
+   避免同一动作两种外观。 */
 .panel-handle {
-  position: absolute;
-  right: -15px;
-  top: 16px;
-  z-index: 40;
+  /* 继承 .icon-btn 的 30x30 / 透明底 / 圆角，仅在此补充 flex 布局下的对齐 */
+  flex-shrink: 0;
 }
-/* 预览栏收起后 #main 占满，把手改贴窗口右缘，避免溢出窗口产生横向滚动 */
-body.preview-collapsed .panel-handle { right: 3px; }

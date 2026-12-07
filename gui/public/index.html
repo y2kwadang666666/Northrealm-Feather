@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Northrealm Feather</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23007aff'/%3E%3Ctext x='16' y='23' font-size='19' font-weight='700' text-anchor='middle' fill='%23fff' font-family='-apple-system,Segoe UI,sans-serif'%3EF%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23007aff'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M25 14.5a6 6 0 0 0-8.49-8.49L8 15v8h8.5z'/%3E%3Cline x1='20' y1='10' x2='6' y2='24'/%3E%3Cline x1='21.5' y1='18' x2='11' y2='18'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
 <!-- 背景光影层（纯装饰，不承载语义） -->
@@ -22,9 +22,11 @@
     <div class="sidebar-header">
       <div class="sidebar-brand">
         <div class="brand-mark">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-            <path d="M12 2c3 4.5 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-6.5 6-11z"
-                  fill="currentColor" opacity=".92"/>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/>
+            <line x1="16" y1="8" x2="2" y2="22"/>
+            <line x1="17.5" y1="15" x2="9" y2="15"/>
           </svg>
         </div>
         <div class="brand-text">
@@ -56,16 +58,24 @@
       <div id="session-list" class="session-list"></div>
     </div>
 
-    <div class="sidebar-files">
-      <div class="file-browse-header">
-        <span class="file-browse-title" id="file-browse-title">工作区</span>
-        <button id="btn-browse-files" class="icon-btn" title="Browse workspace files" aria-label="Browse files">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 4h5l1.5 2H14v7H2z"/><path d="M2 4V2h5l1.5 2"/>
-          </svg>
-        </button>
+    <!-- ══ 活跃文件面板（替代原静态目录浏览）══
+         【做什么】左栏工作区区块：默认折叠成一条入口（"活跃文件" + 数量徽标 + 文件夹图标），
+                  鼠标悬停或点入口展开为完整列表。
+         【为什么存在】原"一次一层目录"是静态死树，看不出 Agent 在巡视哪些文件；
+                  改为只列最近被 Agent 读/写的 3–5 个活跃文件（基于注意力展示）。
+         【联动】Agent read_file → 文件高亮出现；write_file 成功 → 闪烁 + 红点。
+         【交互】点击文件=右栏预览；文件项可拖进底部聊天框=预填"审阅此文件"。
+         【不可破坏】不改动整栏 .collapsed 收起 / 拖拽调宽 / 会话列表 / 设置 / 状态条。 -->
+    <div id="active-files" class="active-files collapsed">
+      <div id="af-header" class="af-header" title="悬停展开活跃文件">
+        <span class="af-title">活跃文件</span>
+        <span id="af-count" class="af-count" hidden>0</span>
+        <svg class="af-fold-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
+             stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 4h5l1.5 2H14v7H2z"/><path d="M2 4V2h5l1.5 2"/>
+        </svg>
       </div>
-      <div id="file-browse-list" class="file-browse-list"></div>
+      <div id="active-files-list" class="active-files-list"></div>
     </div>
 
     <div class="sidebar-footer">
@@ -89,6 +99,9 @@
     </div>
   </aside>
 
+  <!-- 左栏拖拽分隔带：绝对贴在 #app 左缘（侧栏右边界），col-resize 左右拖改 --sidebar-w -->
+  <div id="divider-left" class="divider-handle" role="separator" aria-orientation="vertical" aria-label="拖动调整左侧栏宽度" title="拖动调整左侧栏宽度"></div>
+
   <!-- ══ B. 中央工作区 ══ -->
   <main id="main">
     <header id="chat-header" class="glass-bar">
@@ -103,6 +116,11 @@
       </div>
       <div class="chat-header-right">
         <span id="conn-status-main" class="conn-status"><span class="led"></span><span class="conn-text"></span></span>
+        <!-- 预览栏把手：放在顶栏右上角"已连接"右侧，与左栏 #btn-collapse 同一规格 -->
+        <button id="btn-toggle-panel" class="icon-btn panel-handle" title="收起预览栏" aria-label="收起预览栏">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round"><path d="M10 3L5 8l5 5"/></svg>
+        </button>
       </div>
     </header>
 
@@ -188,17 +206,6 @@
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l5-5 5 5"/></svg>
       </button>
     </div>
-
-    <!-- ══ 预览栏把手 ══
-         【做什么】贴在 #main 右边缘的圆形三角：展开时朝左（收起预览栏），收起时朝右（展开）。
-         【为什么存在】原来放在顶栏"已连接"右边，与它控制的面板（右侧）隔着整个对话区，
-         位置和动作对不上；放在分界线上才符合"这根线管这块板"。
-         【如何实现】绝对定位在 #main 右边缘：#main 紧邻预览栏，展开时右边缘即分界线，
-         预览栏收起后 #main 占满、右边缘即窗口右缘，按钮自动跟到窗口边上。 -->
-    <button id="btn-toggle-panel" class="icon-btn panel-handle" title="收起预览栏" aria-label="收起预览栏">
-      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"
-           stroke-linecap="round" stroke-linejoin="round"><path d="M10 3L5 8l5 5"/></svg>
-    </button>
 
     <!-- ══ 状态详情浮层（向上弹出，覆盖对话区底部，不改变布局高度） ══ -->
     <div id="status-popover" class="status-popover hidden" role="dialog" aria-label="状态详情">
@@ -288,6 +295,9 @@
       <span id="pv-act-feedback" class="pv-act-feedback"></span>
     </div>
   </aside>
+
+  <!-- 右预览栏拖拽分隔带：绝对贴在 #app 右缘（预览左边界），col-resize 左右拖改 --preview-w -->
+  <div id="divider-right" class="divider-handle" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧预览栏宽度" title="拖动调整右侧预览栏宽度"></div>
 </div>
 
 <!-- ══ D. 设置抽屉（玻璃） ══ -->
@@ -409,6 +419,6 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>
