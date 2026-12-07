@@ -23,6 +23,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
+</div>
+
 ---
 
 北境灵羽是一个独立研发、轻量、资源高效的通用 **Agent Harness**，针对本地模型与受限计算环境优化——有限显存、量化权重、小 KV Cache、8K–32K 上下文窗口。同时它完全模型无关：对接任何 OpenAI 兼容端点，无论是本地推理服务还是云端 API。
@@ -98,7 +100,7 @@ gui/server.mjs               网页聊天界面（HTTP + SSE），复用同一 A
     storage/session.mjs      会话持久化（事件日志 + 产物）
   core/task.mjs              任务分层（隔离上下文的子任务）
   runtime/paths.mjs          工作空间路径守卫（Fail-Closed）
-  runtime/policy.mjs         命令权限策略（deny-list，Fail-Closed）
+  runtime/policy.mjs         命令权限策略（deny-list，执行前拦截已知危险命令）
   runtime/model-config.mjs   模型配置（多端点，CLI/GUI 共享）
   runtime/model-health.mjs   模型服务可用性与恢复监测
 ```

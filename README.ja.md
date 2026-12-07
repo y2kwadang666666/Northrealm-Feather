@@ -52,16 +52,23 @@ Start.cmd log <セッションID>           # セッションのイベントロ�
 
 ### 設定
 
-`config/feather.json` を編集します：
+`config/feather.json` を編集します。複数のモデルエンドポイントを定義して実行時に選択できます：
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // モデル名。モデルサービスが報告する値に従います
-  "baseURL": "http://127.0.0.1:11434/v1",   // 任意の OpenAI 互換エンドポイント
-  "contextWindow": 32768,              // Harness が対象とする論理コンテキストウィンドウ
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // タスクあたりのステップ予算
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",              // "models" の現在アクティブな項目
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // 任意の OpenAI 互換エンドポイント
+      "modelId": "qwen3-8b",       // モデル名。モデルサービスが報告する値に従います
+      "contextWindow": 32768,      // Harness が対象とする論理コンテキストウィンドウ
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                    // タスクあたりのステップ予算
+  "language": "auto"                 // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 エントリポイント：run / resume / chat / se
     storage/session.mjs      セッション永続化（イベントログ + 成果物）
   core/task.mjs              タスク分割（分離コンテキストのサブタスク）
   runtime/paths.mjs          ワークスペースパスガード（Fail-Closed）
-  runtime/policy.mjs         コマンド許可ポリシー（deny-list、Fail-Closed）
+  runtime/policy.mjs         コマンド許可ポリシー（deny-list、実行前ガード）
 ```
 
 完全なモジュール契約——状態、データ形状、エラーセマンティクス、コンテキスト階層ルール——は [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md) を参照してください。

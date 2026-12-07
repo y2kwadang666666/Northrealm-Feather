@@ -52,16 +52,23 @@ Start.cmd log <id-sesión>              # inspecciona el registro de eventos de 
 
 ### Configuración
 
-Edita `config/feather.json`:
+Edita `config/feather.json`. Puedes definir varios endpoints de modelo y seleccionar uno en tiempo de ejecución:
 
 ```jsonc
 {
-  "model": "qwen3-8b",        // nombre del modelo, tal como lo reporta tu servicio de modelos
-  "baseURL": "http://127.0.0.1:11434/v1",   // cualquier endpoint compatible con OpenAI
-  "contextWindow": 32768,     // ventana de contexto lógica que apunta el harness
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,             // presupuesto de pasos por tarea
-  "language": "auto"          // "zh" | "en" | "auto"
+  "activeModel": "local",      // entrada actualmente activa en "models"
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // cualquier endpoint compatible con OpenAI
+      "modelId": "qwen3-8b",       // nombre del modelo, tal como lo reporta tu servicio
+      "contextWindow": 32768,      // ventana de contexto lógica que apunta el harness
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,              // presupuesto de pasos por tarea
+  "language": "auto"           // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 punto de entrada: run / resume / chat / sessions / 
     storage/session.mjs      persistencia de sesión (registro de eventos + artefactos)
   core/task.mjs              delegación de tareas (subtareas en contextos aislados)
   runtime/paths.mjs          guardián de rutas del espacio de trabajo (fail-closed)
-  runtime/policy.mjs         política de permisos de comandos (deny-list, fail-closed)
+  runtime/policy.mjs         política de permisos de comandos (deny-list, guarda pre-ejecución)
 ```
 
 Los contratos completos de los módulos — estados, formas de datos, semántica de errores y reglas de capa de contexto — están documentados en [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).

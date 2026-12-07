@@ -52,16 +52,23 @@ Start.cmd log <id-session>             # consulter le journal d'événements d'u
 
 ### Configuration
 
-Modifiez `config/feather.json` :
+Modifiez `config/feather.json`. Vous pouvez définir plusieurs endpoints de modèles et en sélectionner un à l'exécution :
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // nom du modèle, tel que signalé par votre service de modèle
-  "baseURL": "http://127.0.0.1:11434/v1",   // tout endpoint compatible OpenAI
-  "contextWindow": 32768,              // fenêtre de contexte logique visée par le harness
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // budget de pas par tâche
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",              // entrée actuellement active dans "models"
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // tout endpoint compatible OpenAI
+      "modelId": "qwen3-8b",       // nom du modèle, tel que signalé par votre service
+      "contextWindow": 32768,      // fenêtre de contexte logique visée par le harness
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                    // budget de pas par tâche
+  "language": "auto"                 // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 point d'entrée : run / resume / chat / sessions / 
     storage/session.mjs      persistance des sessions (journal d'événements + artefacts)
   core/task.mjs              hiérarchie des tâches (sous-tâches en contexte isolé)
   runtime/paths.mjs          garde des chemins de l'espace de travail (fermeture en cas d'échec)
-  runtime/policy.mjs         politique d'autorisation des commandes (liste de refus, fermeture en cas d'échec)
+  runtime/policy.mjs         politique d'autorisation des commandes (liste de refus, garde pré-exécution)
 ```
 
 Les contrats complets des modules — états, formes de données, sémantique des erreurs et règles de stratification du contexte — sont documentés dans [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).

@@ -52,16 +52,23 @@ Start.cmd log <session-id>             # das Ereignislog einer Sitzung prüfen
 
 ### Konfiguration
 
-Bearbeite `config/feather.json`:
+Bearbeite `config/feather.json`. Du kannst mehrere Modell-Endpoints definieren und zur Laufzeit auswählen:
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // Modellname, so wie er von deinem Modell-Service gemeldet wird
-  "baseURL": "http://127.0.0.1:11434/v1",   // jeder OpenAI-kompatible Endpoint
-  "contextWindow": 32768,              // logisches Kontextfenster, das das Harness anspeist
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // Schritt-Budget pro Aufgabe
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",              // aktuell aktiver Eintrag in "models"
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // jeder OpenAI-kompatible Endpoint
+      "modelId": "qwen3-8b",       // Modellname, so wie er von deinem Service gemeldet wird
+      "contextWindow": 32768,      // logisches Kontextfenster, das das Harness anspeist
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                     // Schritt-Budget pro Aufgabe
+  "language": "auto"                  // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 Einstiegspunkt: run / resume / chat / sessions / lo
     storage/session.mjs      Sitzungspersistenz (Ereignislog + Artefakte)
   core/task.mjs              Aufgaben-Hierarchie (Subtasks in isolierten Kontexten)
   runtime/paths.mjs          Arbeitsraum-Pfad-Guard (Fail-Closed)
-  runtime/policy.mjs         Befehl-Berechtigungs-Politik (Deny-List, Fail-Closed)
+  runtime/policy.mjs         Befehl-Berechtigungs-Politik (Deny-List, Vorlauf-Wache)
 ```
 
 Die vollständigen Modulverträge – Zustände, Datenformen, Fehlersemantik und die Regeln der Kontextschichtung – sind in [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md) dokumentiert.
