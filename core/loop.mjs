@@ -672,6 +672,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           workspace: config.workspace,
           signal,
           artifactDir: session.artifactDir,
+ // §NRF-WO-016：历史工具结果召回需要本会话事件日志目录（只读、限本会话）
+          sessionDir: session.dir,
           commandPolicy: config.commandPolicy,
  // §NRF-WO-014/015：只读工具据此自动限制单次输出（模型显式指定范围时仍以其为准）
           tokenBudget: perToolBudget,
