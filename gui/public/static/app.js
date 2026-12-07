@@ -2780,6 +2780,8 @@ function setupEvents() {
   if (pvActions) pvActions.onclick = handlePreviewAction;
 
  // 底部状态条：整条可点击展开详情
+  // 注意：状态栏内部有设置按钮等交互控件，点击它们必须阻止冒泡，
+  // 否则会同时打开状态详情浮层，表现为"点一下出两个菜单"。
   if (statusBar) statusBar.onclick = toggleStatusPopover;
   const btnDocRefresh = $('#btn-doc-refresh');
   if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
@@ -2800,7 +2802,12 @@ function setupEvents() {
   };
 
  // Settings
-  $('#btn-settings').onclick = openSettings;
+  // 阻止冒泡：设置按钮位于状态栏内，不拦截会连带触发 toggleStatusPopover，
+  // 导致设置面板与状态浮层同时弹出（用户反馈"点一下出 2 个菜单"）。
+  $('#btn-settings').onclick = (e) => {
+    e.stopPropagation();
+    openSettings();
+  };
   $('#btn-close-settings').onclick = closeSettings;
   $('#settings-overlay').onclick = (e) => {
     if (e.target === $('#settings-overlay')) closeSettings();

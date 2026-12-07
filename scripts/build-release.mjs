@@ -122,7 +122,9 @@ fs.writeFileSync(
 );
 
 step('复制启动脚本与提示');
-for (const f of ['Start.cmd', 'Start-GUI.cmd', 'Doctor.cmd']) {
+// 运行支持组件：启动 / 停止 / 诊断。新增脚本必须同时加入 release/ 与这里，
+// 否则发行包里缺少该组件（Stop-GUI 曾因未登记而未随包发布）。
+for (const f of ['Start.cmd', 'Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
   const src = path.join(repoRoot, 'release', f);
   if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
   fs.copyFileSync(src, path.join(outDir, f));
