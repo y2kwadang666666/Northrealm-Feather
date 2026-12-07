@@ -52,16 +52,23 @@ Start.cmd log <session-id>             # просмотреть журнал с�
 
 ### Конфигурация
 
-Измените `config/feather.json`:
+Измените `config/feather.json`. Вы можете определить несколько эндпоинтов моделей и выбрать один во время работы:
 
 ```jsonc
 {
-  "model": "qwen3-8b",                  // имя модели, как его сообщает ваш сервис моделей
-  "baseURL": "http://127.0.0.1:11434/v1",   // любой OpenAI-совместимый endpoint
-  "contextWindow": 32768,               // логическое окно контекста, к которому стремится обвязка
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                       // бюджет шагов на задачу
-  "language": "auto"                    // "zh" | "en" | "auto"
+  "activeModel": "local",               // текущая активная запись в "models"
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // любой OpenAI-совместимый endpoint
+      "modelId": "qwen3-8b",       // имя модели, как его сообщает ваш сервис
+      "contextWindow": 32768,      // логическое окно контекста, к которому стремится обвязка
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                     // бюджет шагов на задачу
+  "language": "auto"                  // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 точка входа: run / resume / chat / sessio
     storage/session.mjs      персистентность сессии (журнал событий + артефакты)
   core/task.mjs              делегирование задач (подзадачи в изолированном контексте)
   runtime/paths.mjs          охрана путей рабочей области (fail-closed)
-  runtime/policy.mjs         политика разрешений команд (deny-list, fail-closed)
+  runtime/policy.mjs         политика разрешений команд (deny-list, контроль перед выполнением)
 ```
 
 Полные контракты модулей — состояния, структуры данных, семантика ошибок и правила наложения контекста — описаны в [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).

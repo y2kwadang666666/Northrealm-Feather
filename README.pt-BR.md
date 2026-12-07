@@ -52,16 +52,23 @@ Start.cmd log <id-da-sessão>           # inspeciona o log de eventos de uma ses
 
 ### Configuração
 
-Edite `config/feather.json`:
+Edite `config/feather.json`. Você pode definir vários endpoints de modelo e selecionar um em tempo de execução:
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // nome do modelo, conforme reportado pelo seu serviço de modelos
-  "baseURL": "http://127.0.0.1:11434/v1",   // qualquer endpoint compatível com o OpenAI
-  "contextWindow": 32768,              // janela de contexto lógica que o harness visa
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // orçamento de passos por tarefa
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",              // entrada atualmente ativa em "models"
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // qualquer endpoint compatível com o OpenAI
+      "modelId": "qwen3-8b",       // nome do modelo, conforme reportado pelo seu serviço
+      "contextWindow": 32768,      // janela de contexto lógica que o harness visa
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                    // orçamento de passos por tarefa
+  "language": "auto"                 // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 ponto de entrada: run / resume / chat / sessions / 
     storage/session.mjs      persistência de sessão (log de eventos + artefatos)
   core/task.mjs              hierarquia de tarefas (subtarefas em contexto isolado)
   runtime/paths.mjs          guarda de caminhos do workspace (fail-closed)
-  runtime/policy.mjs         política de permissão de comandos (lista de negação, fail-closed)
+  runtime/policy.mjs         política de permissão de comandos (lista de negação, guarda pré-execução)
 ```
 
 Os contratos completos dos módulos — estados, formatos de dados, semântica de erros e as regras de camadas de contexto — estão documentados em [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).

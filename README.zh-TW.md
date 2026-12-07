@@ -52,16 +52,23 @@ Start.cmd log <工作階段號>             # 檢視工作階段事件日誌
 
 ### 設定
 
-編輯 `config/feather.json`：
+編輯 `config/feather.json`。可定義多個模型端點並在執行時選擇：
 
 ```jsonc
 {
-  "model": "qwen3-8b",                 // 模型名稱，以你的模型服務報告為準
-  "baseURL": "http://127.0.0.1:11434/v1",   // 任意 OpenAI 相容端點
-  "contextWindow": 32768,              // Harness 目標的邏輯上下文視窗
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                      // 每任務的步數預算
-  "language": "auto"                   // "zh" | "en" | "auto"
+  "activeModel": "local",              // "models" 中目前啟用的項目
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1",   // 任意 OpenAI 相容端點
+      "modelId": "qwen3-8b",       // 模型名稱，以你的模型服務報告為準
+      "contextWindow": 32768,      // Harness 目標的邏輯上下文視窗
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                    // 每任務的步數預算
+  "language": "auto"                 // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 入口：run / resume / chat / sessions / log / doc
     storage/session.mjs      工作階段持久化（事件日誌 + 產物）
   core/task.mjs              任務分層（隔離上下文的子任務）
   runtime/paths.mjs          工作區路徑護欄（Fail-Closed）
-  runtime/policy.mjs         命令權限策略（deny-list，Fail-Closed）
+  runtime/policy.mjs         命令權限策略（deny-list，執行前攔截已知危險命令）
 ```
 
 完整的模組契約——狀態、資料結構、錯誤語義與上下文分層規則——見 [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md)。

@@ -52,16 +52,23 @@ Start.cmd log <session-id>             # 세션의 이벤트 로그 검사
 
 ### 설정
 
-`config/feather.json`을 편집하세요:
+`config/feather.json`을 편집하세요. 여러 모델 엔드포인트를 정의하여 실행 중에 선택할 수 있습니다:
 
 ```jsonc
 {
-  "model": "qwen3-8b",                    // 모델 서비스에서 보고하는 모델 이름
-  "baseURL": "http://127.0.0.1:11434/v1", // 어떤 OpenAI 호환 엔드포인트
-  "contextWindow": 32768,                 // Harness가 목표하는 논리 컨텍스트 윈도우
-  "maxOutputTokens": 4096,
-  "maxSteps": 12,                         // 작업당 스텝 예산
-  "language": "auto"                      // "zh" | "en" | "auto"
+  "activeModel": "local",                // "models"에서 현재 활성화된 항목
+  "models": [
+    {
+      "name": "local",
+      "baseURL": "http://127.0.0.1:11434/v1", // 어떤 OpenAI 호환 엔드포인트
+      "modelId": "qwen3-8b",       // 모델 서비스에서 보고하는 모델 이름
+      "contextWindow": 32768,      // Harness가 목표하는 논리 컨텍스트 윈도우
+      "maxOutputTokens": 4096,
+      "timeoutMs": 120000
+    }
+  ],
+  "maxSteps": 12,                     // 작업당 스텝 예산
+  "language": "auto"                  // "zh" | "en" | "auto"
 }
 ```
 
@@ -84,7 +91,7 @@ cli/main.mjs                 진입점: run / resume / chat / sessions / log / d
     storage/session.mjs      세션 영속화(이벤트 로그 + 산출물)
   core/task.mjs              작업 위임(격리 컨텍스트의 하위 작업)
   runtime/paths.mjs          워크스페이스 경로 가드(fail-closed)
-  runtime/policy.mjs         명령 권한 정책(deny-list, fail-closed)
+  runtime/policy.mjs         명령 권한 정책(deny-list, 실행 전 가드)
 ```
 
 전체 모듈 계약 — 상태, 데이터 구조, 오류 의미론, 컨텍스트 계층 규칙 — 은 [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md)에 문서화되어 있습니다.

@@ -23,6 +23,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt-BR.md) · [Русский](README.ru.md)
 
+</div>
+
 ---
 
 Northrealm Feather is an independently engineered, lightweight, resource-efficient, general-purpose **Agent Harness**. It is optimized for local models and constrained computing environments — limited VRAM, quantized weights, small KV caches, and 8K–32K context windows — while remaining fully model-agnostic: it runs against any OpenAI-compatible endpoint, whether a local inference server or a cloud API.
@@ -98,7 +100,7 @@ gui/server.mjs               web chat interface (HTTP + SSE), reuses the same ag
     storage/session.mjs      session persistence (event log + artifacts)
   core/task.mjs              task delegation (isolated-context subtasks)
   runtime/paths.mjs          workspace path guard (fail-closed)
-  runtime/policy.mjs         command permission policy (deny-list, fail-closed)
+  runtime/policy.mjs         command permission policy (deny-list pre-execution guard)
   runtime/model-config.mjs   model configuration (multi-endpoint, CLI/GUI shared)
   runtime/model-health.mjs   model service availability monitoring and recovery
 ```
