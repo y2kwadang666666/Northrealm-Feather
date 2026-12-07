@@ -235,6 +235,40 @@ export function hasRepeatSignature(sigResultSeq) {
 }
 
 /**
+ * 【做什么】根据"剩余可用历史预算"规划本批只读工具的输出预算。
+ *
+ * 【为什么单独成函数】此前这段计算内联在 drive() 里，只能用"读源码字符串"来防止口径回退，
+ * 无法断言真实数值行为。抽成纯函数后可以逐条验证：剩余预算下降时展开数量必须下降、
+ * 单次预算必须收紧，且在任何输入下都不会突破窗口（工作令 §5.1 A/B/E）。
+ *
+ * 【核心口径（不可改回总预算）】
+ *   剩余预算 remainingHistory = histBudget - usedHistory
+ *   可展开文件数 fullFilesAffordable 由 **remainingHistory** 决定，而不是 histBudget。
+ *   若改用 histBudget：每批都会按满预算展开，跨批累积必然撑爆 → 换出 → 前缀断裂 → 重 Prefill。
+ *
+ * 【边界约定】
+ *   · histBudget <= 0（大窗口/未提供）→ fullFilesAffordable = Infinity（全部展开，不做限制）
+ *   · remainingHistory 已耗尽但窗口有限 → fullFilesAffordable = 0（全部降级为引用摘要）
+ *   · perToolBudget 下限 200 tokens：低于此值连一个函数的上下文都读不清，
+ *     继续拆分只会产生碎片，不如让它读一个"够用的小段"。
+ *
+ * 【不可破坏的约定】纯计算，不读写任何状态。
+ * @returns {{fullFileCost:number, remainingHistory:number, fullFilesAffordable:number, expandCount:number, perToolBudget:number}}
+ */
+export function planReadBudget({ histBudget = 0, usedHistory = 0, batchN = 1 } = {}) {
+  const FULL_FILE_COST = 850; // 一个中等源文件全文的保守 token 估算
+  const remainingHistory = histBudget > 0 ? Math.max(0, histBudget - usedHistory) : 0;
+  const fullFilesAffordable = remainingHistory > 0
+    ? Math.max(1, Math.floor((remainingHistory * 0.72) / FULL_FILE_COST))
+    : (histBudget > 0 ? 0 : Infinity);
+  const expandCount = Math.max(1, Math.min(Math.max(1, batchN), Math.max(1, fullFilesAffordable)));
+  const perToolBudget = remainingHistory > 0
+    ? Math.max(200, Math.floor((remainingHistory * 0.72) / expandCount))
+    : 0;
+  return { fullFileCost: FULL_FILE_COST, remainingHistory, fullFilesAffordable, expandCount, perToolBudget };
+}
+
+/**
  * 【做什么】检测 A→B→A→B 式循环：最近序列里两个**不同**签名交替出现，且各自的结果哈希保持不变。
  * 【为什么存在】 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
  * 但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
@@ -759,18 +793,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 正确口径是**剩余可用历史预算**：histBudget 减去当前已经占用的历史（built.budget.history）。
  // 这样越接近装满，新读取越自动降级为一行引用，从源头避免"读完立刻被扔掉"。
       const usedHistory = Number.isFinite(built?.budget?.history) ? built.budget.history : 0;
-      const remainingHistory = histBudget > 0 ? Math.max(0, histBudget - usedHistory) : 0;
       const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'read_tool_output', 'read_attachment']);
-      const FULL_FILE_COST = 850; // 一个中等源文件全文的保守 token 估算
- // 用**剩余**历史预算决定"还能完整展开几个文件"（不是总预算，见上方口径修复）
-      const fullFilesAffordable = remainingHistory > 0
-        ? Math.max(1, Math.floor((remainingHistory * 0.72) / FULL_FILE_COST))
-        : (histBudget > 0 ? 0 : Infinity);
-      // 每个"被展开"的读取可分到的预算（按实际要展开的个数摊，而不是按全部调用数摊）
-      const expandCount = Math.max(1, Math.min(batchN, Math.max(1, fullFilesAffordable)));
-      const perToolBudget = remainingHistory > 0
-        ? Math.max(200, Math.floor((remainingHistory * 0.72) / expandCount))
-        : 0;
+      // 预算规划交由 planReadBudget 统一计算（可独立测试，避免"源码断言代替行为断言"）。
+      const plan = planReadBudget({ histBudget, usedHistory, batchN });
+      const { remainingHistory, fullFilesAffordable, expandCount, perToolBudget } = plan;
       // 【§NRF-WO-020-A §5】把本批预算口径写进事件，便于"真实任务里核验 remainingHistory 是否
       // 随工作推进递减、fullFilesAffordable 是否随之下调"。只在小窗口（histBudget>0）时发，
       // 避免大窗口任务产生无意义日志（§6.1 约束）。

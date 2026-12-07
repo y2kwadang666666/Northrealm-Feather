@@ -431,24 +431,60 @@ export function extractLastVerification(messages) {
       return null;
     })();
 
-    // 【§NRF-WO-020-A §8-E 修复】"通过"的判据不能只看退出码。
+    // 【§NRF-WO-020-A §8-E / §20-B §3.2】"通过"的判据必须同时满足四条，缺一不可：
     //
-    // 旧实现 `passed = exit === '0' && (failedN === null || failedN === 0)` 有真实危害：
-    // `ls` / `echo hi` / `cat file` / `git status` 这类**无关命令**退出码都是 0，
-    // 且输出里没有任何 passed/failed 字样 → failedN 为 null → 被判定 passed=true，
-    // 进而触发"验证已通过，请收尾"纠偏，让模型草率结束**尚未完成**的任务。
-    // 工作令 §8-E 明确禁止"将退出码 0 直接解释为任务完成"。
+    //  ① 退出码 0；
+    //  ② 命令本身是**测试/校验类**命令（不是 echo/cat/ls/printf/node -e 这类）；
+    //  ③ 输出里出现**正向的通过计数**（N passed 或 # pass N，且 N > 0）；
+    //  ④ 失败计数为 0 或不存在。
     //
-    // 新判据：除了退出码 0 与失败计数为 0，还必须出现**明确的测试通过信号**：
-    //   "N passed" 或 node --test 的 "# pass N"。
-    // 没有通过信号的命令（ls/echo/…)一律视为 passed=false —— 它可能成功了，
-    // 但**不构成任务完成证据**。这两个概念在本函数里必须分开。
-    const hasPassSignal = /\d+\s+passed/i.test(c) || /#\s*pass\s+\d+/i.test(c);
-    const passed = exit === '0'
-      && (failedN === null || failedN === 0)
-      && hasPassSignal;
+    // 为什么必须加 ②③④ —— 这是三条真实误判路径（实测可复现）：
+    //   · `echo "14 passed"`：输出含 passed、退出码 0 → 旧判据判定"验证通过"；
+    //   · `cat build.log`：日志正文里躺着上一轮的 "14 passed" → 同样被判通过；
+    //   · `node -e "console.log('4 passed')"`：打印一行字，也满足旧判据；
+    //   · `node test/x.js` 输出 `0 passed, 0 failed`：一个用例都没跑，却因含 "0 passed" 被判通过。
+    // 任何一条都会让"验证已通过，请收尾"的纠偏误触发，把尚未完成的任务草草结束
+    // （§3.4 明确禁止）。工作令 §3.2 的要求是：**不能可靠识别时，宁可不判通过**，
+    // 只保留客观命令执行记录，不进行收尾纠偏 —— 因此这里取保守方向。
+    //
+    // 【不是语义理解】`isTestCommand` 只做**命令名/参数层面的有限匹配**（test/spec/jest/…/--test），
+    // 不读模型意图、不读输出语义。命令形如其它工具时一律不认定，宁可漏判。
+    const cmdText = String(meta.args?.command ?? '');
+    const isTestCommand = /(^|[\s;&|/\\])(test|tests|spec|jest|mocha|vitest|pytest|run-all|check|lint)([\s;&|/\\]|$)|--test\b/i
+      .test(cmdText);
 
-    return { cmd: String(meta.args?.command ?? '').replace(/\s+/g, ' ').slice(0, 46), exit, passLine, passed };
+    const passCount = (() => {
+      const a = c.match(/(\d+)\s+passed/i);
+      if (a) return Number(a[1]);
+      const b = c.match(/#\s*pass\s+(\d+)/i);
+      if (b) return Number(b[1]);
+      return null;
+    })();
+
+    // 【§NRF-WO-020-B §3.3 保守失效】该次验证之后若又发生了文件写入，这次通过结果
+    // 就不再代表当前工作区状态：模型可能改了代码却没重新跑测试，而 Harness 无法
+    // 确定"改的文件是否与测试相关"。此时按保守方向处理——不认定通过，只保留客观
+    // 命令记录（§3.3 明确允许保守失效，且不删除原始历史证据）。
+    const wroteAfter = messages.slice(i + 1).some((mm) => {
+      if (!mm || mm.role !== 'assistant' || !Array.isArray(mm.tool_calls)) return false;
+      return mm.tool_calls.some((tc) => {
+        const n = tc?.function?.name ?? tc?.name;
+        return n === 'write_file' || n === 'edit_file';
+      });
+    });
+
+    const passed = exit === '0'
+      && isTestCommand
+      && passCount !== null
+      && passCount > 0
+      && (failedN === null || failedN === 0)
+      && !wroteAfter;
+
+    return {
+      cmd: String(meta.args?.command ?? '').replace(/\s+/g, ' ').slice(0, 46),
+      exit, passLine, passed,
+      stale: wroteAfter, // 便于上层观测：这次验证为何未被采用
+    };
   }
   return null;
 }

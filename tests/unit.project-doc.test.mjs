@@ -168,3 +168,31 @@ describe('[§13] 安全边界：项目文件不是系统指令', () => {
     assert.equal(formatProjectDoc({ text: '' }), '');
   });
 });
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-B §10.2：GUI 与 CLI 必须复用同一执行路径
+// 【为什么需要】若 GUI 自行构建 system prompt 或另有一套任务循环，
+// 项目约定就只会对 CLI 生效，形成两套实现与两套行为。
+// ───────────────────────────────────────────────────────────
+describe('[§10.2] 执行路径一致性', () => {
+  const readRel = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+
+  test('GUI 通过 runTask 进入统一核心，且不自行构建 system prompt', () => {
+    const src = readRel('gui/server.mjs');
+    assert.match(src, /import\s*\{\s*runTask\s*\}\s*from\s*'\.\.\/core\/loop\.mjs'/, 'GUI 必须复用 core/loop 的 runTask');
+    assert.doesNotMatch(src, /defaultSystemPrompt/, 'GUI 不得自行构建 system prompt（否则项目约定会漏加载）');
+  });
+
+  test('CLI 通过 runTask 进入统一核心，且不自行构建 system prompt', () => {
+    const src = readRel('cli/main.mjs');
+    assert.match(src, /import\s*\{[^}]*runTask[^}]*\}\s*from\s*'\.\.\/core\/loop\.mjs'/, 'CLI 必须复用 core/loop 的 runTask');
+    assert.doesNotMatch(src, /defaultSystemPrompt/, 'CLI 不得自行构建 system prompt');
+  });
+
+  test('项目约定只在 runTask 内部加载（单一入口）', () => {
+    const loop = readRel('core/loop.mjs');
+    const hits = (loop.match(/loadProjectDoc\(/g) || []).length;
+    assert.equal(hits, 1, `loadProjectDoc 应仅有一处调用（实际 ${hits} 处），避免多路径重复加载`);
+    assert.match(loop, /loadProjectDoc\(config\.workspace\?\.root/, '必须在 runTask 内以工作区根目录加载');
+  });
+});
