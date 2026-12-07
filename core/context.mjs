@@ -268,6 +268,125 @@ function dedupeToolResults(messages) {
 }
 
 /**
+ * §NRF-WO-013 换出清单（原生虚拟上下文的"页表"）。
+ *
+ * 【做什么】把被淘汰（换出）的工具轮次，压缩成一份极小的**确定性工作记录**，
+ * 让模型仍知道"我在本次任务里读过哪些文件、改过哪些文件、跑过什么命令、结果如何"。
+ *
+ * 【为什么必须有】WO-013 实测（V01，4K/8K）暴露真实缺陷：`planWorkingSet`/`planValueTrim`
+ * 是**破坏性**换出——工具结果从上下文直接消失且不留引用，模型因此失去"已完成什么"的记忆，
+ * 只能把同一批文件重读一遍，再次被换出，形成无进展循环（8K 下模型在测试已全绿后仍重复
+ * read_file/list_directory 直到纠偏预算耗尽）。这不是模型能力问题，是信息被换出后**没有页表**。
+ *
+ * 【与操作系统虚拟内存的对应】
+ * - 物理内存 ↔ 模型活跃上下文窗口；
+ * - 页面文件 ↔ 事件日志 + 工作区文件（原始事实永久在，可重读）；
+ * - 换出 page-out ↔ 本模块的单元淘汰；
+ * - 换入 page-in ↔ 模型按引用重新 read_file / execute_command 回读；
+ * - **页表 = 本清单**：告诉模型"被移出了什么、用什么引用找回"。
+ *
+ * 【确定性，不调模型】只从既有消息结构提取（tool_calls 的 name/arguments、工具结果里的
+ * 状态行/退出码/通过数），不做任何语义推断，不引入额外模型调用，不新增依赖。
+ *
+ * 【协议安全】只产出一条 `role:'user'` 的辅助消息，不改动任何原有 tool_call/tool_result 配对。
+ *
+ * 【为什么只保留最近 maxItems 项】换出清单本身也占 token。更早的项信息密度低且模型多半
+ * 不会再需要；保留最近的、与当前工作直接相邻的记录，其余折叠为一行计数。
+ *
+ * 【为什么它是临时的】清单在每次 buildContext 内重建、只用于本次请求，不写回
+ * session.messages —— 因此不会跨步累积，也不会被下一轮 planWorkingSet 当作"受保护 user 消息"。
+ *
+ * @param {Array} evictedMessages 被淘汰单元的原始消息（OpenAI 协议格式，含 tool_calls）
+ * @param {{maxItems?: number}} [opts]
+ * @returns {string} 换出清单文本；无有效条目时返回空串
+ */
+function buildEvictionManifest(evictedMessages, { maxItems = 20 } = {}) {
+  if (!Array.isArray(evictedMessages) || evictedMessages.length === 0) return '';
+
+  // 建立 tool_call_id → {name, args} 映射（同轮 assistant 声明的参数）
+  const calls = new Map();
+  for (const m of evictedMessages) {
+    if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      const name = tc?.function?.name ?? tc?.name;
+      let args = tc?.function?.arguments ?? tc?.arguments ?? {};
+      if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch { args = {}; }
+      }
+      if (tc?.id) calls.set(tc.id, { name, args: args ?? {} });
+    }
+  }
+
+  const lines = [];
+  for (const m of evictedMessages) {
+    if (m.role === 'tool') {
+      const meta = calls.get(m.tool_call_id) ?? {};
+      const name = meta.name ?? 'tool';
+      const args = meta.args ?? {};
+      const c = typeof m.content === 'string' ? m.content : '';
+      if (name === 'write_file' || name === 'edit_file') {
+        // 保留"新建/覆盖 + 字节变化"——这是"是否真的改了文件"的直接证据
+        const status = c.match(/状态：([^\n]+)/)?.[1]?.trim() ?? '';
+        lines.push(`改 ${args.path ?? '?'}${status ? ` (${status})` : ''}`);
+      } else if (name === 'read_file') {
+        const range = c.match(/\[(\d+-\d+\/\d+)\]/)?.[1] ?? '';
+        lines.push(`读 ${args.path ?? '?'}${range ? ` ${range}` : ''}`);
+      } else if (name === 'execute_command') {
+        // 命令 + 退出码是"验证是否通过"的关键证据；再附通过/失败计数更直观
+        const exit = c.match(/退出码：([^\n]+)/)?.[1]?.trim() ?? '?';
+        const cmd = String(args.command ?? '').replace(/\s+/g, ' ').slice(0, 46);
+        const passLine = c.match(/(\d+ passed[^\n]*|\d+ failed[^\n]*)/)?.[1]?.trim() ?? '';
+        lines.push(`跑「${cmd}」→ 退出码 ${exit}${passLine ? ` · ${passLine}` : ''}`);
+      } else if (name === 'search_files') {
+        lines.push(`搜 "${String(args.query ?? '').slice(0, 30)}"`);
+      } else if (name === 'read_attachment') {
+        lines.push(`读附件 ${String(args.attachment_id ?? args.path ?? '?').slice(0, 24)}`);
+      }
+      // list_directory 信息密度低（目录清单几乎总能重现），不占清单名额
+    } else if (m.role === 'assistant' && !m.tool_calls?.length && typeof m.content === 'string') {
+      const t = m.content.trim().replace(/\s+/g, ' ');
+      if (t) lines.push(`说明 ${t.slice(0, 50)}`);
+    }
+  }
+
+  if (lines.length === 0) return '';
+
+  const omitted = Math.max(0, lines.length - maxItems);
+  const shown = omitted > 0 ? lines.slice(-maxItems) : lines;
+ // 【为什么文案必须极短】实测（V01/4K）：清单的固定开销（表头+结尾说明）若过长，会吃掉
+ // 预留额度导致"最小版本也放不下"→ 清单永不生成（本修复第一版就犯过：tail 203 tokens，
+ // 使 items=3 仍需 293 > 260 预留）。表头与说明合计控制在 ~55 tokens，让条目预算最大化。
+  const header = '[已换出·可按路径/命令重读]';
+ // 【为什么区分两种情形】实测模型会把"可重读"理解成"那就再读一遍"，形成读→换出→再读循环；
+  // 明确"仅确认不必重读"，并给出小窗口下的正确策略（一次一个文件）。
+  const tail = '需原文按上方路径重读；仅确认不必重读。小窗口请一次处理一个文件。';
+  return [
+    header,
+    ...(omitted > 0 ? [`…更早 ${omitted} 项省略`] : []),
+    ...shown.map((l) => `· ${l}`),
+    tail,
+  ].join('\n');
+}
+
+/**
+ * 在给定 token 额度内生成换出清单：条目从多到少试探，保证清单本身不挤爆窗口。
+ * @param {Array} evictedMessages
+ * @param {number} budgetTokens 可用 token 额度（裁剪时已预留）
+ * @returns {string}
+ */
+function fitEvictionManifest(evictedMessages, budgetTokens) {
+  if (!Array.isArray(evictedMessages) || evictedMessages.length === 0) return '';
+  for (let items = 20; items >= 3; items -= 3) {
+    const text = buildEvictionManifest(evictedMessages, { maxItems: items });
+    if (!text) return '';
+    if (estimateText(text).tokens <= budgetTokens) return text;
+  }
+  // 最小可用：3 项；仍超则宁可不要清单，也不把一个注定超窗的请求交给后端
+  const minimal = buildEvictionManifest(evictedMessages, { maxItems: 3 });
+  return minimal && estimateText(minimal).tokens <= budgetTokens ? minimal : '';
+}
+
+/**
  * @param {object} o
  * @param {string} o.systemPrompt 系统提示（必须稳定）
  * @param {Array} o.toolDefs registry.list 结果
@@ -316,13 +435,21 @@ export async function buildContext({
   let droppedTokens = 0;
   let evictMode = null;        // 'working-set' | 'trim' | 'compaction' | null
   let summaryApplied = false;  // 是否真的用上了语义摘要
+ // §NRF-WO-013：被换出的原始消息（用于生成"换出清单"）= 虚拟内存的页表材料
+  let evictedForManifest = [];
+
+ // 换出清单的 token 预留：裁剪时先扣掉这份额度，保证清单插入后总请求仍在历史预算内。
+ // 260 是"约 14 项紧凑记录 + 头尾说明"的保守上界；实际生成后会按可用额度动态缩减条目。
+  const MANIFEST_RESERVE_TOKENS = 260;
 
   if (!budget0.fits) {
+    // 有淘汰可能时，把清单额度从历史预算中先扣出
+    const effHistoryBudget = Math.max(0, budget0.historyBudget - MANIFEST_RESERVE_TOKENS);
     if (workingSet) {
  //  第一/三级：活跃工作集淘汰（§P4.3）——保留永久保护 + 最近工作层，淘汰更早的可退出信息
       const ws = planWorkingSet(messages, { recentUnits });
       const evictTok = estimateMessages(ws.evictable);
-      const neededTrim = historyTok - budget0.historyBudget; // 至少要去掉这么多 token
+      const neededTrim = historyTok - effHistoryBudget; // 至少要去掉这么多 token
       if (evictTok >= neededTrim) {
  // 只淘汰"可退出层"就够 → 永久保护 + 最近工作层全部保留
         kept = [...ws.protected, ...ws.keep];
@@ -330,6 +457,7 @@ export async function buildContext({
         evictMode = 'working-set';
         droppedUnits = ws.evictable.length;
         droppedTokens = evictTok;
+        evictedForManifest = ws.evictable;
       } else {
  // 可退出层不够 → 在工作集基础上进一步裁剪。
  // 【 §P6】按"信息价值"优先淘汰（低价值先删），而非盲目从最旧删：
@@ -337,21 +465,22 @@ export async function buildContext({
  // 优先丢弃重复/已结算/低信息密度的旧工具输出。预算恒等式不变。
         const trimmed2 = planValueTrim({
           messages,
-          historyBudget: budget0.historyBudget,
+          historyBudget: effHistoryBudget,
           evictOrder: ws.evictOrder,
         });
         kept = trimmed2.messages;
         trimmed = trimmed2.dropped > 0;
         droppedUnits = trimmed2.dropped;
         droppedTokens = trimmed2.droppedTokens;
+        evictedForManifest = trimmed2.droppedMessages ?? [];
         evictMode = 'trim';
       }
-      if (estimateMessages(kept) > budget0.historyBudget) {
+      if (estimateMessages(kept) > effHistoryBudget) {
  // 工作集 + 兜底裁剪后仍超预算 → 进入语义压缩（§P5）
         evictMode = 'compaction';
       }
     } else {
- // 对照组 A：旧行为，纯 planTrim
+ // 对照组 A：旧行为，纯 planTrim（不生成换出清单，保持旧语义用于对照）
       const trim = planTrim({ messages, historyBudget: budget0.historyBudget });
       kept = trim.messages;
       trimmed = trim.dropped > 0;
@@ -420,9 +549,21 @@ export async function buildContext({
     }
   }
 
+ // §NRF-WO-013 换出清单（原生虚拟上下文的"页表"）
+ // 在"裁剪之后、折叠重复之前"生成，并插到历史最前（紧接 system、位于用户原始目标之前）。
+ // 【为什么插在最前】它代表更早的已换出背景，放在前面不打断 assistant/tool 的配对与阅读顺序；
+ // 【为什么不影响协议】连续两条 user 消息是合法序列，且不改动任何 tool_call/tool_result。
+ // 【为什么不累积】清单只存在于本次请求的临时消息里，不写回 session.messages。
+  const manifestText = evictedForManifest.length > 0
+    ? fitEvictionManifest(evictedForManifest, MANIFEST_RESERVE_TOKENS)
+    : '';
+  const manifestMessages = manifestText
+    ? [{ role: 'user', content: manifestText, __evictionManifest: true }]
+    : [];
+
  // 裁剪之后再折叠重复：保证"被保留的第一份"一定还在上下文里，不会指向已裁掉的内容
   const deduped = dedupeToolResults(kept);
-  const finalMessages = [{ role: 'system', content: systemPrompt }, ...deduped.messages];
+  const finalMessages = [{ role: 'system', content: systemPrompt }, ...manifestMessages, ...deduped.messages];
 
  //  发送前协议完整性检查（§P1.3）
  // 协议非法与"预算溢出"是两类不同根因：协议问题用 PROTOCOL_INVALID，预算问题才用 CONTEXT_OVERFLOW。
@@ -458,13 +599,17 @@ export async function buildContext({
     protocol,
     budget: {
       ...budget0,
-      history: estimateMessages(deduped.messages),
+      history: estimateMessages([...manifestMessages, ...deduped.messages]),
       finalTotal: finalTok,
       droppedUnits,
       droppedTokens,
       trimmed,
       evictMode,                 // 证据：本轮实际用了哪种淘汰/压缩策略
       summaryApplied,            // 证据：是否真正用上了语义摘要
+ // §NRF-WO-013 换出清单证据：是否插入、条目数、占多少 token（清单 = 虚拟内存"页表"）
+      evictionManifest: manifestMessages.length > 0,
+      manifestTokens: manifestText ? estimateText(manifestText).tokens : 0,
+      manifestItems: manifestText ? (manifestText.match(/^· /gm)?.length ?? 0) : 0,
  // 重复治理证据（P4.5）：折叠了几条、省了多少字符与 token
       dedupedMessages: deduped.collapsed,
       dedupSavedChars: deduped.savedChars,
