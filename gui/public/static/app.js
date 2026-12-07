@@ -72,7 +72,7 @@ const I18N = {
     kindTask: '任务',
     kindCancel: '取消',
     kindPause: '暂停',
-    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '关闭预览',
+    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '收起预览栏',
     attach: '附件（即将推出）',
   },
   en: {
@@ -120,7 +120,7 @@ const I18N = {
     kindTask: 'Task',
     kindCancel: 'Cancel',
     kindPause: 'Pause',
-    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Close preview',
+    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Collapse preview',
     attach: 'Attach (coming soon)',
   },
 };
@@ -216,9 +216,9 @@ function applyI18n() {
   const es = $('#empty-state .empty-sub');
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
- // 预览栏关闭按钮标题
-  const btnClosePv = $('#btn-close-preview');
-  if (btnClosePv) btnClosePv.title = t('closePreview');
+ // 分界线把手标题
+  const handleBtn = $('#btn-toggle-panel');
+  if (handleBtn) handleBtn.title = t('closePreview');
  // 文档工具栏刷新按钮标题
   const btnRefresh = $('#btn-doc-refresh');
   if (btnRefresh) btnRefresh.title = t('docReload');
@@ -305,9 +305,11 @@ function applyPanelState() {
   } else if (!open) {
     previewPanel.classList.add('collapsed');
   }
- // 按钮箭头方向指示"当前可执行的动作"：展开时朝右（可收起）
+ // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
   const btn = $('#btn-toggle-panel');
-  if (btn) btn.style.transform = open ? 'rotate(180deg)' : '';
+  if (btn) btn.style.transform = open ? '' : 'rotate(180deg)';
+ // 收起后把手需要改贴窗口右缘（见 .panel-handle 样式），用 body class 驱动
+  document.body.classList.toggle('preview-collapsed', !open);
 }
 
 /**
@@ -352,13 +354,22 @@ function initSidebarDefault() {
   if (!sb) return;
   const narrow = window.matchMedia('(max-width: 900px)').matches;
   sb.classList.toggle('collapsed', narrow);
+  syncSidebarState();
 }
 
 /** 窄屏切换侧栏抽屉 */
+/** 侧栏收起状态同步：收起后宽度归零，展开入口由顶栏 #btn-menu 提供 */
+function syncSidebarState() {
+  const sb = $('#sidebar');
+  if (!sb) return;
+  document.body.classList.toggle('sidebar-collapsed', sb.classList.contains('collapsed'));
+}
+
 function toggleSidebarDrawer() {
   const sb = $('#sidebar');
   if (!sb) return;
   sb.classList.toggle('collapsed');
+  syncSidebarState();
 }
 
 //  Config
@@ -855,37 +866,156 @@ const docContent = $('#doc-content');
 const docPath = $('#doc-path');
 /** 当前预览的文件路径（null = 右栏无内容） */
 let currentDocPath = null;
+/** 预览栏已打开的文件标签：path -> { name } */
+const openFiles = new Map();
 
 /**
- * 在右侧预览栏打开文件。
+ * 在右侧预览栏打开文件（可同时开多个，用标签切换）。
  * 【做什么】把文件内容显示在 #preview-panel，对话永远留在中央区。
  * 【为什么存在】旧实现把文件开成中央区标签页，会顶掉对话视图——任务执行中想看
  *           文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
- * 【如何实现】设置 previewOpen 让右栏挤压展开，再走 loadDocContent 读取渲染。
+ * 【如何实现】写入 openFiles 标签集合 → 渲染标签条 → 挤压展开右栏 → 读取渲染。
  * @param {string} filePath - workspace 相对路径（如 'README.md'）
- * @param {string} [displayName] - 备用显示名（当前由后端返回的 path 决定，保留参数兼容调用方）
+ * @param {string} [displayName] - 备用显示名（默认取 basename）
  */
 async function openFileTab(filePath, displayName) {
+  const name = displayName || filePath.split('/').pop() || filePath;
+  openFiles.set(filePath, { name });
   currentDocPath = filePath;
   previewOpen = true;
   applyPanelState();
+  renderPreviewTabs();
   await loadDocContent(filePath);
 }
 
-/** 关闭预览：右栏收起，对话占满中央区 */
+/** 关闭单个文件标签；关掉最后一个则回到空态（右栏仍常驻） */
+function closeFileTab(filePath) {
+  openFiles.delete(filePath);
+  if (currentDocPath === filePath) {
+    const rest = [...openFiles.keys()];
+    currentDocPath = rest.length ? rest[rest.length - 1] : null;
+    if (currentDocPath) loadDocContent(currentDocPath);
+    else showPreviewEmpty();
+  }
+  renderPreviewTabs();
+}
+
+/** 渲染预览栏标签条（无标签时整体隐藏） */
+function renderPreviewTabs() {
+  const el = $('#preview-tabs');
+  if (!el) return;
+  if (openFiles.size === 0) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = [...openFiles.entries()].map(([p, info]) => `
+    <div class="preview-tab${p === currentDocPath ? ' active' : ''}" data-path="${esc(p)}" title="${esc(p)}">
+      <span class="preview-tab-label">${esc(info.name)}</span>
+      <button class="preview-tab-close" data-close="${esc(p)}" title="${t('docClose')}">&times;</button>
+    </div>`).join('');
+  el.querySelectorAll('.preview-tab').forEach((tab) => {
+    tab.onclick = (e) => {
+      const closeBtn = e.target.closest('.preview-tab-close');
+      if (closeBtn) {
+        e.stopPropagation();
+        closeFileTab(closeBtn.dataset.close);
+        return;
+      }
+      if (tab.dataset.path !== currentDocPath) openFileTab(tab.dataset.path);
+    };
+  });
+}
+
+/** 预览栏空态（无打开文件） */
+function showPreviewEmpty() {
+  docPath.textContent = '';
+  docContent.className = 'doc-content markdown-body';
+  docContent.innerHTML = '<div class="doc-empty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>';
+  syncPreviewChrome();
+}
+
+/** 根据是否有当前文件，同步标签条与操作条的显隐 */
+function syncPreviewChrome() {
+  const actions = $('#preview-actions');
+  if (actions) actions.hidden = !currentDocPath;
+}
+
+/** 关闭预览：右栏收起（标签保留，重新打开文件时恢复） */
 function closePreview() {
   previewOpen = false;
-  currentDocPath = null;
   applyPanelState();
 }
 
-/** 从后端加载文件内容并渲染 */
+/** 操作条反馈提示（1.6s 后淡出） */
+function previewFeedback(msg) {
+  const el = $('#pv-act-feedback');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(previewFeedback._t);
+  previewFeedback._t = setTimeout(() => el.classList.remove('show'), 1600);
+}
+
+/**
+ * 预览操作条：复制路径 / 复制内容 / 下载。
+ * 【为什么存在】用户要求右栏具备和同类工具一致的文件操作；
+ *   只显示内容而不能带走内容，等于只读不能取。
+ * 【如何实现】复制走 navigator.clipboard（127.0.0.1 属安全上下文）；
+ *   下载走 /api/file?download=1，由服务端设 Content-Disposition，前端不拼绝对路径。
+ */
+async function handlePreviewAction(e) {
+  const btn = e.target.closest('.pv-act');
+  if (!btn || !currentDocPath) return;
+  const act = btn.dataset.act;
+  try {
+    if (act === 'copy-path') {
+      await navigator.clipboard.writeText(currentDocPath);
+      previewFeedback('路径已复制');
+    } else if (act === 'copy-content') {
+      const text = docContent.innerText || '';
+      if (!text.trim()) {
+        previewFeedback('当前文件没有可复制的文本');
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      previewFeedback('内容已复制');
+    } else if (act === 'download') {
+      const a = document.createElement('a');
+      a.href = '/api/file?download=1&path=' + encodeURIComponent(currentDocPath);
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      previewFeedback('已开始下载');
+    }
+  } catch (err) {
+    previewFeedback('操作失败：' + err.message);
+  }
+}
+
+/** 图片扩展名：走二进制流（/api/file?raw=1）渲染为 <img>，不当文本解码 */
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+
 async function loadDocContent(filePath) {
  // 加载反馈
   docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
   docContent.className = 'doc-content';
+  docPath.textContent = filePath;
+  syncPreviewChrome();
   try {
-    const r = await fetch('/api/file?path=' + encodeURIComponent(filePath));
+ // 图片：直接用 <img src> 取二进制，不经 JSON（服务端对图片默认返回 raw）
+    if (IMAGE_EXT_RE.test(filePath)) {
+      const name = filePath.split('/').pop();
+      docContent.className = 'doc-content markdown-body';
+      docContent.innerHTML = `<div class="doc-image-wrap"><img class="doc-image" alt="${esc(name)}"
+        src="/api/file?raw=1&path=${encodeURIComponent(filePath)}"></div>`;
+      docContent.scrollTop = 0;
+      return;
+    }
+ // 文本：显式 json=1，避免服务端把它当二进制处理
+    const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
       const errMsg = d.error || t('docError');
@@ -1832,8 +1962,11 @@ function setupEvents() {
 
  // 文件工作区
  // 右侧预览栏（初始无内容：宽屏常驻空态，窄屏收起）
-  const btnClosePreview = $('#btn-close-preview');
-  if (btnClosePreview) btnClosePreview.onclick = closePreview;
+ // 收起入口只有分界线把手 #btn-toggle-panel 一处，避免同一动作两个按钮
+  renderPreviewTabs();
+  syncPreviewChrome();
+  const pvActions = $('#preview-actions');
+  if (pvActions) pvActions.onclick = handlePreviewAction;
 
  // 底部状态条：整条可点击展开详情
   if (statusBar) statusBar.onclick = toggleStatusPopover;
@@ -1853,6 +1986,7 @@ function setupEvents() {
  // Collapse sidebar
   $('#btn-collapse').onclick = () => {
     $('#sidebar').classList.toggle('collapsed');
+    syncSidebarState();
   };
 
  // Settings
