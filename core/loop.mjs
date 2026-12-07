@@ -636,15 +636,24 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 引用摘要既保留了"文件确实存在且已读"的事实，又不占预算，模型需要时可精确展开。
       const batchN = Math.max(1, resp.toolCalls.length);
       const histBudget = Number.isFinite(built?.budget?.historyBudget) ? built.budget.historyBudget : 0;
+ // §NRF-WO-019 修复"预算口径"缺陷（这是 8K 反复换出的真正来源）：
+ // 旧实现用**总预算** histBudget 去算"本批能展开几个完整文件"，于是每一批都按满预算展开
+ // （例如 8K 每批展开 4 个 ≈ 3,200 tokens），跨批累积后必然撑爆 → 触发换出 → 前缀断裂 → 重 Prefill，
+ // 下一批又开始新一轮展开……表现为"读 7 个→换出→重读→换出"。
+ // 正确口径是**剩余可用历史预算**：histBudget 减去当前已经占用的历史（built.budget.history）。
+ // 这样越接近装满，新读取越自动降级为一行引用，从源头避免"读完立刻被扔掉"。
+      const usedHistory = Number.isFinite(built?.budget?.history) ? built.budget.history : 0;
+      const remainingHistory = histBudget > 0 ? Math.max(0, histBudget - usedHistory) : 0;
       const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'read_tool_output', 'read_attachment']);
       const FULL_FILE_COST = 850; // 一个中等源文件全文的保守 token 估算
-      const fullFilesAffordable = histBudget > 0
-        ? Math.max(1, Math.floor((histBudget * 0.72) / FULL_FILE_COST))
-        : Infinity;
+ // 用**剩余**历史预算决定"还能完整展开几个文件"（不是总预算，见上方口径修复）
+      const fullFilesAffordable = remainingHistory > 0
+        ? Math.max(1, Math.floor((remainingHistory * 0.72) / FULL_FILE_COST))
+        : (histBudget > 0 ? 0 : Infinity);
       // 每个"被展开"的读取可分到的预算（按实际要展开的个数摊，而不是按全部调用数摊）
-      const expandCount = Math.max(1, Math.min(batchN, fullFilesAffordable));
-      const perToolBudget = histBudget > 0
-        ? Math.max(200, Math.floor((histBudget * 0.72) / expandCount))
+      const expandCount = Math.max(1, Math.min(batchN, Math.max(1, fullFilesAffordable)));
+      const perToolBudget = remainingHistory > 0
+        ? Math.max(200, Math.floor((remainingHistory * 0.72) / expandCount))
         : 0;
       let readIdx = 0;
       const noProgressHits = [];
