@@ -1287,7 +1287,7 @@ body {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   NRF-WO-009-D: File Workspace — Tab Bar + Document Viewer + Markdown
+   File Workspace — Tab Bar + Document Viewer + Markdown
    Design: semi-transparent glass tab bar, clean reading area (NOT
    overly transparent — long-text readability takes priority over
    decoration). Close button appears only on hover.
