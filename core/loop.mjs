@@ -391,33 +391,85 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       session.injectedSinceLastStep = false;
       emit('step.started', { taskId: task.id, step });
 
- //  构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
+      //  构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
       let built;
       try {
- // ：执行期间用户提出了问题 → 在系统提示里要求本轮先回答。
- // 【为什么放在这里】每 step 重建上下文时重新判定，问题被回答后（后续出现
- // assistant 消息）findPendingQuestion 自然返回 null，提示自动消失，
- // 不需要额外维护"已答"状态字段。
+        // ：执行期间用户提出了问题 → 本轮优先回答。
+        //
+        // 【§NRF-WO-020 重大修正：从 system 挪到消息末尾】
+        // 原实现把 pendingQuestionHint() 拼进 systemPrompt。实测（V06/16K，12 步任务，
+        // 第 3 步注入提问）暴露两个问题：
+        //   ① **无效**：system 从 355 → 515 tokens，hint 连续 8 轮都在，模型 8 轮全部无视
+        //      （S1-S11 contentChars 全为 0，直到 S12 任务总结才顺带提了一句）。这与
+        //      "让模型优先用 edit_file 却 0/5 采纳"是同一现象：QWEN4 对 system 里的行为
+        //      指令不敏感。
+        //   ② **负收益**：system 每轮多 160 tokens（9 轮共 ~1,440），且 system 一变就
+        //      破坏整段前缀 → 每轮重新 Prefill。既慢又贵，还不解决问题。
+        //
+        // 现改为：system 保持恒定，在**消息末尾**追加一条**临时** user 提醒。
+        //   - 末尾追加 → 前面的消息逐字节不变，前缀稳定（与 WO-017 清单位置同一原理）
+        //   - user 角色 → 模型对 user 指令的服从度远高于 system 里的附注
+        //   - 不写入 session.messages → 历史保持忠实，问题被回答后提醒自动消失
+        //     （下一轮 findPendingQuestion 返回 null，因为已出现带文本的 assistant）
+        // 【安全边界】提醒里明确"回答后继续剩余工作，不要因回答而结束"，避免模型回答完就停。
+        // 万一模型仍然无视，收尾分支还有一次补答兜底（见下方 resp.toolCalls.length === 0）。
+        //
+        // 【§NRF-WO-020 用户指示：优先回答，算力让给聊天】
+        // 项目发起人明确要求"可以暂时把算力让给聊天"。因此不再只靠模型"顺便回答"，
+        // 而是插入一个**专门的纯回答轮**：本轮不给任何工具（toolDefs=[]），模型在协议层
+        // 无法调用工具，只能产出文本 → 必然回答；该轮结束后**强制 continue 回到任务**
+        // （见下方 task._forceAnswerStep 处理），所以回答不会被误当成"任务完成"。
+        // 代价：一次额外模型调用（消费级显卡约 2-4 秒）。用户已明确接受。
         const pendingQ = findPendingQuestion(session.messages);
-        const stepSystemPrompt = pendingQ
-          ? `${systemPrompt}\n\n${pendingQuestionHint()}`
-          : systemPrompt;
+        // 【为什么用 WeakSet 而不是布尔】用户可能在一次任务里问多次。布尔标志只能优先回答
+        // 第一次，后续插话就被静默忽略。用"已专门回答过的消息对象"做集合，每次**新的**插话
+        // 都享有一次纯回答轮，而同一个问题不会被反复插轮（引用相同 → 已存在）。
+        if (!task._answeredQuestions) task._answeredQuestions = new WeakSet();
+        const mustAnswer = Boolean(pendingQ) && !task._answeredQuestions.has(pendingQ);
+        const stepToolDefs = mustAnswer ? [] : toolDefs;
+        const baseMessages = session.messages.map(toApiMessage);
+        const reqMessages = pendingQ
+          ? [...baseMessages, {
+            role: 'user',
+            content: mustAnswer
+              ? '[Harness] 用户在你执行任务期间提了一个问题。现在**暂停任务、优先回答**：\n'
+                + `「${String(pendingQ.content).slice(0, 400)}」\n\n`
+                + '本轮不要调用任何工具，只用 1-2 句话直接回答上面的问题。'
+                + '回答之后任务会自动继续，你不需要说明"将继续"之类的话。'
+              : '[Harness] 用户在你执行任务期间提了一个问题：\n'
+                + `「${String(pendingQ.content).slice(0, 400)}」\n\n`
+                + '请先用 1-2 句话直接回答这个问题，然后**继续完成当前任务的剩余工作**。\n'
+                + '不要因为回答而结束任务；回答放在回复开头，不要放到结尾。',
+          }]
+          : baseMessages;
+        if (mustAnswer) {
+          task._forceAnswerStep = step;
+          task._forceAnswerMsg = pendingQ;
+        }
 
- // 【 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
+        // 【 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
         built = await buildContext({
-          systemPrompt: stepSystemPrompt,
-          toolDefs,
+          systemPrompt,   // 恒定，不因插话而改变（保护前缀）
+          toolDefs: stepToolDefs,
           goal,
-          messages: session.messages.map(toApiMessage),
+          messages: reqMessages,
           contextWindow: config.contextWindow,
           maxOutputTokens: config.maxOutputTokens,
- // ：注意力控制（活跃工作集）+ 自适应压缩选项
+          // ：注意力控制（活跃工作集）+ 自适应压缩选项
           options: {
             workingSet: config.workingSet !== false,
             recentUnits: config.recentUnits ?? 3,
             compaction: config.compaction !== false ? makeCompactor(session, config) : null,
           },
         });
+        if (pendingQ) {
+          emit('question.hint', {
+            taskId: task.id, step,
+            question: String(pendingQ.content).slice(0, 200),
+            placement: 'message-tail',
+            mode: mustAnswer ? 'dedicated-answer-turn' : 'inline',
+          });
+        }
       } catch (e) {
         emit('context.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
         transitionTask(task, TaskState.FAILED, { events: session.events, reason: `context:${e.code ?? 'error'}` });
@@ -578,14 +630,37 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // **没有任何 step 看到过它**，必须补一轮回答。
  // 【安全边界】只补一次（task.pendingQuestionAnswered），不会形成新循环。
       if (resp.toolCalls.length === 0) {
-        const lastUser = [...session.messages].reverse()
-          .find((m) => m && m.role === 'user' && !m._source);
-        if (session.injectedSinceLastStep && lastUser && !task.pendingQuestionAnswered) {
+        // 【§NRF-WO-020 专门回答轮结束】用户要求"优先回答、算力让给聊天"：
+        // 这一轮的唯一目的是回答插话，**不能把"回答完"当成"任务完成"**。
+        // 因此无条件回到任务继续跑；pendingQuestionAnswered 置位后，
+        // 后续轮次不再触发纯回答轮（避免反复插轮）。
+        // 仅在预算已耗尽时不 continue（安全边界，防止通过插话绕过硬限制）。
+        if (task._forceAnswerStep === step) {
+          task._forceAnswerStep = null;
+          task.pendingQuestionAnswered = true;
+          if (task._forceAnswerMsg) task._answeredQuestions.add(task._forceAnswerMsg);
+          task._forceAnswerMsg = null;
+          emit('question.answered', {
+            taskId: task.id, step,
+            answer: String(resp.content ?? '').slice(0, 300),
+          });
+          if (task.stepIndex < effectiveMaxSteps) continue;
+        }
+
+        // 【§NRF-WO-020 修复】原判据用 session.injectedSinceLastStep，但它在每个 step 开始时
+        // 就被清零（line ~391），而用户通常在**模型生成过程中**插话 —— 下一个 step 一开始标志
+        // 已归零，收尾时根本看不到，问题被永久吞掉（V06 实测：注入后 0 次补答、0 秒响应，
+        // 任务照常 COMPLETED，用户却永远得不到回答）。
+        // 现改为由 findPendingQuestion 驱动：只要"最后一条 question 注入之后没有出现过带文本的
+        // assistant 回复"，就认定仍未作答，收尾前必须补一轮。pendingQuestionAnswered 保证只补一次，
+        // 不会形成循环。
+        const pendingQ = findPendingQuestion(session.messages);
+        if (pendingQ && !task.pendingQuestionAnswered) {
           task.pendingQuestionAnswered = true;
           session.injectedSinceLastStep = false;
           const ask = {
             role: 'user',
-            content: pendingQuestionHint() + '\n\n待回答的问题：' + lastUser.content,
+            content: pendingQuestionHint() + '\n\n待回答的问题：' + pendingQ.content,
             _source: 'system-priority-question',
           };
           session.messages.push(ask);
@@ -593,7 +668,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           emit('task.question_priority', {
             taskId: task.id,
             step,
-            question: String(lastUser.content).slice(0, 200),
+            question: String(pendingQ.content).slice(0, 200),
           });
           continue; // 再跑一轮，专门回答这个问题
         }

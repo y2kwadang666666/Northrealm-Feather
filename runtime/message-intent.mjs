@@ -121,13 +121,38 @@ export function classifyMessage(text) {
  */
 export function findPendingQuestion(messages) {
   if (!Array.isArray(messages)) return null;
+
+  // 第一步：从后往前找**最后一条**带 question 语义的 user 消息。
+  let qIdx = -1;
+  let qMsg = null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || typeof m !== 'object') continue;
-    if (m.role === 'assistant') return null;
-    if (m.role === 'user' && m.intent?.kind === MessageKind.QUESTION) return m;
+    if (m.role === 'user' && m.intent?.kind === MessageKind.QUESTION) {
+      qIdx = i;
+      qMsg = m;
+      break;
+    }
   }
-  return null;
+  if (!qMsg) return null;
+
+  // 第二步：判断它之后是否**真的被回答**。
+  //
+  // 【为什么不能"遇到 assistant 就返回 null"】实测缺陷（NRF-WO-020 V06）：
+  // 用户在模型**正在生成**时插话，消息会落在本轮 assistant 消息之前。
+  // 旧实现从后往前扫描，先撞到那次 assistant(tool_calls, content:'') 就判定"已答"，
+  // 于是问题被永久吞掉——任务照常完成，用户却永远得不到回答（实测 0 次补答、0 秒响应）。
+  //
+  // 正确判据：只有出现**带非空文本**的 assistant 消息才算回答过。
+  // 工具调用轮次的 assistant（content 为空）不构成回答，不能据此关闭待答状态。
+  for (let i = qIdx + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || typeof m !== 'object') continue;
+    if (m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
+      return null; // 已回答
+    }
+  }
+  return qMsg;
 }
 
 /**
