@@ -1738,6 +1738,54 @@ function setupDropZone() {
   });
 }
 
+/**
+ * 文件浏览：从 /api/directory 加载工作区文件列表，渲染到侧栏。
+ * 点击文件 → 打开标签页；点击目录 → 进入子目录。
+ */
+let fileBrowsePath = '.';
+async function loadFileBrowse(dirPath) {
+  fileBrowsePath = dirPath;
+  const listEl = $('#file-browse-list');
+  const titleEl = $('#file-browse-title');
+  if (!listEl) return;
+  try {
+    const r = await fetch(`/api/directory?path=${encodeURIComponent(dirPath)}`);
+    if (!r.ok) { listEl.innerHTML = ''; return; }
+    const data = await r.json();
+    titleEl.textContent = data.path === '.' ? '工作区' : data.path;
+    listEl.innerHTML = '';
+    // 返回上级
+    if (dirPath !== '.') {
+      const up = document.createElement('div');
+      up.className = 'file-browse-item';
+      up.innerHTML = '<span class="file-icon">←</span><span class="file-name">..</span>';
+      up.onclick = () => {
+        const parent = dirPath.split('/').slice(0, -1).join('/') || '.';
+        loadFileBrowse(parent);
+      };
+      listEl.appendChild(up);
+    }
+    for (const entry of data.entries) {
+      const item = document.createElement('div');
+      item.className = 'file-browse-item';
+      const icon = entry.isDir ? '📁' : '📄';
+      const size = entry.size != null ? ` ${entry.size > 1024 * 1024 ? (entry.size / 1024 / 1024).toFixed(1) + 'MB' : (entry.size / 1024).toFixed(0) + 'KB'}` : '';
+      item.innerHTML = `<span class="file-icon">${icon}</span><span class="file-name">${esc(entry.name)}</span><span class="file-size">${size}</span>`;
+      item.onclick = () => {
+        const fullPath = dirPath === '.' ? entry.name : `${dirPath}/${entry.name}`;
+        if (entry.isDir) {
+          loadFileBrowse(fullPath);
+        } else {
+          openFileTab(fullPath);
+        }
+      };
+      listEl.appendChild(item);
+    }
+  } catch (e) {
+    console.error('file browse:', e);
+  }
+}
+
 //  Event Wiring
 function setupEvents() {
  // Send / Stop / Pause
@@ -1771,6 +1819,13 @@ function setupEvents() {
   renderTabBar(); // 初始只有"对话"标签
   const btnDocRefresh = $('#btn-doc-refresh');
   if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
+
+ // 文件浏览（侧栏工作区文件列表）
+  const btnBrowse = $('#btn-browse-files');
+  if (btnBrowse) {
+    btnBrowse.onclick = () => loadFileBrowse('.');
+  }
+  loadFileBrowse('.');
 
  // Session search
   $('#session-search').oninput = loadSessions;
