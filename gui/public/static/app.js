@@ -46,8 +46,14 @@ const I18N = {
     addModel: '+ 添加模型', editModel: '编辑模型', addModelTitle: '添加模型', editModelTitle: '编辑模型',
     modelSaved: '模型已保存', modelDeleted: '模型已删除',
     confirmDelete: '确定删除此模型？',
+    confirmDeleteSession: '确定删除此对话？删除后不可恢复。',
     save: '保存', cancel: '取消', delete: '删除',
-    emptyTitle: '北境灵羽', emptySub: '输入消息开始对话。Enter 发送，Shift+Enter 换行。',
+    emptyTitle: '北境灵羽，我来帮你', emptySub: '输入任务开始执行。Enter 发送，Shift+Enter 换行。',
+    emptyChipsLabel: '快速开始',
+    emptyChipWrite: '写代码', emptyChipWritePrompt: '帮我写一个 Python 脚本，读取当前目录下所有 .txt 文件并把内容合并到一个 output.txt 中',
+    emptyChipFix: '排查问题', emptyChipFixPrompt: '我的程序运行报错了，帮我检查最近的代码改动并定位问题原因',
+    emptyChipExplore: '探索项目', emptyChipExplorePrompt: '帮我浏览当前项目结构，说明各模块的职责和它们之间的关系',
+    emptyChipSummarize: '总结文件', emptyChipSummarizePrompt: '读取并总结 README.md 的核心内容，用三句话概括这个项目是做什么的',
  // 状态面板
     panelStatus: '状态', panelModel: '模型', panelTask: '任务', panelContext: '上下文', panelRuntime: '运行',
     stModel: '当前模型', stConn: '连接', stBase: 'Base URL', stWindow: '上下文窗口',
@@ -94,8 +100,14 @@ const I18N = {
     addModel: '+ Add Model', editModel: 'Edit Model', addModelTitle: 'Add Model', editModelTitle: 'Edit Model',
     modelSaved: 'Model saved', modelDeleted: 'Model deleted',
     confirmDelete: 'Delete this model?',
+    confirmDeleteSession: 'Delete this conversation? This cannot be undone.',
     save: 'Save', cancel: 'Cancel', delete: 'Delete',
-    emptyTitle: 'Northrealm Feather', emptySub: 'Type a message to start. Enter to send, Shift+Enter for newline.',
+    emptyTitle: 'Northrealm Feather, I can help', emptySub: 'Type a task to start. Enter to send, Shift+Enter for newline.',
+    emptyChipsLabel: 'Quick start',
+    emptyChipWrite: 'Write code', emptyChipWritePrompt: 'Write a Python script that reads all .txt files in the current directory and merges them into output.txt',
+    emptyChipFix: 'Debug', emptyChipFixPrompt: 'My program is throwing an error. Check recent code changes and identify the root cause.',
+    emptyChipExplore: 'Explore project', emptyChipExplorePrompt: 'Browse the current project structure and explain each module\'s responsibility and how they relate.',
+    emptyChipSummarize: 'Summarize', emptyChipSummarizePrompt: 'Read and summarize the README.md in three sentences: what is this project about?',
  // Status panel
     panelStatus: 'Status', panelModel: 'Model', panelTask: 'Task', panelContext: 'Context', panelRuntime: 'Runtime',
     stModel: 'Model', stConn: 'Link', stBase: 'Base URL', stWindow: 'Window',
@@ -247,6 +259,8 @@ async function init() {
   initPanelDefault();
  // 窄屏默认把侧栏收成抽屉
   initSidebarDefault();
+ // 恢复上次拖拽的边栏宽度并挂载拖拽分隔带
+  initResizeHandles();
 
  // Apply i18n to static markup BEFORE first paint of dynamic content
   applyI18n();
@@ -308,8 +322,6 @@ function applyPanelState() {
  // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
   const btn = $('#btn-toggle-panel');
   if (btn) btn.style.transform = open ? '' : 'rotate(180deg)';
- // 收起后把手需要改贴窗口右缘（见 .panel-handle 样式），用 body class 驱动
-  document.body.classList.toggle('preview-collapsed', !open);
 }
 
 /**
@@ -370,6 +382,89 @@ function toggleSidebarDrawer() {
   if (!sb) return;
   sb.classList.toggle('collapsed');
   syncSidebarState();
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   拖拽调整边栏宽度
+   【做什么】左右两条分隔带支持鼠标左右拖动，实时改 --sidebar-w / --preview-w，
+             拖完写入 localStorage，下次打开沿用上次宽度。
+   【为什么存在】272/340 的固定宽在宽屏偏窄，拖拽是最直接放大的方式。
+   【如何实现】mousedown 记录起点 X 与当前宽度 → mousemove 按横向位移算新宽
+             并夹到 min/max（侧栏 200–460，预览 240–640）→ mouseup 落盘。
+             拖动期间 body.resizing 关掉 transition 并锁滚动，保证跟手不抖动。
+   【与谁关联】style.css .divider-handle / body.resizing；变量 --sidebar-w / --preview-w。
+   ═══════════════════════════════════════════════════════════════════════ */
+const RESIZE_LIMITS = { sidebar: [200, 460], preview: [240, 640] };
+
+function clampW(v, [lo, hi]) { return Math.max(lo, Math.min(hi, v)); }
+
+function persistWidth(key, px) {
+  try { localStorage.setItem(key, String(Math.round(px))); } catch (_) {}
+}
+
+/** 读取上次保存的宽度；无值则用 CSS 默认变量。返回像素数。 */
+function readSavedWidth(key, fallbackPx) {
+  try {
+    const v = parseInt(localStorage.getItem(key), 10);
+    return Number.isFinite(v) && v > 0 ? v : fallbackPx;
+  } catch (_) { return fallbackPx; }
+}
+
+function initResizeHandles() {
+  const left = $('#divider-left');
+  const right = $('#divider-right');
+  if (!left && !right) return;
+
+  function startDrag(handle, side) {
+    const onDown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const root = document.documentElement;
+      const curVar = side === 'sidebar' ? '--sidebar-w' : '--preview-w';
+      const [lo, hi] = RESIZE_LIMITS[side];
+      // 起点宽度：读当前实际计算宽度（含上一次拖拽值）
+      const cur = parseFloat(getComputedStyle(root).getPropertyValue(curVar)) || 0;
+      const startW = cur || (side === 'sidebar' ? 272 : 340);
+
+      document.body.classList.add('resizing');
+      handle.classList.add('dragging');
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        // 左栏：分隔带在左缘，往右拖 = 变宽；右栏：分隔带在右缘，往左拖 = 变宽
+        const next = clampW(side === 'sidebar' ? startW + dx : startW - dx, [lo, hi]);
+        root.style.setProperty(curVar, next + 'px');
+      };
+      const onUp = () => {
+        document.body.classList.remove('resizing');
+        handle.classList.remove('dragging');
+        const finalPx = parseFloat(root.style.getPropertyValue(curVar)) || startW;
+        persistWidth(side === 'sidebar' ? 'feather-sidebar-w' : 'feather-preview-w', finalPx);
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        window.removeEventListener('blur', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onUp); // 窗口失焦兜底，避免拖到窗口外卡住
+    };
+    handle.addEventListener('mousedown', onDown);
+  }
+
+  // 恢复上次保存的宽度（仅在宽屏，避免窄屏强制拉宽）
+  const applySaved = () => {
+    if (window.matchMedia('(max-width: 1400px)').matches) return;
+    const root = document.documentElement;
+    const sw = readSavedWidth('feather-sidebar-w', null);
+    if (sw) root.style.setProperty('--sidebar-w', clampW(sw, RESIZE_LIMITS.sidebar) + 'px');
+    const pw = readSavedWidth('feather-preview-w', null);
+    if (pw) root.style.setProperty('--preview-w', clampW(pw, RESIZE_LIMITS.preview) + 'px');
+  };
+  applySaved();
+
+  startDrag(left, 'sidebar');
+  startDrag(right, 'preview');
 }
 
 //  Config
@@ -557,7 +652,7 @@ async function selectSession(id) {
 }
 
 async function deleteSession(id) {
-  if (!confirm(t('confirmDelete'))) return;
+  if (!confirm(t('confirmDeleteSession'))) return;
   try {
     await fetch('/api/sessions/' + id, { method: 'DELETE' });
     if (currentSessionId === id) {
@@ -587,9 +682,35 @@ function showEmptyState(show) {
     el.className = 'empty-state';
     el.id = 'empty-state';
     el.innerHTML = `
-      <div class="empty-icon">F</div>
+      <div class="empty-mark">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/>
+          <line x1="16" y1="8" x2="2" y2="22"/>
+          <line x1="17.5" y1="15" x2="9" y2="15"/>
+        </svg>
+      </div>
       <div class="empty-title">${esc(t('emptyTitle'))}</div>
-      <div class="empty-sub">${esc(t('emptySub'))}</div>`;
+      <div class="empty-sub">${esc(t('emptySub'))}</div>
+      <div class="empty-chips" role="group" aria-label="${esc(t('emptyChipsLabel'))}"></div>`;
+    // 场景 chip：点击直接填入示例任务，引导用户从"不知道写什么"起步
+    const chipWrap = el.querySelector('.empty-chips');
+    for (const key of ['emptyChipWrite', 'emptyChipFix', 'emptyChipExplore', 'emptyChipSummarize']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'empty-chip';
+      b.textContent = t(key);
+      b.dataset.prompt = t(key).includes('代码') ? t('emptyChipWritePrompt')
+        : key === 'emptyChipFix' ? t('emptyChipFixPrompt')
+        : key === 'emptyChipExplore' ? t('emptyChipExplorePrompt')
+        : t('emptyChipSummarizePrompt');
+      b.onclick = () => {
+        chatInput.value = b.dataset.prompt;
+        chatInput.focus();
+        chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      chipWrap.appendChild(b);
+    }
     chatMessages.appendChild(el);
   }
   el.style.display = show ? 'flex' : 'none';
@@ -1247,6 +1368,144 @@ function extractFilePath(toolName, args) {
   return null;
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   活跃文件面板（Active Files Panel）
+   【做什么】左栏工作区区块默认折叠成一条"活跃文件"入口；Agent 在中间列
+             read_file / write_file / edit_file 时，对应文件实时出现在这里——
+             读取=高亮，写入=文件名闪烁 + 红点。只展示最近 3–5 个活跃文件，
+             不渲染完整目录树（"基于注意力的文件展示"）。文件项可拖进聊天框，
+             松手预填"请仔细审阅 <path>"。
+   【为什么存在】原"一次一层目录 + emoji 图标"的静态浏览是死的，看不出 Agent
+             在巡视哪些文件。联动后用户不仅看对话，还看 Agent 的活动领地，
+             即"所见即所得的黑盒"。
+   【如何实现】SSE 的 tool.call / tool.result 已携带 name + arguments.path
+             （见 core/loop.mjs emit('tool.call')），复用 extractFilePath() 抽路径，
+             写入 activeFiles Map（路径 → {action:'read'|'write', ts}），
+             按 ts 降序取前 5 个渲染到 #active-files-list。
+             默认折叠：.active-files 加 .collapsed（列表隐藏，只留头部条）。
+             悬停展开：mouseenter 移除 collapsed，mouseleave 若无任务则复原。
+   【与谁关联】extractFilePath()、openFileTab()（点击打开右栏预览）、
+             #chat-input（拖拽落点）、style.css .active-files / .af-item。
+   【不可破坏】不改动 /api/file 守卫、侧栏整栏收起(.collapsed)、拖拽调宽把手；
+             只重写"工作区"这一区块的渲染，会话列表 / 设置 / 状态条不动。
+   ═══════════════════════════════════════════════════════════════════════ */
+const ACTIVE_MAX = 5;              // 面板最多列出的活跃文件数
+const activeFiles = new Map();     // path → { action:'read'|'write', ts:number, flashed:boolean }
+const activeFlashes = new Set();   // 当前正在闪烁的 path（用于去重定时器）
+
+/** 扩展名 → 简单文本图标（不引 emoji，统一简洁线条风格） */
+function fileGlyph(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  if (['js', 'mjs', 'ts', 'jsx', 'tsx'].includes(ext)) return '</>';
+  if (ext === 'json') return '{}';
+  if (['md', 'txt'].includes(ext)) return '¶';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'avif'].includes(ext)) return '▣';
+  if (ext === 'html') return '<>';
+  return '·';
+}
+
+/**
+ * 记录一次 Agent 文件活动。
+ * @param {string} path workspace 相对路径
+ * @param {'read'|'write'} action read=读取（高亮），write=修改（闪烁+红点）
+ * 调用后重渲左栏活跃文件列表。
+ */
+function trackActiveFile(path, action) {
+  if (!path) return;
+  // 规整：去掉前导 ./，统一相对路径
+  const p = path.replace(/^\.\//, '');
+  activeFiles.set(p, { action, ts: Date.now(), flashed: action === 'write' });
+  renderActiveFiles();
+  // 新文件到来时把面板展开让用户看见（方案 A：平时折叠，有活动才露出来）
+  const block = $('#active-files');
+  if (block) block.classList.remove('collapsed');
+  if (action === 'write') flashActiveFile(p);
+}
+
+/** 写入文件：文件名闪烁一下 + 红点；1.2s 后停止闪烁但保留红点。 */
+function flashActiveFile(p) {
+  if (activeFlashes.has(p)) return; // 去重，避免并发同文件多次闪烁
+  activeFlashes.add(p);
+  const el = document.querySelector(`#active-files-list .af-item[data-path="${CSS.escape(p)}"]`);
+  if (el) {
+    el.classList.add('af-flash', 'af-dirty');
+    clearTimeout(el._afTimer);
+    el._afTimer = setTimeout(() => {
+      el.classList.remove('af-flash'); // 保留 af-dirty 红点，直到点开
+      activeFlashes.delete(p);
+    }, 1200);
+  }
+}
+
+/**
+ * 渲染左栏"活跃文件"列表。
+ * 只列最近 ACTIVE_MAX 个（按 ts 降序）；无活动则显示占位提示。
+ * 点击=打开右栏预览并清除该文件红点；可拖拽进聊天框。
+ */
+function renderActiveFiles() {
+  const list = $('#active-files-list');
+  if (!list) return;
+  // 更新入口处的活跃数徽标
+  const badge = $('#af-count');
+  if (badge) {
+    badge.textContent = activeFiles.size;
+    badge.hidden = activeFiles.size === 0;
+  }
+  const items = [...activeFiles.entries()]
+    .sort((a, b) => b[1].ts - a[1].ts)
+    .slice(0, ACTIVE_MAX);
+
+  list.innerHTML = '';
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'af-empty';
+    empty.textContent = 'Agent 读/写文件时会显示在这里';
+    list.appendChild(empty);
+    return;
+  }
+  for (const [p, info] of items) {
+    const name = p.split('/').pop();
+    const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) + '/' : '';
+    const el = document.createElement('div');
+    el.className = 'af-item' + (info.flashed ? ' af-dirty' : '');
+    el.dataset.path = p;
+    el.draggable = true;
+    el.title = p + '（拖到聊天框可让 Agent 审阅）';
+    el.innerHTML =
+      `<span class="af-glyph">${fileGlyph(name)}</span>` +
+      `<span class="af-parent">${esc(parent)}</span>` +
+      `<span class="af-name">${esc(name)}</span>` +
+      (info.action === 'write' ? '<span class="af-dot" title="已修改"></span>' : '');
+    // 点击：打开右栏预览 + 清除红点
+    el.onclick = () => {
+      openFileTab(p);
+      info.flashed = false; // 点开即清除"已修改"红点
+      renderActiveFiles();
+    };
+    // 拖拽：拖入 #input-area 预填审阅消息
+    el.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/plain', p);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    list.appendChild(el);
+  }
+}
+
+/** 左栏工作区区块的悬停展开 / 复原（方案 A）。
+ *  mouseenter 展开（移除 .collapsed），mouseleave 若无运行中任务则复原折叠。 */
+function wireActiveFilesHover() {
+  const block = $('#active-files');
+  if (!block) return;
+  block.addEventListener('mouseenter', () => block.classList.remove('collapsed'));
+  block.addEventListener('mouseleave', () => {
+    // 任务运行中保持展开（用户正看着 Agent 巡视），空闲时复原折叠
+    if (!isRunning) block.classList.add('collapsed');
+  });
+  // 入口条（折叠态可见部分）点击 → 展开
+  const head = $('#af-header');
+  if (head) head.onclick = () => block.classList.remove('collapsed');
+}
+
 // ── End of File Workspace ──
 
 //  Task Status
@@ -1420,6 +1679,8 @@ async function runChatTask(message, attachmentIds) {
                 const fp = extractFilePath(d.name, d.arguments);
                 addMessage('tool', `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`, null,
                   fp ? { filePath: fp, displayName: fp.split('/').pop() } : null);
+ // 联动左栏：read_file=read（高亮），write_file/edit_file=write（闪烁+红点）
+                if (fp) trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
               }
               break;
             case 'tool.result':
@@ -1437,6 +1698,18 @@ async function runChatTask(message, attachmentIds) {
                 }
                 addMessage('tool', `&#128196; ${esc((d.content || '').slice(0, 300))}`, null,
                   resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null);
+ // 联动左栏：write 成功才点亮红点（失败不标脏），read 结果确认路径
+                if (resultFp) trackActiveFile(resultFp, 'read');
+                if (d.name === 'write_file' || d.name === 'edit_file') {
+                  if (d.outcome && d.outcome !== 'failed' && d.outcome !== 'error') {
+ // tool.result 无 arguments，路径从本会话最近的同工具 tool.call 兜底（已在 tool.call 阶段记过，
+ // 这里仅补"写入成功"状态——若该 path 已在活跃列表则保持 dirty 标记）
+                    for (const [p, info] of activeFiles) {
+                      if (info.action === 'write' && !info.flashed) info.flashed = true;
+                    }
+                    renderActiveFiles();
+                  }
+                }
               }
               break;
             case 'task.waiting':
@@ -1862,6 +2135,14 @@ function setupDropZone() {
     wrap.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); wrap.classList.remove('drag-over'); });
   });
   wrap.addEventListener('drop', (e) => {
+    // 活跃文件拖入：dataTransfer 携带 workspace 相对路径（text/plain），
+    // 预填"请仔细审阅 <path>"并聚焦输入框，用户可改后发送
+    const droppedPath = e.dataTransfer?.getData('text/plain');
+    if (droppedPath && isWorkspacePath(droppedPath)) {
+      e.preventDefault();
+      prefillReviewMessage(droppedPath);
+      return;
+    }
     if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
   });
   // 粘贴图片
@@ -1883,53 +2164,53 @@ function setupDropZone() {
   });
 }
 
-/**
- * 文件浏览：从 /api/directory 加载工作区文件列表，渲染到侧栏。
- * 点击文件 → 打开标签页；点击目录 → 进入子目录。
- */
-let fileBrowsePath = '.';
-async function loadFileBrowse(dirPath) {
-  fileBrowsePath = dirPath;
-  const listEl = $('#file-browse-list');
-  const titleEl = $('#file-browse-title');
-  if (!listEl) return;
-  try {
-    const r = await fetch(`/api/directory?path=${encodeURIComponent(dirPath)}`);
-    if (!r.ok) { listEl.innerHTML = ''; return; }
-    const data = await r.json();
-    titleEl.textContent = data.path === '.' ? '工作区' : data.path;
-    listEl.innerHTML = '';
-    // 返回上级
-    if (dirPath !== '.') {
-      const up = document.createElement('div');
-      up.className = 'file-browse-item';
-      up.innerHTML = '<span class="file-icon">←</span><span class="file-name">..</span>';
-      up.onclick = () => {
-        const parent = dirPath.split('/').slice(0, -1).join('/') || '.';
-        loadFileBrowse(parent);
-      };
-      listEl.appendChild(up);
-    }
-    for (const entry of data.entries) {
-      const item = document.createElement('div');
-      item.className = 'file-browse-item';
-      const icon = entry.isDir ? '📁' : '📄';
-      const size = entry.size != null ? ` ${entry.size > 1024 * 1024 ? (entry.size / 1024 / 1024).toFixed(1) + 'MB' : (entry.size / 1024).toFixed(0) + 'KB'}` : '';
-      item.innerHTML = `<span class="file-icon">${icon}</span><span class="file-name">${esc(entry.name)}</span><span class="file-size">${size}</span>`;
-      item.onclick = () => {
-        const fullPath = dirPath === '.' ? entry.name : `${dirPath}/${entry.name}`;
-        if (entry.isDir) {
-          loadFileBrowse(fullPath);
-        } else {
-          openFileTab(fullPath);
-        }
-      };
-      listEl.appendChild(item);
-    }
-  } catch (e) {
-    console.error('file browse:', e);
-  }
+/* 活跃文件拖入聊天框（方案 A 的拖拽交互）
+   【做什么】把左栏活跃文件项拖到 #input-area 的输入框，松手后在输入框
+             预填"请仔细审阅 <path>"，聚焦等待用户补充/发送。
+   【为什么存在】拖拽是最直接地告诉 Agent"仔细看这个文件"的方式，比手敲路径快。
+   【如何实现】文件项 dragstart 时写 dataTransfer text/plain = workspace 相对路径；
+             drop 落到 #input-wrap 时，若内容是工作区路径（非系统文件）则预填。
+             工作区路径只来自前端活跃列表（源自后端事件），不落绝对路径，
+             与 /api/file 守卫一致（Fail-Closed：只接受 workspace 相对路径）。
+   【与谁关联】renderActiveFiles() 的 dragstart、setupDropZone() 的 drop、
+             #chat-input / sendMessage()。 */
+
+/** 判断字符串是否是 workspace 相对路径（活跃文件拖入用，防误伤普通文件 drop）。
+ *  判据：无盘符（如 J:\）、无绝对路径开头（/ 或 C:\），且不含 ..（防穿越）。 */
+function isWorkspacePath(s) {
+  if (!s) return false;
+  if (s.includes('..')) return false;                       // 防路径穿越
+  if (/^[A-Za-z]:[\\/]/.test(s)) return false;              // Windows 盘符绝对路径
+  if (s.startsWith('/') && s !== '/') return false;          // 系统绝对路径
+  return true;                                              // 相对路径（如 core/loop.mjs）
 }
+
+/** 预填审阅消息：把"请仔细审阅 <path>"追加到输入框并聚焦。 */
+function prefillReviewMessage(p) {
+  const box = $('#chat-input');
+  if (!box) return;
+  const text = `请仔细审阅 \`${p}\``;
+  // 输入框已有内容则换行追加，避免覆盖用户已写的
+  const prev = box.value;
+  box.value = prev ? prev + '\n' + text : text;
+  box.focus();
+  autoResize();
+  updateSendState();
+}
+
+/** 给活跃文件项的拖拽起点加视觉反馈：拖起时整个活跃文件区轻微高亮，
+ *  提示"正在拖一个文件"。实际落点高亮由 #input-wrap 的 .drag-over 负责。 */
+function wireActiveFilesDrop() {
+  const block = $('#active-files');
+  if (!block) return;
+  block.addEventListener('dragstart', () => block.classList.add('af-dragging'));
+  block.addEventListener('dragend', () => block.classList.remove('af-dragging'));
+  // 整页拖拽结束兜底（dragend 可能在别处触发）
+  window.addEventListener('dragend', () => block.classList.remove('af-dragging'));
+}
+
+//  原"一次一层目录浏览"loadFileBrowse 已移除：左栏改为活跃文件面板
+// （见文件上方 Active Files Panel 模块），不再静态列举工作区目录。
 
 //  Event Wiring
 function setupEvents() {
@@ -1973,12 +2254,11 @@ function setupEvents() {
   const btnDocRefresh = $('#btn-doc-refresh');
   if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
 
- // 文件浏览（侧栏工作区文件列表）
-  const btnBrowse = $('#btn-browse-files');
-  if (btnBrowse) {
-    btnBrowse.onclick = () => loadFileBrowse('.');
-  }
-  loadFileBrowse('.');
+ // 活跃文件面板（替代原静态目录浏览）
+ // 初始渲染空态 + 悬停展开 + 拖入聊天框落点
+  renderActiveFiles();
+  wireActiveFilesHover();
+  wireActiveFilesDrop();
 
  // Session search
   $('#session-search').oninput = loadSessions;
