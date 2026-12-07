@@ -9,6 +9,25 @@
 无数据库进程、无容器。整个程序就是一个文件夹，解压即用。
 
 ------------------------------------------------------------------------
+  专为「家庭消费级显卡」设计 / Built for consumer GPUs
+------------------------------------------------------------------------
+
+灵羽不是把云端大模型搬到本地，而是让普通家庭电脑真的跑得动、跑得快：
+
+  · 面向 8GB ~ 12GB 显存的消费级显卡（含集显/独显混合环境）
+  · 面向低精度量化模型（Q4 / Q5 / Q8 等 GGUF 与 AWQ/GPTQ 类量化）
+  · 面向低精度 KV Cache（K/V 均量化，显著压低显存占用）
+  · 面向小型 KV Cache（4K ~ 8K 上下文，而非硬堆到 128K）
+
+在这个前提下追求一个目标：快。
+  无第三方依赖，进程启动即用；上下文由确定性构建器生成，
+  请求前缀稳定（同一任务反复调用时逻辑前缀不变），有利于推理
+  后端复用 KV；能省则省，让每一步工具往返的等待时间尽可能短。
+
+所以它的定位很明确：一台带显卡的家用 PC，接上本地模型，
+就能得到一个可长期使用、可离线、数据不出的通用 Agent 系统。
+
+------------------------------------------------------------------------
   一、30 秒上手 / Quick start
 ------------------------------------------------------------------------
 
@@ -16,9 +35,21 @@
          报告内置运行时版本、程序根位置、数据目录，
          以及本机模型服务上当前可用的模型。
 
-第 2 步  用记事本打开  config\feather.json，填入模型配置。
+第 2 步  双击  Start-GUI.cmd
+         窗口会显示本次使用的地址与端口，例如
+             URL   http://127.0.0.1:3000
+             Port  3000
+         约 2 秒后自动用默认浏览器打开该页面。
+         （不想自动打开浏览器时，用  Start-GUI.cmd /nobrowser）
 
-         推荐写法（与文件自带模板一致，支持多模型切换）：
+第 3 步  在网页里点右上角「设置」，进入「模型」页配置模型：
+         点「+ 添加」，从预设模板里选 Ollama / vLLM / llama.cpp /
+         DeepSeek / 智谱 / OpenAI 等，填好地址与模型名即可；
+         API Key 会被加密后写入配置，不以明文保存。
+         配置完点「测试连接」确认可用，再开始对话。
+
+         也可以直接用记事本编辑  config\feather.json：
+
              "activeModel": "qwen3-8b",
              "models": [
                {
@@ -29,24 +60,16 @@
                }
              ]
 
-         也支持简写（单模型，旧格式，向后兼容）：
-             "baseURL": "http://127.0.0.1:11434/v1",
-             "model": "qwen3-8b"
-
-         模型名请填 Doctor.cmd 列出的名字。Ollama 默认端点
-         http://127.0.0.1:11434/v1；llama.cpp 等兼容服务按实际端口填写。
+         Ollama 默认端点 http://127.0.0.1:11434/v1；
+         llama.cpp / vLLM 等按实际端口填写。
          填好后再次运行 Doctor.cmd，应显示
              "模型服务: HTTP 200 · 可用模型 N 个"
-         若显示"不可达"，先确认模型服务已启动、端口与 baseURL 一致。
 
-第 3 步  双击 Start.cmd 进入交互模式，或用命令行：
-             Start.cmd run "<任务>"        执行一次任务
-             Start.cmd chat                交互式会话
-             Start.cmd sessions            列出会话
-             Start.cmd log <会话号>        查看会话日志
-             Start.cmd resume <任务号>     恢复中断任务
-             Start.cmd --version           查看版本
-             Start.cmd --lang en doctor    临时以英文运行
+想换端口：网页 → 设置 → 常规 → 服务端口，保存后重新启动
+Start-GUI.cmd 生效（窗口上显示的端口会随之变化）。
+
+想停止服务：关掉 Start-GUI.cmd 的窗口，或双击 Stop-GUI.cmd
+（会读取配置里的端口，也兼容默认 3000）。
 
 ------------------------------------------------------------------------
   二、运行要求 / Requirements
@@ -87,48 +110,65 @@ runtime\node\SHA256SUMS.txt）。程序始终使用内置的固定版本 Node
   四、目录结构 / Layout
 ------------------------------------------------------------------------
 
-  Start.cmd            启动（仅使用内置运行时）
+  Start-GUI.cmd        启动网页界面（自动打开浏览器，显示端口）
+  Stop-GUI.cmd         停止服务（按配置端口，兼容默认 3000）
   Doctor.cmd           体检（运行时 / 路径 / 数据目录 / 模型服务）
   runtime\node\        内置 Node 运行时 + LICENSE + SHA256SUMS
-  app\                 灵羽本体（cli / core / models / tools / storage / runtime）
+  app\                 灵羽本体（cli / core / models / tools / storage / runtime / gui）
   config\feather.json  配置（见下）
   data\                会话与产物
   logs\                致命错误诊断日志
   licenses\            第三方许可证与声明
 
-config\feather.json 字段：
-  model             模型名（填 Doctor 列出的名称）
-  baseURL           OpenAI 兼容端点（Ollama 默认 http://127.0.0.1:11434/v1）
+config\feather.json 主要字段：
+  activeModel       当前使用的模型名（对应 models 里的一项）
+  models[]          模型列表，支持多个模型随时切换
+  port              网页服务端口（默认 3000，可在设置里改）
   contextWindow     上下文窗口
   maxOutputTokens   最大输出 token
-  maxSteps          单任务最大步数
-  language          zh | en | auto（默认 auto，跟随系统）
+  maxSteps          单任务最大步数（默认 20）
+  language          zh | en | auto（默认跟随系统）
 
 ------------------------------------------------------------------------
   五、界面语言 / UI language
 ------------------------------------------------------------------------
 
 默认跟随系统：中文系统显示中文，其他显示英文。
-固定语言，在 config\feather.json 里写：
+固定语言：网页 → 设置 → 常规 → 语言，或在 config\feather.json 写
       "language": "zh"     或     "language": "en"
-临时切换：  Start.cmd --lang en doctor
-交互模式输入  /lang  可即时切换。
 
 ------------------------------------------------------------------------
-  六、使用须知 / Notes
+  六、进阶：命令行用法 / Advanced CLI
+------------------------------------------------------------------------
+
+网页界面是主入口。需要脚本化或自动化时，可用内置运行时直接调用 CLI
+（无需安装 Node，路径按实际包目录替换）：
+
+  runtime\node\node.exe app\cli\main.mjs doctor
+  runtime\node\node.exe app\cli\main.mjs run "分析这个目录并给出结构"
+  runtime\node\node.exe app\cli\main.mjs chat
+  runtime\node\node.exe app\cli\main.mjs sessions
+  runtime\node\node.exe app\cli\main.mjs log <会话号>
+  runtime\node\node.exe app\cli\main.mjs resume <任务号>
+  runtime\node\node.exe app\cli\main.mjs --version
+
+------------------------------------------------------------------------
+  七、使用须知 / Notes
 ------------------------------------------------------------------------
 
 - 灵羽是 Agent 引擎，不是模型。需自备一个 OpenAI 兼容的模型服务
-  （本地或云端），在 config\feather.json 中配置 model 与 baseURL。
+  （本地或云端），在 config\feather.json 中配置模型与 baseURL。
 - execute_command 无操作系统级沙箱，仅受工作空间路径约束，以你的
   用户权限执行命令；运行什么命令由你判断。
 - 上下文压缩为确定性策略（去重 / 裁剪 / 折叠），不含语义摘要；
   窗口不足时明确报错，不丢弃用户约束。
 - KV Cache 物理命中率由推理后端决定；灵羽只保证请求前缀稳定，并
   如实记录前缀哈希作为逻辑前缀稳定指标，不报告物理命中率。
+- 思考型模型（如 qwen3.5）会先输出思考过程，界面以可折叠的
+  「思考过程」区块展示，默认收起，可点开查看完整推理链。
 
 ------------------------------------------------------------------------
-  七、许可 / License
+  八、许可 / License
 ------------------------------------------------------------------------
 
 灵羽本体：Apache License 2.0（见仓库根 LICENSE）。
