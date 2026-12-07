@@ -23,7 +23,7 @@ let modelStatusTimer = null;
 let statusPanelTimer = null;
 let currentAbort = null;
 let modelsCache = [];
-let panelExpanded = false; // 用户手动展开状态面板（窄屏默认收起）
+let previewOpen = null; // 右侧预览栏开合：null = 跟随视口默认（宽屏常驻 / 窄屏收起）
 
 //  I18N
 const I18N = {
@@ -72,7 +72,7 @@ const I18N = {
     kindTask: '任务',
     kindCancel: '取消',
     kindPause: '暂停',
-    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭',
+    tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '关闭预览',
     attach: '附件（即将推出）',
   },
   en: {
@@ -120,7 +120,7 @@ const I18N = {
     kindTask: 'Task',
     kindCancel: 'Cancel',
     kindPause: 'Pause',
-    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close',
+    tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Close preview',
     attach: 'Attach (coming soon)',
   },
 };
@@ -140,7 +140,9 @@ const taskStatus = $('#task-status');
 const emptyState = $('#empty-state');
 const sessionTitle = $('#session-title');
 const modelIndicator = $('#model-indicator');
-const statusPanel = $('#status-panel');
+const previewPanel = $('#preview-panel');
+const statusBar = $('#status-bar');
+const statusPopover = $('#status-popover');
 
 //  i18n
 function t(key) { return I18N[lang]?.[key] ?? I18N.zh[key] ?? key; }
@@ -214,9 +216,9 @@ function applyI18n() {
   const es = $('#empty-state .empty-sub');
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
- // 标签栏对话标签
-  const chatTab = tabList?.querySelector('[data-tab="chat"] .tab-label');
-  if (chatTab) chatTab.textContent = t('tabChat');
+ // 预览栏关闭按钮标题
+  const btnClosePv = $('#btn-close-preview');
+  if (btnClosePv) btnClosePv.title = t('closePreview');
  // 文档工具栏刷新按钮标题
   const btnRefresh = $('#btn-doc-refresh');
   if (btnRefresh) btnRefresh.title = t('docReload');
@@ -272,9 +274,9 @@ async function init() {
   if (new URLSearchParams(location.search).get('open') === 'settings') {
     openSettings();
   }
- // Verification helper: `?panel=open` forces the status panel open (narrow viewports).
+ // Verification helper: `?panel=open` forces the preview panel open (narrow viewports).
   if (new URLSearchParams(location.search).get('panel') === 'open') {
-    panelExpanded = true;
+    previewOpen = true;
   }
  // Verification helper: `?file=<path>` opens a file in the workspace tab (headless screenshots).
   const urlFile = new URLSearchParams(location.search).get('file');
@@ -288,43 +290,57 @@ async function init() {
 }
 
 /**
- * 状态面板展开/收起。
- * 宽屏 >1400px：默认常驻展开，收起用 .collapsed。
- * 窄屏 ≤1400px：默认收起，展开为右侧浮层（.expanded）。
- * 初值由 initPanelDefault 按视口设定。
+ * 右侧预览栏展开/收起。
+ * 宽屏 >1400px：默认常驻（挤压布局，右侧 340px）。
+ * 窄屏 ≤1400px：默认收起，打开文件时以 .expanded 挤压展开。
+ * 用户手动开合后 previewOpen 覆盖默认值（null = 跟随视口）。
  */
 function applyPanelState() {
-  if (!statusPanel) return;
+  if (!previewPanel) return;
   const narrow = window.matchMedia('(max-width: 1400px)').matches;
-  let open;
+  const open = previewOpen === null ? !narrow : previewOpen === true;
+  previewPanel.classList.remove('collapsed', 'expanded');
   if (narrow) {
-    statusPanel.classList.remove('collapsed');
-    open = panelExpanded === true;
-    statusPanel.classList.toggle('expanded', open);
-  } else {
-    statusPanel.classList.remove('expanded');
-    open = panelExpanded !== false;
-    statusPanel.classList.toggle('collapsed', !open);
+    if (open) previewPanel.classList.add('expanded');
+  } else if (!open) {
+    previewPanel.classList.add('collapsed');
   }
  // 按钮箭头方向指示"当前可执行的动作"：展开时朝右（可收起）
   const btn = $('#btn-toggle-panel');
   if (btn) btn.style.transform = open ? 'rotate(180deg)' : '';
 }
 
+/**
+ * 状态详情浮层开合。
+ * 【做什么】点击底部状态条时向上浮出四张详情卡；Esc 或再次点击收起。
+ * 【为什么存在】详情是低频信息，不该常驻占宽度；但必须随时可查。
+ * 【如何实现】切换 .hidden；展开时刷新一次快照（避免看到过期数字）。
+ */
+function setStatusPopover(open) {
+  if (!statusPopover) return;
+  statusPopover.classList.toggle('hidden', !open);
+  const btn = $('#btn-status-expand');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) refreshStatusPanel();
+}
+
+function toggleStatusPopover() {
+  if (!statusPopover) return;
+  setStatusPopover(statusPopover.classList.contains('hidden'));
+}
+
 function togglePanel() {
   const narrow = window.matchMedia('(max-width: 1400px)').matches;
   const isOpen = narrow
-    ? statusPanel.classList.contains('expanded')
-    : !statusPanel.classList.contains('collapsed');
-  panelExpanded = !isOpen;
+    ? previewPanel.classList.contains('expanded')
+    : !previewPanel.classList.contains('collapsed');
+  previewOpen = !isOpen;
   applyPanelState();
-  if (panelExpanded) refreshStatusPanel();
 }
 
-/** 按当前视口设定面板默认开合（用户未手动操作前） */
+/** 预览栏默认开合由视口决定，previewOpen 保持 null（未手动干预） */
 function initPanelDefault() {
-  const narrow = window.matchMedia('(max-width: 1400px)').matches;
-  panelExpanded = !narrow;
+  previewOpen = null;
 }
 
 /**
@@ -360,6 +376,7 @@ async function loadConfig() {
     $('#pref-lang').value = lang;
  // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
     setStat('#st-model', data.activeModel || null);
+    setBarText('#sb-model', data.activeModel || null);
     setStat('#st-window',
       typeof data.contextWindow === 'number' ? `${fmtTokens(data.contextWindow)} tok` : null);
  // 能力标识（来自配置字段，不靠模型名猜测）
@@ -587,6 +604,11 @@ function updateModelStatus() {
       }
       setConnState(connStatus, text, cls);
       setConnState(connStatusMain, text, cls);
+      const sbLed = $('#sb-led');
+      if (sbLed && !sbLed.classList.contains('ok') && !sbLed.classList.contains('warn')
+          && !sbLed.classList.contains('bad')) {
+        sbLed.className = 'sb-led ' + (cls === 'online' ? 'ok' : cls === 'warn' ? 'warn' : 'bad');
+      }
  // 状态面板的模型区（连接 + Base URL）
       const stConn = $('#st-conn');
       if (stConn) {
@@ -659,6 +681,13 @@ function setStat(id, value, kind) {
   if (!el) return;
   el.textContent = value == null || value === '' ? DASH : String(value);
   el.className = 'stat-v' + (kind ? ' ' + kind : '');
+}
+
+/** 状态条文本写入（保留元素自身 className，不覆盖为 stat-v） */
+function setBarText(sel, value) {
+  const el = $(sel);
+  if (!el) return;
+  el.textContent = value == null || value === '' ? DASH : String(value);
 }
 
 function setBar(id, ratio) {
@@ -747,6 +776,55 @@ function renderStatusPanel(s) {
   setStat('#st-resp', typeof rt?.lastDurationMs === 'number' ? fmtMs(rt.lastDurationMs) : null);
   setStat('#st-tokens', typeof rt?.totalTokens === 'number' ? fmtTokens(rt.totalTokens) : null);
   setStat('#st-reqs', typeof rt?.requests === 'number' ? fmtNum(rt.requests) : null);
+
+ //  底部状态条（与详情浮层同源，压缩成一行）
+  renderStatusBar(s);
+}
+
+/**
+ * 底部状态条渲染。
+ * 【做什么】把同一份 status 快照压成一行：KV 占用（含量条）、步骤、耗时、累计 token、状态灯。
+ * 【为什么存在】原右栏 300px 承担这些数字；右栏改为内容预览后，这些关键数字仍需常驻可见，
+ *           但不该再占用可观的宽度。
+ * 【如何实现】数据源与详情浮层完全相同（GET /api/sessions/:id/status 快照），
+ *           缺失一律 "—"，不推算不伪造（沿用详情面板同一约束）。
+ */
+function renderStatusBar(s) {
+  const task = s.task;
+  const ctx = s.context;
+  const rt = s.runtime;
+
+  const used = ctx?.estimatedTokens;
+  const windowSize = ctx?.budget?.window;
+  const hasCtx = typeof used === 'number' && typeof windowSize === 'number';
+
+  const stepIdx = task?.stepIndex;
+  const stepBudget = s.stepBudget;
+  const hasStep = typeof stepIdx === 'number' && typeof stepBudget === 'number';
+  const hasDur = typeof task?.durationMs === 'number';
+  const hasTok = typeof rt?.totalTokens === 'number';
+
+  setBarText('#sb-kv', hasCtx ? `${fmtTokens(used)} / ${fmtTokens(windowSize)}` : null);
+  setBar('#sb-kvbar', hasCtx && windowSize > 0 ? used / windowSize : null);
+  setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} 步` : null);
+  setBarText('#sb-dur', hasDur ? fmtMs(task.durationMs) : null);
+  setBarText('#sb-token', hasTok ? `${fmtTokens(rt.totalTokens)} tok` : null);
+
+ // 无数据的分组整组隐藏（含分隔符），避免一排 "—" 看起来像坏了
+  const showGroup = (id, show) => { const g = $(id); if (g) g.hidden = !show; };
+  showGroup('#grp-kv', hasCtx);
+  showGroup('#grp-step', hasStep);
+  showGroup('#grp-dur', hasDur);
+  showGroup('#grp-token', hasTok);
+
+ // 状态灯：优先反映任务状态，无任务时由连接状态（setConnState）决定
+  const led = $('#sb-led');
+  if (led) {
+    led.className = 'sb-led';
+    if (task?.state === 'RUNNING') led.classList.add('ok');
+    else if (task?.state === 'WAITING') led.classList.add('warn');
+    else if (task?.state === 'FAILED' || task?.state === 'CANCELLED') led.classList.add('bad');
+  }
 }
 
 function startStatusPolling() {
@@ -772,96 +850,33 @@ function startStatusPolling() {
 // ══════════════════════════════════════════════════════════════════════
 
 /** @type {Map<string, {name: string, path: string}>} 已打开的文件标签 */
-const openFiles = new Map();
-/** 当前激活标签：'chat' 或文件路径 */
-let activeTab = 'chat';
-
-const tabBar = $('#tab-bar');
-const tabList = $('#tab-list');
 const chatView = $('#chat-view');
-const docView = $('#doc-view');
 const docContent = $('#doc-content');
 const docPath = $('#doc-path');
+/** 当前预览的文件路径（null = 右栏无内容） */
+let currentDocPath = null;
 
 /**
- * 打开文件标签。
+ * 在右侧预览栏打开文件。
+ * 【做什么】把文件内容显示在 #preview-panel，对话永远留在中央区。
+ * 【为什么存在】旧实现把文件开成中央区标签页，会顶掉对话视图——任务执行中想看
+ *           文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
+ * 【如何实现】设置 previewOpen 让右栏挤压展开，再走 loadDocContent 读取渲染。
  * @param {string} filePath - workspace 相对路径（如 'README.md'）
- * @param {string} [displayName] - 显示名（默认取 basename）
+ * @param {string} [displayName] - 备用显示名（当前由后端返回的 path 决定，保留参数兼容调用方）
  */
 async function openFileTab(filePath, displayName) {
- // 已打开 → 切换到该标签
-  if (openFiles.has(filePath)) {
-    activateTab(filePath);
-    return;
-  }
- // 创建标签
-  const name = displayName || filePath.split('/').pop() || filePath;
-  openFiles.set(filePath, { name, path: filePath });
-  renderTabBar();
-  activateTab(filePath);
- // 加载内容
+  currentDocPath = filePath;
+  previewOpen = true;
+  applyPanelState();
   await loadDocContent(filePath);
 }
 
-/** 关闭文件标签 */
-function closeFileTab(filePath) {
-  if (!openFiles.has(filePath)) return;
-  openFiles.delete(filePath);
-  renderTabBar();
- // 如果关闭的是当前标签 → 切回对话或最后一个文件
-  if (activeTab === filePath) {
-    const remaining = [...openFiles.keys()];
-    if (remaining.length > 0) {
-      activateTab(remaining[remaining.length - 1]);
-    } else {
-      activateTab('chat');
-    }
-  }
-}
-
-/** 切换激活标签 */
-function activateTab(tabId) {
-  activeTab = tabId;
-  const isChat = tabId === 'chat';
-  chatView.classList.toggle('hidden', !isChat);
-  docView.classList.toggle('hidden', isChat);
- // 高亮
-  tabList.querySelectorAll('.tab-item').forEach((el) => {
-    el.classList.toggle('active', el.dataset.tab === tabId);
-  });
-  if (!isChat) {
- // 重新加载内容（文件可能已被 Agent 修改）
-    loadDocContent(tabId);
-  }
-}
-
-/** 渲染标签栏 */
-function renderTabBar() {
- // 对话标签始终在第一位
-  let html = `<div class="tab-item ${activeTab === 'chat' ? 'active' : ''}" data-tab="chat">
-    <span class="tab-label">${esc(t('tabChat'))}</span>
-  </div>`;
-  for (const [path, info] of openFiles) {
-    const active = activeTab === path ? ' active' : '';
-    html += `<div class="tab-item${active}" data-tab="${esc(path)}">
-      <span class="tab-label" title="${esc(info.name)}">${esc(info.name)}</span>
-      <button class="tab-close" data-close="${esc(path)}" title="${esc(t('docClose'))}">&times;</button>
-    </div>`;
-  }
-  tabList.innerHTML = html;
- // 绑定事件
-  tabList.querySelectorAll('.tab-item').forEach((el) => {
-    el.addEventListener('click', (e) => {
-      if (e.target.classList.contains('tab-close')) return;
-      activateTab(el.dataset.tab);
-    });
-  });
-  tabList.querySelectorAll('.tab-close').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeFileTab(btn.dataset.close);
-    });
-  });
+/** 关闭预览：右栏收起，对话占满中央区 */
+function closePreview() {
+  previewOpen = false;
+  currentDocPath = null;
+  applyPanelState();
 }
 
 /** 从后端加载文件内容并渲染 */
@@ -1077,10 +1092,10 @@ function inlineMd(text) {
   return s;
 }
 
-/** 刷新当前文档（重新从后端读取） */
+/** 刷新当前预览的文档（重新从后端读取，文件可能已被 Agent 修改） */
 function refreshCurrentDoc() {
-  if (activeTab !== 'chat') {
-    loadDocContent(activeTab);
+  if (currentDocPath) {
+    loadDocContent(currentDocPath);
   }
 }
 
@@ -1816,7 +1831,12 @@ function setupEvents() {
   window.addEventListener('resize', () => applyPanelState());
 
  // 文件工作区
-  renderTabBar(); // 初始只有"对话"标签
+ // 右侧预览栏（初始无内容：宽屏常驻空态，窄屏收起）
+  const btnClosePreview = $('#btn-close-preview');
+  if (btnClosePreview) btnClosePreview.onclick = closePreview;
+
+ // 底部状态条：整条可点击展开详情
+  if (statusBar) statusBar.onclick = toggleStatusPopover;
   const btnDocRefresh = $('#btn-doc-refresh');
   if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
 
@@ -1923,6 +1943,7 @@ function setupEvents() {
     if (e.key === 'Escape') {
       closeSettings();
       closeModelEdit();
+      setStatusPopover(false);
     }
   });
 }

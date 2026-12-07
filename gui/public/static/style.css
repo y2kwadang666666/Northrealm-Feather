@@ -102,7 +102,7 @@
 
   /* Layout */
   --sidebar-w: 272px;
-  --panel-w: 300px;
+  --preview-w: 340px;
 }
 
 [data-theme="dark"] {
@@ -906,11 +906,19 @@ body {
 .attach-icon { display: flex; }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   D. RIGHT STATUS PANEL
+   D. 右侧内容预览（玻璃）
+   【做什么】显示工作区里点击的文件（Markdown 渲染或纯文本）。
+   【为什么存在】原方案把文件开在中央区标签页，会顶掉对话视图——任务执行中
+             想看文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
+             文件移到右侧常驻后，对话永远不被遮挡。
+   【如何实现】宽度 --preview-w，flex 参与布局（挤压而非浮层遮挡）；
+             #preview-panel.collapsed 归零（关闭按钮 / 窄屏默认收起）；
+             内容容器复用 #doc-content 与既有 Markdown 渲染器。
+   【不可破坏的约定】文件路径必须经后端 workspace 守卫；Markdown 原始 HTML 不执行。
    ═══════════════════════════════════════════════════════════════════════ */
-#status-panel {
-  width: var(--panel-w);
-  min-width: var(--panel-w);
+#preview-panel {
+  width: var(--preview-w);
+  min-width: var(--preview-w);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -923,15 +931,112 @@ body {
   position: relative;
   z-index: 2;
 }
-#status-panel::before {
+#preview-panel::before {
   content: '';
   position: absolute; top: 0; bottom: 0; left: 0; width: 1px;
   background: linear-gradient(180deg, var(--edge-top), transparent 55%, var(--edge-bottom));
   pointer-events: none;
 }
-#status-panel.collapsed {
+#preview-panel.collapsed {
   width: 0; min-width: 0; opacity: 0;
   border-left-width: 0;
+}
+#preview-panel .panel-header {
+  padding: 13px 12px 9px 16px;
+  gap: 10px;
+  align-items: center;
+}
+#preview-panel .doc-path { flex: 1; min-width: 0; font-size: var(--fs-sm); }
+#preview-panel .doc-content { padding: 14px 18px 36px; }
+
+/* ── 底部状态条（常驻一行） ─────────────────────────────────────────
+   【做什么】把原 300px 竖栏里的 18 行字段压成一行关键数字。
+   【为什么存在】竖栏占 20% 屏宽却只装短字段；一行条同样能回答"现在在干什么、
+             KV 用了多少、多久、多少 token"。
+   【如何实现】flex 布局 + 可在窄屏隐藏次要项；点击展开 #status-popover。 */
+.status-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 14px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.46);
+  -webkit-backdrop-filter: blur(var(--blur-md)) saturate(160%);
+  backdrop-filter: blur(var(--blur-md)) saturate(160%);
+  border-top: 1px solid var(--hairline);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--t-fast) var(--ease);
+}
+.status-bar:hover { background: rgba(255, 255, 255, 0.66); }
+[data-theme="dark"] .status-bar { background: rgba(18, 23, 34, 0.56); }
+[data-theme="dark"] .status-bar:hover { background: rgba(28, 34, 48, 0.72); }
+.sb-led {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--text-3); flex-shrink: 0;
+  transition: background var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.sb-led.ok { background: var(--green); box-shadow: 0 0 0 3px var(--green-glow); }
+.sb-led.warn { background: var(--amber); box-shadow: 0 0 0 3px rgba(194, 118, 10, 0.18); }
+.sb-led.bad { background: var(--red); box-shadow: 0 0 0 3px var(--red-glow); }
+.sb-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sb-item b { font-weight: 550; color: var(--text); font-variant-numeric: tabular-nums; }
+.sb-strong { font-weight: 600; color: var(--text); max-width: 148px; }
+.sb-sep { width: 1px; height: 11px; background: var(--hairline); flex-shrink: 0; }
+.sb-track {
+  width: 54px; height: 4px; border-radius: var(--r-full);
+  background: rgba(10, 20, 40, 0.09); overflow: hidden; flex-shrink: 0;
+}
+[data-theme="dark"] .sb-track { background: rgba(255, 255, 255, 0.12); }
+.sb-fill {
+  display: block; height: 100%; width: 0; border-radius: var(--r-full);
+  background: linear-gradient(90deg, var(--blue-2), var(--blue));
+  transition: width var(--t-med) var(--ease);
+}
+.sb-fill.warn { background: linear-gradient(90deg, #f5c76a, var(--amber)); }
+.sb-fill.bad { background: linear-gradient(90deg, #f58b8b, var(--red)); }
+.sb-toggle {
+  margin-left: auto;
+  display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 20px; flex-shrink: 0;
+  border: 0; background: transparent; color: var(--text-2);
+  cursor: pointer; border-radius: var(--r-xs);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
+              transform var(--t-med) var(--ease);
+}
+.sb-toggle:hover { background: var(--blue-soft); color: var(--blue); }
+.sb-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+/* ── 状态详情浮层（向上弹出，不挤压布局） ───────────────────────── */
+.status-popover {
+  position: absolute;
+  left: 0; right: 0;
+  bottom: 28px;
+  max-height: 46vh;
+  z-index: 30;
+  background: var(--glass-overlay);
+  -webkit-backdrop-filter: blur(var(--blur-lg)) saturate(170%);
+  backdrop-filter: blur(var(--blur-lg)) saturate(170%);
+  border-top: 1px solid var(--hairline);
+  box-shadow: 0 -10px 34px rgba(16, 24, 40, 0.10);
+  animation: popoverIn var(--t-med) var(--ease-out);
+}
+.status-popover.hidden { display: none; }
+.status-popover .panel-scroll {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 10px;
+  padding: 14px 16px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.status-popover .status-card { margin-bottom: 0; }
+@keyframes popoverIn {
+  from { transform: translateY(10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
 }
 
 .panel-header {
@@ -1228,22 +1333,22 @@ body {
    RESPONSIVE
    ═══════════════════════════════════════════════════════════════════════ */
 @media (max-width: 1600px) {
-  :root { --sidebar-w: 256px; --panel-w: 284px; }
+  :root { --sidebar-w: 256px; --preview-w: 320px; }
   .chat-messages { padding: 20px 18px 8px; }
   #input-area { padding: 8px 18px 16px; }
 }
 @media (max-width: 1440px) {
-  :root { --sidebar-w: 244px; --panel-w: 272px; }
+  :root { --sidebar-w: 244px; --preview-w: 300px; }
   .msg { max-width: 78%; }
 }
-/* 1366 and below: status panel starts collapsed; expanding it squeezes the
-   layout (flex) instead of floating on top, so it never covers the input
-   or the send button. */
+/* 1400 and below: preview starts collapsed; opening a file expands it in
+   flex flow (squeezes the conversation) rather than floating on top, so it
+   never covers the input area or the send button. */
 @media (max-width: 1400px) {
-  :root { --panel-w: 248px; }
-  #status-panel { width: 0; min-width: 0; opacity: 0; border-left-width: 0; }
-  #status-panel.expanded {
-    width: var(--panel-w); min-width: var(--panel-w); opacity: 1;
+  :root { --preview-w: 276px; }
+  #preview-panel { width: 0; min-width: 0; opacity: 0; border-left-width: 0; }
+  #preview-panel.expanded {
+    width: var(--preview-w); min-width: var(--preview-w); opacity: 1;
     border-left: 1px solid var(--hairline);
     background: var(--glass-overlay); /* denser glass on narrow screens for legibility */
   }
@@ -1277,13 +1382,16 @@ body {
   .chip { max-width: 96px; }
   .input-wrap { border-radius: var(--r-lg); }
   .drawer { width: 100vw; max-width: 100vw; }
-  /* Phone: the status panel becomes a full-height overlay drawer
+  /* Phone: the preview panel becomes a full-height overlay drawer
      (squeezing would leave too little room for the conversation). */
-  #status-panel.expanded {
+  #preview-panel.expanded {
     position: fixed; right: 0; top: 0; bottom: 0;
     width: 86vw; min-width: 86vw; z-index: 150;
     box-shadow: var(--sh-4);
   }
+  .status-bar { gap: 7px; padding: 0 10px; }
+  .sb-strong { max-width: 84px; }
+  .sb-track { display: none; }
   .empty-mark { width: 50px; height: 50px; border-radius: 15px; }
   .ambient-blob { filter: blur(70px); }
 }
@@ -1809,3 +1917,20 @@ body {
   color: var(--blue, #007aff);
 }
 [data-theme="dark"] .msg-att-file { background: rgba(0,122,255,.15); color: #6cb4ff; }
+
+/* ── 预览栏空态 ───────────────────────────────────────────────────── */
+.doc-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: 24px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  color: var(--text-3);
+}
+/* 状态条分组：display:contents 让内部元素直接参与父级 flex；
+   [hidden] 必须显式覆盖，否则 display:contents 会盖掉 UA 的 display:none */
+.sb-group { display: contents; }
+.sb-group[hidden] { display: none; }
