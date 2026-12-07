@@ -1673,3 +1673,126 @@ body {
   .doc-toolbar { padding: 6px 12px; }
   .doc-content { padding: 14px 12px 28px; }
 }
+
+/* ── 附件卡片（多模态交互）───────────────────────────────────────── */
+.attachment-cards {
+  display: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px 0;
+}
+.attachment-cards:not(:empty) { display: flex; }
+.att-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface-glass, rgba(255,255,255,.55));
+  backdrop-filter: blur(16px) saturate(1.5);
+  border: 1px solid var(--border, rgba(0,0,0,.08));
+  font-size: var(--fs-sm, 12px);
+  max-width: 280px;
+  animation: att-in .18s ease-out;
+}
+@keyframes att-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.att-thumb {
+  width: 32px; height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border, rgba(0,0,0,.06));
+}
+.att-icon {
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  background: rgba(100,140,255,.12);
+  color: var(--blue, #007aff);
+  flex-shrink: 0;
+}
+.att-info { flex: 1; min-width: 0; }
+.att-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text, #1d1d1f);
+}
+.att-meta {
+  font-size: 11px;
+  color: var(--text-secondary, #6e6e73);
+}
+.att-remove {
+  width: 20px; height: 20px;
+  border: none;
+  background: rgba(0,0,0,.06);
+  border-radius: 50%;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--text-secondary, #6e6e73);
+  flex-shrink: 0;
+  transition: background .15s;
+}
+.att-remove:hover { background: rgba(255,59,90,.15); color: var(--red, #ff3b5a); }
+
+/* 拖放反馈 */
+.input-wrap.drag-over {
+  outline: 2px dashed var(--blue, #007aff);
+  outline-offset: -2px;
+  border-radius: 30px;
+}
+.input-wrap.drag-over::after {
+  content: '释放以添加附件';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--blue, #007aff);
+  background: rgba(0,122,255,.06);
+  border-radius: 30px;
+  pointer-events: none;
+}
+.input-wrap { position: relative; }
+
+/* 深色主题附件卡片 */
+[data-theme="dark"] .att-card {
+  background: rgba(30,30,32,.65);
+  border-color: rgba(255,255,255,.08);
+}
+[data-theme="dark"] .att-name { color: #f5f5f7; }
+[data-theme="dark"] .att-meta { color: #a1a1a6; }
+[data-theme="dark"] .att-icon { background: rgba(0,122,255,.18); }
+[data-theme="dark"] .att-remove { background: rgba(255,255,255,.08); color: #a1a1a6; }
+[data-theme="dark"] .att-remove:hover { background: rgba(255,59,90,.2); color: #ff6b8a; }
+
+/* 消息气泡内的附件 */
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.msg-att-thumb {
+  width: 64px; height: 64px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border, rgba(0,0,0,.08));
+}
+.msg-att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(100,140,255,.1);
+  font-size: 12px;
+  color: var(--blue, #007aff);
+}
+[data-theme="dark"] .msg-att-file { background: rgba(0,122,255,.15); color: #6cb4ff; }

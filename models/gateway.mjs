@@ -32,18 +32,55 @@ function classifyNetworkError(e) {
 }
 
 /**
+ * 把内部消息 + 图片附件转换为 OpenAI 多模态 messages 载荷。
+ * 【做什么】将 user 消息中携带的 attachments（含图片 base64 + MIME）展开为
+ * OpenAI Chat Completions 的 content 数组（text part + image_url part）。
+ * 【为什么存在】OpenAI 兼容协议的图片理解依赖 content 数组 + image_url 块，
+ * 不能仅把文件名写入文本 prompt（那只是"提到图片"，不是"看到图片"）。
+ * 【如何实现】
+ * - 无附件消息：content 保持字符串（向后兼容，不改变现有行为）。
+ * - 有图片附件的 user 消息：content 改为数组，首项为 text（原有文本），
+ *   后续每项为 { type:'image_url', image_url:{ url:'data:<mime>;base64,<data>' } }。
+ * - 文档类附件（.md/.txt/.json/.csv 等）：内容直接拼入 text 部分（作为上下文），
+ *   由上层 context builder 做预算控制，这里只负责协议转换。
+ * 【与谁关联】被 chatStream 调用；images 由 core/loop 从 session 附件解析后传入。
+ * 【不可破坏的约定】
+ * - 不含图片的消息绝不改为数组（保持 KV Cache 前缀稳定）。
+ * - base64 数据必须来自已校验的附件，不接受任意 URL。
+ */
+export function toOpenAIMessages(messages) {
+  let changed = false;
+  const out = messages.map((m) => {
+    if (m.role !== 'user' || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
+    const imgs = m.attachments.filter((a) => a.isImage && a.base64);
+    if (imgs.length === 0) return m;
+    changed = true;
+    const content = [
+      { type: 'text', text: m.content || '' },
+      ...imgs.map((a) => ({
+        type: 'image_url',
+        image_url: { url: `data:${a.mime};base64,${a.base64}` },
+      })),
+    ];
+    return { role: m.role, content };
+  });
+  return changed ? out : messages;
+}
+
+/**
  * 流式对话。
  * @param {object} o
  * @param {string} o.baseURL 形如 http://127.0.0.1:8085/v1
  * @param {string} [o.apiKey]
  * @param {string} o.model
- * @param {Array} o.messages
+ * @param {Array} o.messages 内部消息（可含 attachments 字段）
  * @param {Array} [o.tools] OpenAI 格式
  * @param {number} [o.temperature=0]
  * @param {number} [o.maxOutputTokens]
  * @param {number} [o.timeoutMs=120000]
  * @param {AbortSignal} [o.signal]
  * @param {(e:{type:string,delta?:string,index?:number,name?:string})=>void} [o.onDelta]
+ * @param {boolean} [o.visionEnabled] 当前模型是否支持图片（false 时图片附件降级为文本描述）
  */
 export async function chatStream({
   baseURL,
@@ -56,14 +93,19 @@ export async function chatStream({
   timeoutMs = 120000,
   signal,
   onDelta,
+  visionEnabled = false,
 }) {
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
 
   const url = `${baseURL.replace(/\/+$/, '')}/chat/completions`;
+
+  // 多模态转换：仅当 visionEnabled 且消息含图片附件时，展开为 content 数组
+  const apiMessages = visionEnabled ? toOpenAIMessages(messages) : messages;
+
   const body = {
     model,
-    messages,
+    messages: apiMessages,
     temperature,
     stream: true,
     stream_options: { include_usage: true },

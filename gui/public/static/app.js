@@ -211,16 +211,15 @@ function applyI18n() {
  // 文档工具栏刷新按钮标题
   const btnRefresh = $('#btn-doc-refresh');
   if (btnRefresh) btnRefresh.title = t('docReload');
- // 附件按钮（占位：禁用 + i18n 标题）
+ // 附件按钮（已启用：文件选择 + 拖放 + 粘贴）
   const btnAttach = $('#btn-attach');
   if (btnAttach) {
     btnAttach.title = t('attach');
-    btnAttach.disabled = true;
-    btnAttach.style.opacity = '0.35';
-    btnAttach.style.cursor = 'not-allowed';
+    btnAttach.disabled = false;
+    btnAttach.style.opacity = '';
+    btnAttach.style.cursor = '';
+    btnAttach.onclick = () => fileInput.click();
   }
-  const attachHint = $('#attachment-hint .attach-text');
-  if (attachHint) attachHint.textContent = t('attach');
  // Re-render sessions with i18n
   loadSessions();
 }
@@ -245,6 +244,7 @@ async function init() {
   await loadConfig();
   await loadSessions();
   setupEvents();
+  setupDropZone(); // 附件拖放 + 粘贴
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
 
@@ -1119,16 +1119,34 @@ function flashTaskStatus(text) {
 //  Chat
 async function sendMessage() {
   const msg = chatInput.value.trim();
-  if (!msg) return;
+  const hasAtts = attachments.length > 0;
+  if (!msg && !hasAtts) return;
 
-  addMessage('user', msg);
+  // 渲染用户气泡：文本 + 附件缩略图
+  addMessage('user', msg || (hasAtts ? '[附件]' : ''));
+  if (hasAtts) {
+    const lastBubble = chatMessages.querySelector('.msg.user:last-child');
+    if (lastBubble) {
+      const attRow = document.createElement('div');
+      attRow.className = 'msg-attachments';
+      for (const att of attachments) {
+        if (att.isImage && att.thumbnail) {
+          attRow.innerHTML += `<img class="msg-att-thumb" src="${att.thumbnail}" title="${esc(att.filename)}">`;
+        } else {
+          attRow.innerHTML += `<span class="msg-att-file">&#128196; ${esc(att.filename)}</span>`;
+        }
+      }
+      lastBubble.querySelector('.content').appendChild(attRow);
+    }
+  }
   showEmptyState(false);
   chatInput.value = '';
   autoResize();
   updateSendState();
 
   if (!isRunning) {
-    await runChatTask(msg);
+    await runChatTask(msg, hasAtts ? attachments.map((a) => a.id) : []);
+    clearAttachments();
   } else {
  // 有任务运行中：交给服务端分类并按其结论调度。
  // question → 优先回答（loop 下个 step 的 system 提示会要求先答）
@@ -1186,7 +1204,7 @@ function markLastUserMessage(kind) {
   if (last) attachIntentBadge(last, kind);
 }
 
-async function runChatTask(message) {
+async function runChatTask(message, attachmentIds) {
  // ：运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
  // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
@@ -1197,10 +1215,12 @@ async function runChatTask(message) {
   currentAbort = new AbortController();
 
   try {
+    const payload = { sessionId: currentSessionId, message: message || '' };
+    if (attachmentIds && attachmentIds.length) payload.attachmentIds = attachmentIds;
     const r = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: currentSessionId, message }),
+      body: JSON.stringify(payload),
       signal: currentAbort.signal,
     });
 
@@ -1311,7 +1331,7 @@ async function runChatTask(message) {
  * （运行期间允许追加指令，见 runChatTask 注释）。
  */
 function updateSendState() {
-  btnSend.disabled = chatInput.value.trim().length === 0;
+  btnSend.disabled = chatInput.value.trim().length === 0 && attachments.length === 0;
 }
 
 /**
@@ -1488,6 +1508,160 @@ async function saveModel() {
   closeModelEdit();
   loadConfig();
   updateModelStatus();
+}
+
+// ── 附件管理（多模态交互）──────────────────────────────────────────
+// 做什么：管理当前输入框中的附件（文件选择 / 拖放 / 粘贴），
+// 上传到后端 /api/attachment，在发送时携带 attachmentIds。
+// 有什么用：让用户在对话中附带文档和图片，支持视觉模型理解图片。
+// 如何实现：FileReader 读 base64 → fetch 上传 → 附件卡片 UI → 发送时传 IDs。
+// 关联：index.html 的 #attachment-cards 容器、#btn-attach 按钮、
+//       gui/server.mjs 的 POST /api/attachment 和 GET /api/sessions/attachments。
+const attachments = []; // 当前消息的附件 [{id, filename, mime, size, isImage, thumbnail}]
+const fileInput = document.createElement('input');
+fileInput.type = 'file';
+fileInput.multiple = true;
+fileInput.accept = '.txt,.md,.markdown,.json,.csv,.xml,.log,.py,.js,.mjs,.ts,.html,.css,.sh,.bat,.c,.h,.cpp,.java,.rs,.go,.rb,.php,.sql,.png,.jpg,.jpeg,.webp,.gif';
+fileInput.style.display = 'none';
+document.body.appendChild(fileInput);
+fileInput.onchange = () => { handleFiles(fileInput.files); fileInput.value = ''; };
+
+/** 处理文件列表（选择 / 拖放 / 粘贴统一入口） */
+async function handleFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+  const maxAttach = 8;
+  const room = maxAttach - attachments.length;
+  if (room <= 0) return;
+  for (const file of files.slice(0, room)) {
+    if (file.size > 10 * 1024 * 1024) continue; // 10MB 限制
+    try {
+      const b64 = await readFileAsBase64(file);
+      const r = await fetch('/api/attachment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: currentSessionId,
+          filename: file.name,
+          mime: file.type || guessMime(file.name),
+          data: b64,
+        }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        console.warn('attachment upload failed:', d.error);
+        continue;
+      }
+      const att = await r.json();
+      att._file = file; // 本地引用（用于重试）
+      attachments.push(att);
+    } catch (e) {
+      console.warn('attachment error:', e.message);
+    }
+  }
+  renderAttachmentCards();
+  updateSendState();
+}
+
+/** File → base64（不含 data: 前缀） */
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1] || '');
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+/** 从文件名猜 MIME */
+function guessMime(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  const map = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', webp:'image/webp', gif:'image/gif',
+    txt:'text/plain', md:'text/markdown', json:'application/json', csv:'text/csv', xml:'application/xml',
+    html:'text/html', css:'text/css', js:'text/javascript', py:'text/x-python', sh:'text/x-shellscript' };
+  return map[ext] || 'application/octet-stream';
+}
+
+/** 格式化文件大小 */
+function fmtSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+/** 渲染附件卡片 */
+function renderAttachmentCards() {
+  const container = $('#attachment-cards');
+  if (!container) return;
+  container.innerHTML = '';
+  for (const att of attachments) {
+    const card = document.createElement('div');
+    card.className = 'att-card';
+    card.dataset.id = att.id;
+    let thumbHtml = '';
+    if (att.isImage && att.thumbnail) {
+      thumbHtml = `<img class="att-thumb" src="${att.thumbnail}" alt="">`;
+    } else {
+      thumbHtml = `<span class="att-icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4 1.5h5.5L13 5v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z"/><path d="M9 1.5V5h4"/></svg></span>`;
+    }
+    card.innerHTML = `${thumbHtml}
+      <div class="att-info">
+        <div class="att-name">${esc(att.filename)}</div>
+        <div class="att-meta">${fmtSize(att.size)}</div>
+      </div>
+      <button class="att-remove" title="Remove" aria-label="Remove">&times;</button>`;
+    card.querySelector('.att-remove').onclick = (e) => {
+      e.stopPropagation();
+      removeAttachment(att.id);
+    };
+    container.appendChild(card);
+  }
+}
+
+/** 移除附件 */
+function removeAttachment(id) {
+  const idx = attachments.findIndex((a) => a.id === id);
+  if (idx >= 0) attachments.splice(idx, 1);
+  renderAttachmentCards();
+  updateSendState();
+}
+
+/** 清空附件（发送后调用） */
+function clearAttachments() {
+  attachments.length = 0;
+  renderAttachmentCards();
+}
+
+/** 拖放支持 */
+function setupDropZone() {
+  const wrap = $('#input-wrap');
+  if (!wrap) return;
+  ['dragenter', 'dragover'].forEach((ev) => {
+    wrap.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); wrap.classList.add('drag-over'); });
+  });
+  ['dragleave', 'drop'].forEach((ev) => {
+    wrap.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); wrap.classList.remove('drag-over'); });
+  });
+  wrap.addEventListener('drop', (e) => {
+    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+  });
+  // 粘贴图片
+  chatInput.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) {
+          // 给粘贴的图片一个文件名
+          f.name = 'pasted-' + Date.now() + (f.type.includes('png') ? '.png' : f.type.includes('jpeg') ? '.jpg' : '.gif');
+          files.push(f);
+        }
+      }
+    }
+    if (files.length) { e.preventDefault(); handleFiles(files); }
+  });
 }
 
 //  Event Wiring

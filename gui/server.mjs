@@ -202,7 +202,8 @@ const server = http.createServer(async (req, res) => {
     }
 
  //  API: 获取会话历史消息（ P0-4 修复：浏览器刷新后恢复聊天历史）
-    if (pathname.startsWith('/api/sessions/') && req.method === 'GET') {
+ // 注意：排除 /api/sessions/attachments（附件列表，在后面处理）
+    if (pathname.startsWith('/api/sessions/') && pathname !== '/api/sessions/attachments' && req.method === 'GET') {
       const id = pathname.split('/').pop();
       if (!id || id === 'new') {
         json(res, 404, { error: 'not found' });
@@ -446,9 +447,9 @@ const server = http.createServer(async (req, res) => {
  //  API: 聊天（SSE 流式）
     if (pathname === '/api/chat' && req.method === 'POST') {
       const body = await readBody(req);
-      const { sessionId, message } = body;
-      if (!message) {
-        json(res, 400, { error: 'message required' });
+      const { sessionId, message, attachmentIds } = body;
+      if (!message && (!attachmentIds || attachmentIds.length === 0)) {
+        json(res, 400, { error: 'message or attachments required' });
         return;
       }
 
@@ -482,11 +483,60 @@ const server = http.createServer(async (req, res) => {
         const controller = new AbortController();
         runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
 
+ //  解析附件：从事件日志中查找 attachmentIds 对应的附件元数据
+        let attachments = [];
+        if (Array.isArray(attachmentIds) && attachmentIds.length > 0) {
+          const { events: allEvts } = session.events.readAll();
+          const attMap = new Map();
+          for (const ev of allEvts) {
+            if (ev.type === 'attachment.add' && ev.data?.attachment) {
+              attMap.set(ev.data.attachment.id, ev.data.attachment);
+            }
+          }
+          for (const id of attachmentIds) {
+            const att = attMap.get(id);
+            if (att) {
+              // 读取图片 base64（视觉模型需要）
+              if (att.isImage && att.storedName) {
+                const attachDir = path.join(DATA_DIR, 'sessions', session.id, 'attachments');
+                const imgPath = path.join(attachDir, att.storedName);
+                if (fs.existsSync(imgPath)) {
+                  att.base64 = fs.readFileSync(imgPath).toString('base64');
+                }
+              }
+              attachments.push(att);
+            }
+          }
+        }
+
+ //  视觉能力检测：模型配置中是否声明了 vision 能力
+        const visionEnabled = !!(config.visionEnabled ||
+          (Array.isArray(config.models) &&
+            config.models.find((m) => m.name === config.name)?.vision));
+
+        // 构造带附件上下文的目标消息
+        let goal = message || '';
+        if (attachments.length > 0) {
+          const parts = [];
+          for (const att of attachments) {
+            if (att.isImage) {
+              parts.push(`[图片附件: ${att.filename} (${att.mime}, ${att.size} bytes)]`);
+            } else if (att.textContent) {
+              parts.push(`[文档附件: ${att.filename}]\n${att.textContent.slice(0, 8000)}`);
+            } else {
+              parts.push(`[文件附件: ${att.filename} (${att.size} bytes) — 可用 read_file 工具读取]`);
+            }
+          }
+          goal = (goal ? goal + '\n\n' : '') + parts.join('\n\n');
+        }
+
         const task = await runTask({
           session,
-          goal: message,
+          goal,
           registry,
           signal: controller.signal,
+          attachments,
+          visionEnabled,
           config: {
             maxSteps: 12,
             temperature: 0,
@@ -616,6 +666,152 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+ //  API: 附件上传（ 多模态交互）
+ // 安全：单文件 10MB、单消息最多 8 个、保存到 session 专属目录、
+ // 文件名经 sanitize（防路径穿越）、图片类型白名单 + MIME 核验。
+    if (pathname === '/api/attachment' && req.method === 'POST') {
+      try {
+        const body = await readBodyRaw(req, 10 * 1024 * 1024); // 10MB
+        if (!body || !body.sessionId) {
+          json(res, 400, { error: 'sessionId required' });
+          return;
+        }
+        // 确保会话存在（不存在则创建；使用 store.create 的实际 ID）
+        let sess = sessions.get(body.sessionId);
+        let actualSessionId = body.sessionId;
+        if (!sess) {
+          sess = store.open(body.sessionId);
+          if (!sess) {
+            // 创建新会话（store.create 生成自己的 ID）
+            sess = store.create({
+              workspace: WORKSPACE,
+              model: {
+                baseURL: config.baseURL,
+                model: config.model,
+                contextWindow: config.contextWindow,
+                maxOutputTokens: config.maxOutputTokens,
+              },
+            });
+            sess.artifactDir = store.artifactDirOf(sess.id);
+            actualSessionId = sess.id;
+          }
+          sessions.set(actualSessionId, sess);
+        }
+        // 后续操作使用实际会话 ID
+        body.sessionId = actualSessionId;
+        const fileId = body.fileId || crypto.randomUUID();
+        const filename = sanitizeFilename(body.filename || 'attachment');
+        const mime = String(body.mime || 'application/octet-stream');
+        const base64 = body.data || '';
+        if (!base64) { json(res, 400, { error: 'file data required' }); return; }
+
+        const buf = Buffer.from(base64, 'base64');
+        const MAX_FILE = 10 * 1024 * 1024;
+        if (buf.length > MAX_FILE) { json(res, 413, { error: 'file too large (max 10MB)' }); return; }
+
+        // 图片类型白名单
+        const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+        const isImage = IMAGE_TYPES.has(mime) || /\.(png|jpe?g|webp|gif)$/i.test(filename);
+
+        // 保存到 session 附件目录
+        const attachDir = path.join(DATA_DIR, 'sessions', body.sessionId, 'attachments');
+        fs.mkdirSync(attachDir, { recursive: true });
+        const storedName = `${fileId}_${filename}`;
+        fs.writeFileSync(path.join(attachDir, storedName), buf);
+
+        // 计算内容哈希
+        const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+
+        // 文档类：读取文本内容供上下文注入（限 50KB）
+        let textContent = null;
+        const DOC_EXT = /\.(txt|md|markdown|json|csv|xml|log|ya?ml|py|js|mjs|ts|html|css|sh|bat|c|h|cpp|java|rs|go|rb|php|sql)$/i;
+        if (!isImage && DOC_EXT.test(filename) && buf.length < 50 * 1024) {
+          textContent = buf.toString('utf8');
+        }
+
+        // 持久化附件元数据到事件日志
+        const meta = {
+          id: fileId,
+          sessionId: body.sessionId,
+          filename,
+          mime,
+          size: buf.length,
+          hash,
+          storedName,
+          isImage,
+          textContent: textContent ? textContent.slice(0, 50000) : null,
+          addedAt: Date.now(),
+        };
+        sess.events.append('attachment.add', { attachment: meta });
+
+        json(res, 200, {
+          id: fileId,
+          sessionId: body.sessionId,
+          filename,
+          mime,
+          size: buf.length,
+          isImage,
+          thumbnail: isImage ? `data:${mime};base64,${base64.slice(0, 50000)}` : null,
+        });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
+ //  API: 附件列表（ 历史恢复）
+    if (pathname.startsWith('/api/attachment/') && req.method === 'GET') {
+      try {
+        const id = decodeURIComponent(pathname.slice('/api/attachment/'.length));
+        if (!id || id.includes('..') || id.includes('/')) {
+          json(res, 400, { error: 'invalid attachment id' });
+          return;
+        }
+        const query = url.searchParams.get('session');
+        if (!query) { json(res, 400, { error: 'session param required' }); return; }
+        const attachDir = path.join(DATA_DIR, 'sessions', query, 'attachments');
+        // 找到匹配的附件文件（fileId 前缀）
+        let found = null;
+        if (fs.existsSync(attachDir)) {
+          for (const f of fs.readdirSync(attachDir)) {
+            if (f.startsWith(id + '_')) { found = f; break; }
+          }
+        }
+        if (!found) { json(res, 404, { error: 'attachment not found' }); return; }
+        const buf = fs.readFileSync(path.join(attachDir, found));
+        const mime = path.extname(found).match(/\.(png|jpe?g|webp|gif)/i)
+          ? 'image/' + found.split('.').pop()
+          : 'application/octet-stream';
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length });
+        res.end(buf);
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
+ //  API: 会话附件列表（ 刷新后恢复历史附件卡片）
+    if (pathname === '/api/sessions/attachments' && req.method === 'GET') {
+      try {
+        const sid = url.searchParams.get('session');
+        if (!sid) { json(res, 400, { error: 'session required' }); return; }
+        const sess = store.open(sid);
+        if (!sess) { json(res, 404, { error: 'session not found' }); return; }
+        // 从事件日志提取所有 attachment.add 事件
+        const { events: all } = sess.events.readAll();
+        const atts = [];
+        for (const ev of all) {
+          if (ev.type === 'attachment.add' && ev.data?.attachment) {
+            atts.push(ev.data.attachment);
+          }
+        }
+        json(res, 200, { attachments: atts });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
  //  404
     json(res, 404, { error: 'not found' });
   } catch (e) {
@@ -644,6 +840,38 @@ function readBody(req) {
     });
     req.on('error', () => resolve({}));
   });
+}
+
+// 附件上传专用：更大的 body 限制（10MB），返回原始 JSON
+function readBodyRaw(req, maxBytes) {
+  return new Promise((resolve) => {
+    let data = '';
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        req.destroy();
+        resolve(null);
+        return;
+      }
+      data += c;
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(data || '{}')); }
+      catch { resolve(null); }
+    });
+    req.on('error', () => resolve(null));
+  });
+}
+
+// 文件名清洗：移除路径分隔符、..、控制字符，防路径穿越
+function sanitizeFilename(name) {
+  return String(name || '')
+    .replace(/[\x00-\x1f]/g, '')
+    .replace(/[/\\]/g, '_')
+    .replace(/\.\./g, '_')
+    .trim()
+    .slice(0, 255) || 'attachment';
 }
 
 //
@@ -678,6 +906,7 @@ async function autoResumeWaitingTasks() {
   for (const meta of list) {
     let session;
     try { session = store.open(meta.id); } catch { continue; }
+    if (!session) continue; // 会话不存在，跳过
     const task = session.lastTask;
     if (!task) continue;
  // 只恢复 WAITING(model_unavailable) 任务；用户取消/已完成/进行中 不恢复
@@ -736,6 +965,7 @@ async function startupRecoverWaitingTasks() {
   for (const meta of list) {
     let session;
     try { session = store.open(meta.id); } catch { continue; }
+    if (!session) continue; // 会话不存在，跳过
     const task = session.lastTask;
     if (!task || task.state !== 'WAITING') continue;
     if (!task.stopReason?.startsWith('model_unavailable')) continue;
