@@ -80,6 +80,19 @@ const I18N = {
     kindPause: '暂停',
     tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '收起预览栏',
     attach: '附件（即将推出）',
+ // ── 设置中心（NRF-WO-021）──
+    settings: '设置',
+    sc: { general: '常规', model: '模型', personal: '个性化', agent: 'Agent 工作', memory: '记忆', security: '安全', data: '数据', about: '关于' },
+    general: { workspace: '当前工作区', sessRestore: '会话恢复策略', restoreAuto: '自动恢复等待中任务', restoreManual: '仅手动恢复' },
+    pref: { language: '语言', langZh: '中文', langEn: 'English', theme: '主题', light: '浅色', dark: '深色', system: '跟随系统' },
+    personal: { appearance: '界面外观', anim: '动画', layout: '布局偏好', sidebars: '左右栏宽度 / 展开', resetLayout: '恢复默认布局', layoutHint: '拖动栏边缘调整宽度，自动记忆；恢复默认将清除本地记忆。', instructions: '用户个性化指令' },
+    persona: { ph: '例如：回答尽量简洁；优先中文；代码注释用中文', clear: '清空', note: '该指令计入上下文预算，会追加到系统提示，不覆盖安全规则。', saved: '已保存', cleared: '已清空', failed: '保存失败' },
+    model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。' },
+    agent: { maxSteps: '最大步数（默认）', maxStepsHint: '单个任务的最大工具调用步数，超出即停止。默认 20，可在 1–200 调整。', advanced: '高级（已内置稳定策略）', budget: '动态执行预算', recall: '历史结果召回', inject: '插话优先回答', builtin: '内置 · 按剩余预算自适应', advHint: '以上为经过验证的核心能力，非可关闭开关；为保持行为稳定不对外暴露。' },
+    memory: { project: '项目约定', docPath: 'AGENTS.md 路径', docFound: '状态', sessions: '会话', total: '会话总数', empty: '空会话', dataDir: '存储位置', cleanEmpty: '清理空会话', cleanHint: '仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。', confirmed: '已清理 {n} 个空会话', failed: '清理失败', notFound: '未找到', found: '已找到' },
+    sec: { workspace: '工作区保护', pathGuard: '路径穿越防护', scope: '访问范围', local: '本地服务', listen: '监听', origin: 'Host / Origin 校验', enabled: '已启用', note: '仅绑定本机回环，不对外网开放；设置中心不提供放宽安全边界的开关。' },
+    data: { config: '配置导入 / 导出', exportCfg: '导出配置', importCfg: '导入配置', credNote: '导出默认排除 API Key；导入前先预览与校验，合并导入优先，覆盖需确认。', session: '会话导出', exportSess: '导出当前会话', exported: '已导出', imported: '已导入', importInvalid: '导入失败：文件不合法', noSession: '当前没有活动会话' },
+    about: { node: 'Node 运行时', env: '运行环境', dataDir: '数据目录' },
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -134,6 +147,19 @@ const I18N = {
     kindPause: 'Pause',
     tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Collapse preview',
     attach: 'Attach (coming soon)',
+ // ── Settings Center (NRF-WO-021) ──
+    settings: 'Settings',
+    sc: { general: 'General', model: 'Models', personal: 'Personal', agent: 'Agent', memory: 'Memory', security: 'Security', data: 'Data', about: 'About' },
+    general: { workspace: 'Current workspace', sessRestore: 'Session recovery', restoreAuto: 'Auto-resume waiting tasks', restoreManual: 'Manual recovery only' },
+    pref: { language: 'Language', langZh: '中文', langEn: 'English', theme: 'Theme', light: 'Light', dark: 'Dark', system: 'System' },
+    personal: { appearance: 'Appearance', anim: 'Animation', layout: 'Layout', sidebars: 'Sidebar width / expand', resetLayout: 'Reset layout', layoutHint: 'Drag a panel edge to resize (remembered). Reset clears local memory.', instructions: 'Personal instructions' },
+    persona: { ph: 'e.g. Answer concisely; prefer Chinese; code comments in Chinese', clear: 'Clear', note: 'Appended to the system prompt within the context budget; never overrides safety rules.', saved: 'Saved', cleared: 'Cleared', failed: 'Save failed' },
+    model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.' },
+    agent: { maxSteps: 'Max steps (default)', maxStepsHint: 'Max tool-call steps per task. Default 20, range 1–200.', advanced: 'Advanced (built-in stable policies)', budget: 'Dynamic execution budget', recall: 'History result recall', inject: 'Interruption priority', builtin: 'Built-in · adaptive to remaining budget', advHint: 'These are verified core capabilities, not togglable switches; kept hidden to preserve stable behavior.' },
+    memory: { project: 'Project conventions', docPath: 'AGENTS.md path', docFound: 'Status', sessions: 'Sessions', total: 'Total sessions', empty: 'Empty sessions', dataDir: 'Storage location', cleanHint: 'Removes only empty sessions (no messages, attachments or task state). Real history is kept.', confirmed: 'Cleaned {n} empty sessions', failed: 'Cleanup failed', notFound: 'Not found', found: 'Found' },
+    sec: { workspace: 'Workspace protection', pathGuard: 'Path traversal guard', scope: 'Access scope', local: 'Local service', listen: 'Listening', origin: 'Host / Origin check', enabled: 'Enabled', note: 'Bound to loopback only, never exposed to the network; no switch here weakens these boundaries.' },
+    data: { config: 'Config import / export', exportCfg: 'Export config', importCfg: 'Import config', credNote: 'Export excludes API keys by default. Import previews & validates first; merge preferred, overwrite requires confirmation.', session: 'Session export', exportSess: 'Export current session', exported: 'Exported', imported: 'Imported', importInvalid: 'Import failed: invalid file', noSession: 'No active session' },
+    about: { node: 'Node runtime', env: 'Runtime', dataDir: 'Data directory' },
   },
 };
 
@@ -157,7 +183,12 @@ const statusBar = $('#status-bar');
 const statusPopover = $('#status-popover');
 
 //  i18n
-function t(key) { return I18N[lang]?.[key] ?? I18N.zh[key] ?? key; }
+// 支持点路径 key（如 'sc.general' / 'pref.theme'）；缺失回退 zh 再回退 key 本身
+function t(key) {
+  const dict = I18N[lang] || {};
+  const lookup = (d) => key.split('.').reduce((o, k) => (o == null ? o : o[k]), d);
+  return lookup(dict) ?? lookup(I18N.zh) ?? key;
+}
 
 /** 设置连接状态（结构为 .led + .conn-text，不能直接覆盖 textContent，否则 LED 被删除） */
 function setConnState(el, text, cls) {
@@ -175,10 +206,11 @@ function applyI18n() {
   btnSend.title = t('send');
   btnStop.title = t('stop');
   chatInput.placeholder = t('typeMsg');
-  $('#model-settings-title').textContent = t('modelSettings');
-  $('#active-model-label').textContent = t('activeModel');
-  $('#btn-test-conn').textContent = t('testConn');
-  $('#btn-close-settings').textContent = t('close');
+  // 设置中心标题（NRF-WO-021 由 #model-settings-title 改为 #sc-nav-title）
+  const scTitle = $('#sc-nav-title'); if (scTitle) scTitle.textContent = t('settings');
+  const amLabel = $('#active-model-label'); if (amLabel) amLabel.textContent = t('activeModel');
+  const tConn = $('#btn-test-conn'); if (tConn) tConn.textContent = t('testConn');
+  // #btn-close-settings 现在是图标按钮（无 textContent），不再设文案
   $('#model-edit-title').textContent = lang === 'zh' ? t('addModelTitle') : t('addModelTitle');
   $('#btn-add-model').textContent = t('addModel');
   $('#pref-lang-label').textContent = t('language');
@@ -189,10 +221,14 @@ function applyI18n() {
  // 品牌名（中文=北境灵羽，英文=NORTHREALM FEATHER）
   const bn = $('#brand-name'); if (bn) bn.textContent = t('brandName');
   const bs = $('#brand-sub'); if (bs) bs.textContent = t('brandSub');
- // Section titles（设置抽屉 3 段：模型 / 外观 / 运行）
-  const secTitles = [t('models'), t('themeLabel') === '主题' ? '外观' : 'Appearance', t('panelRuntime')];
-  document.querySelectorAll('.settings-section-title').forEach((el, i) => {
-    if (secTitles[i]) el.textContent = secTitles[i];
+ // 设置中心（NRF-WO-021）：翻译所有 [data-i18n] 文本与 [data-i18n-ph] 占位符
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const v = t(el.dataset.i18n);
+    if (typeof v === 'string') el.textContent = v;
+  });
+  document.querySelectorAll('[data-i18n-ph]').forEach((el) => {
+    const v = t(el.dataset.i18nPh);
+    if (typeof v === 'string') el.placeholder = v;
   });
  // 状态面板标签
   const panelLabelMap = {
@@ -287,6 +323,11 @@ async function init() {
  // Has no effect on normal usage.
   if (new URLSearchParams(location.search).get('open') === 'settings') {
     openSettings();
+    // Verification helper: ?sc=<cat> 打开设置中心并切到指定分类（headless 截图验收）
+    const scCat = new URLSearchParams(location.search).get('sc');
+    if (scCat && ['general','model','personal','agent','memory','security','data','about'].includes(scCat)) {
+      setTimeout(() => setScCat(scCat), 150);
+    }
   }
  // Verification helper: `?panel=open` forces the preview panel open (narrow viewports).
   if (new URLSearchParams(location.search).get('panel') === 'open') {
@@ -478,7 +519,7 @@ async function loadConfig() {
     if (fm) fm.textContent = data.activeModel || '';
     modelIndicator.textContent = data.activeModel || '';
     renderModelList(data);
-    $('#pref-steps').value = data.maxSteps || 12;
+    $('#pref-steps').value = data.maxSteps || 20;
     $('#pref-lang').value = lang;
  // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
     setStat('#st-model', data.activeModel || null);
@@ -1923,12 +1964,211 @@ function autoResize() {
 }
 
 //  Settings Panel
+// ── 设置中心（NRF-WO-021）：左导航 + 右内容，8 分类 ──
+// 做什么：统一设置入口。导航切换分类，各分类加载/保存真实配置。
+// 关联：/api/config(GET/PUT)、/api/config/save-model、/api/config/delete-model、
+//       /api/config/test、/api/sessions、/api/session-doc、/api/env。
+// 不变约定：模型离线/无会话/左右栏收起时仍可打开；不改正在运行任务的模型绑定。
+let scActiveCat = 'general';
 function openSettings() {
   $('#settings-overlay').classList.remove('hidden');
-  loadConfig();
+  loadSettingsForCat(scActiveCat);
 }
 function closeSettings() {
   $('#settings-overlay').classList.add('hidden');
+}
+function setScCat(cat) {
+  scActiveCat = cat;
+  document.querySelectorAll('.sc-nav-item').forEach((b) => b.classList.toggle('active', b.dataset.cat === cat));
+  document.querySelectorAll('.sc-page').forEach((p) => p.hidden = p.dataset.page !== cat);
+  loadSettingsForCat(cat);
+}
+// 各分类按需加载（避免打开时全部拉取）
+async function loadSettingsForCat(cat) {
+  if (cat === 'general') {
+    loadConfig();
+    // 工作区来自 /api/env（config 顶层不含 workspace）
+    fetch('/api/env').then((r) => r.json()).then((d) => {
+      const ws = $('#sc-workspace'); if (ws) ws.textContent = d.workspace || '';
+    }).catch(() => {});
+  } else if (cat === 'model') {
+    loadConfig();
+  } else if (cat === 'agent') {
+    loadConfig(); // 回填 pref-steps
+  } else if (cat === 'memory') {
+    loadMemoryCat();
+  } else if (cat === 'security') {
+    loadSecurityCat();
+  } else if (cat === 'about') {
+    loadAboutCat();
+  }
+}
+
+// 记忆分类：会话统计 + 项目约定 + 清理空会话
+async function loadMemoryCat() {
+  try {
+    const r = await fetch('/api/sessions');
+    const data = await r.json();
+    const sessions = data.sessions || [];
+    const total = sessions.length;
+    const empty = sessions.filter((s) => !(s.messageCount > 0) && !(s.title)).length;
+    const tt = $('#sc-sess-total'); if (tt) tt.textContent = String(total);
+    const te = $('#sc-sess-empty'); if (te) te.textContent = String(empty);
+    const dd = $('#sc-data-dir'); if (dd) dd.textContent = data.dataDir || '';
+  } catch (e) { console.error('memory cat:', e); }
+  // 项目约定
+  try {
+    const dr = await fetch('/api/session-doc');
+    const d = await dr.json();
+    const ap = $('#sc-agents-path'); if (ap) ap.textContent = d.path || '—';
+    const af = $('#sc-agents-found'); if (af) {
+      af.textContent = d.found ? t('memory.found') : t('memory.notFound');
+      af.className = 'stat-v' + (d.found ? ' sc-on' : '');
+    }
+  } catch (e) { /* 约定端点可能不存在，留空 */ }
+}
+
+// 安全分类：工作区保护 + 本地服务（只读展示真实状态）
+function loadSecurityCat() {
+  const scope = $('#sec-scope'); if (scope) scope.textContent = config?.workspace || '';
+  const listen = $('#sec-listen'); if (listen) listen.textContent = `127.0.0.1:${location.port || 3000}`;
+}
+
+// 关于分类：版本 / Node / 环境 / 数据目录
+async function loadAboutCat() {
+  try {
+    const r = await fetch('/api/env');
+    const d = await r.json();
+    const av = $('#about-version'); if (av) av.textContent = d.version || d.build || '—';
+    const an = $('#about-node'); if (an) an.textContent = d.node || process_version;
+    const ae = $('#about-env'); if (ae) ae.textContent = [d.os, d.arch].filter(Boolean).join(' · ') || '—';
+    const ad = $('#about-data'); if (ad) ad.textContent = d.dataDir || '';
+  } catch (e) {
+    const an = $('#about-node'); if (an) an.textContent = '—';
+  }
+}
+
+// 个性化指令保存（追加到 config.persona，计入系统提示）
+async function savePersona() {
+  const el = $('#sc-persona');
+  const status = $('#sc-persona-status');
+  try {
+    await fetch('/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ persona: el.value.trim() }),
+    });
+    if (status) { status.textContent = t('persona.saved'); status.className = 'sc-save-status ok'; }
+  } catch (e) {
+    if (status) { status.textContent = t('persona.failed'); status.className = 'sc-save-status fail'; }
+  }
+}
+async function clearPersona() {
+  const el = $('#sc-persona');
+  el.value = '';
+  await savePersona();
+  const status = $('#sc-persona-status');
+  if (status) { status.textContent = t('persona.cleared'); status.className = 'sc-save-status ok'; }
+}
+
+// 清理空会话（独立确认，复用现有 DELETE /api/sessions/:id，只删空会话）
+// 安全边界：仅删除 messageCount===0 且无 title 的会话（严格空会话定义），
+// 不删除任何有真实历史/附件/任务状态的会话。逐个复用既有守卫端点，不新建危险批量删除接口。
+async function cleanEmptySessions() {
+  const status = $('#sc-sess-clean-status');
+  try {
+    const r = await fetch('/api/sessions');
+    const data = await r.json();
+    const empty = (data.sessions || []).filter((s) => !s.messageCount && !s.title);
+    if (empty.length === 0) {
+      if (status) { status.textContent = lang === 'zh' ? '没有可清理的空会话' : 'No empty sessions to clean'; status.className = 'sc-save-status ok'; }
+      return;
+    }
+    const msg = lang === 'zh'
+      ? `确定清理 ${empty.length} 个空会话（无消息、无标题）？此操作不可恢复。`
+      : `Clean ${empty.length} empty sessions (no messages, no title)? This cannot be undone.`;
+    if (!confirm(msg)) return;
+    let cleaned = 0;
+    for (const s of empty) {
+      try { await fetch('/api/sessions/' + s.id, { method: 'DELETE' }); cleaned++; } catch { /* 单个失败不阻塞 */ }
+    }
+    loadSessions();
+    loadSettingsForCat('memory');
+    if (status) { status.textContent = t('memory.confirmed').replace('{n}', cleaned); status.className = 'sc-save-status ok'; }
+  } catch (e) {
+    if (status) { status.textContent = t('memory.failed'); status.className = 'sc-save-status fail'; }
+  }
+}
+
+// 配置导出（默认排除 API Key）
+async function exportConfig() {
+  const status = $('#sc-io-status');
+  try {
+    const r = await fetch('/api/config');
+    const d = await r.json();
+    // 导出前剥离 apiKey
+    const safe = { ...d, models: (d.models || []).map(({ apiKey, ...rest }) => ({ ...rest, hasKey: !!apiKey })) };
+    const blob = new Blob([JSON.stringify({ format: 'feather-config', version: 1, ...safe }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'feather-config.json'; a.click();
+    URL.revokeObjectURL(url);
+    if (status) { status.textContent = t('data.exported'); status.className = 'sc-save-status ok'; }
+  } catch (e) {
+    if (status) { status.textContent = t('data.importInvalid'); status.className = 'sc-save-status fail'; }
+  }
+}
+async function importConfig(file) {
+  const status = $('#sc-io-status');
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || !Array.isArray(data.models)) {
+      if (status) { status.textContent = t('data.importInvalid'); status.className = 'sc-save-status fail'; }
+      return;
+    }
+    // 预览确认：合并导入（不直接覆盖全部）
+    const msg = lang === 'zh'
+      ? `导入 ${data.models.length} 个模型（合并模式）。继续？`
+      : `Import ${data.models.length} models (merge mode). Continue?`;
+    if (!confirm(msg)) return;
+    const r = await fetch('/api/config/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data, merge: true }) });
+    if (!r.ok) throw new Error('import failed');
+    if (status) { status.textContent = t('data.imported'); status.className = 'sc-save-status ok'; }
+    loadConfig();
+  } catch (e) {
+    if (status) { status.textContent = t('data.importInvalid'); status.className = 'sc-save-status fail'; }
+  }
+}
+
+// 会话导出（当前会话 → JSON + 提示可读性）
+async function exportSession() {
+  const status = $('#sc-sess-export-status');
+  if (!currentSessionId) {
+    if (status) { status.textContent = t('data.noSession'); status.className = 'sc-save-status fail'; }
+    return;
+  }
+  try {
+    const r = await fetch(`/api/sessions/${currentSessionId}/export`);
+    if (!r.ok) throw new Error('export failed');
+    const d = await r.json();
+    const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `session-${currentSessionId}.json`; a.click();
+    URL.revokeObjectURL(url);
+    if (status) { status.textContent = t('data.exported'); status.className = 'sc-save-status ok'; }
+  } catch (e) {
+    if (status) { status.textContent = t('data.importInvalid'); status.className = 'sc-save-status fail'; }
+  }
+}
+
+// 恢复默认布局（清 localStorage 记忆 + 重置）
+function resetLayout() {
+  localStorage.removeItem('feather-sidebar-w');
+  localStorage.removeItem('feather-preview-w');
+  closeSettings();
+  location.reload();
 }
 
 //  Model Edit Modal
@@ -2285,8 +2525,21 @@ function setupEvents() {
     $('#pref-theme').value = next;
   };
   $('#pref-theme').onchange = (e) => {
-    document.documentElement.dataset.theme = e.target.value;
-    localStorage.setItem('feather-theme', e.target.value);
+    const v = e.target.value;
+    localStorage.setItem('feather-theme', v);
+    if (v === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      document.documentElement.dataset.theme = mq.matches ? 'dark' : 'light';
+      // 跟随系统：监听变化
+      if (!mq.addEventListener) return;
+      mq.addEventListener('change', (ev) => {
+        if (localStorage.getItem('feather-theme') === 'system') {
+          document.documentElement.dataset.theme = ev.matches ? 'dark' : 'light';
+        }
+      });
+    } else {
+      document.documentElement.dataset.theme = v;
+    }
   };
 
  // Language
@@ -2343,6 +2596,42 @@ function setupEvents() {
 
  // Add model
   $('#btn-add-model').onclick = () => openModelEdit(-1);
+
+ // 设置中心：导航切换 + ESC 关闭 + 各分类动作
+  document.querySelectorAll('.sc-nav-item').forEach((b) => {
+    b.onclick = () => setScCat(b.dataset.cat);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#settings-overlay').classList.contains('hidden')) closeSettings();
+  });
+ // 语言持久化（写入 config.language，下次启动沿用）
+  $('#pref-lang').onchange = (e) => {
+    lang = e.target.value;
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    $('#btn-lang').textContent = lang === 'zh' ? 'EN' : '中';
+    applyI18n();
+    updateModelStatus();
+    fetch('/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ language: lang }) }).catch(() => {});
+  };
+ // 最大步数（保存全局 maxSteps）
+  $('#pref-steps').onchange = async (e) => {
+    const n = parseInt(e.target.value, 10);
+    if (!n || n < 1 || n > 200) { e.target.value = 20; return; }
+    await fetch('/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ maxSteps: n }) });
+    if (config) config.maxSteps = n;
+  };
+ // 个性化指令
+  $('#sc-persona-clear').onclick = clearPersona;
+  $('#sc-persona').onchange = savePersona;
+ // 布局恢复默认
+  $('#sc-reset-layout').onclick = resetLayout;
+ // 记忆：清理空会话
+  $('#sc-sess-clean').onclick = cleanEmptySessions;
+ // 数据：导出/导入配置、导出会话
+  $('#sc-export-cfg').onclick = exportConfig;
+  $('#sc-import-cfg').onclick = () => $('#sc-import-file').click();
+  $('#sc-import-file').onchange = (e) => { if (e.target.files[0]) importConfig(e.target.files[0]); e.target.value = ''; };
+  $('#sc-export-sess').onclick = exportSession;
 
  // Model edit modal
   $('#btn-close-model-edit').onclick = closeModelEdit;

@@ -34,6 +34,7 @@ import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../run
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
 import { resumeTask } from '../core/loop.mjs';
 import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
+import { loadProjectDoc } from '../runtime/project-doc.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -197,6 +198,74 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+ //  API: 运行环境 / 版本（设置中心"关于"分类，只读）
+    if (pathname === '/api/env' && req.method === 'GET') {
+      json(res, 200, {
+        node: process.version,
+        os: process.platform,
+        arch: process.arch,
+        dataDir: DATA_DIR,
+        workspace: WORKSPACE,
+        version: '0.1.0', // 与发行包版本号保持一致（见 scripts/build-release.mjs）
+      });
+      return;
+    }
+
+ //  API: 项目约定（AGENTS.md）状态（设置中心"记忆"分类，只读）
+ // 复用 runtime/project-doc 的同一加载逻辑，与 Agent 实际注入的约定一致。
+    if (pathname === '/api/session-doc' && req.method === 'GET') {
+      const doc = loadProjectDoc(WORKSPACE, { contextWindow: config.contextWindow });
+      json(res, 200, {
+        found: !!doc,
+        path: doc ? doc.source : 'AGENTS.md',
+        tokens: doc ? doc.tokens : 0,
+        clipped: doc ? doc.clipped : false,
+      });
+      return;
+    }
+
+ //  API: 合并导入配置（设置中心"数据"分类）
+ // 安全：只合并 models 数组（按 name 去重，已存在则更新）、activeModel/maxSteps/language 可选覆盖；
+ // 不接受任意顶层字段，避免注入非预期配置项。导入前校验 JSON 结构与模型字段完整性。
+    if (pathname === '/api/config/import' && req.method === 'POST') {
+      const body = await readBody(req);
+      const data = body?.data;
+      if (!data || typeof data !== 'object' || !Array.isArray(data.models)) {
+        json(res, 400, { error: 'invalid config: models array required' });
+        return;
+      }
+      // 校验每个模型必填字段
+      for (const m of data.models) {
+        if (!m || typeof m.name !== 'string' || !m.name || typeof m.baseURL !== 'string' || !m.baseURL || typeof m.modelId !== 'string' || !m.modelId) {
+          json(res, 400, { error: 'invalid model entry: name/baseURL/modelId required' });
+          return;
+        }
+      }
+      const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
+      if (!Array.isArray(cfg.models)) cfg.models = [];
+      const byName = new Map(cfg.models.map((m) => [m.name, m]));
+      let added = 0, updated = 0;
+      for (const m of data.models) {
+        if (byName.has(m.name)) {
+          // 更新：保留原 apiKey（导入默认不含密钥）
+          byName.set(m.name, { ...byName.get(m.name), ...m, apiKey: byName.get(m.name).apiKey || m.apiKey || '' });
+          updated++;
+        } else {
+          cfg.models.push(m);
+          byName.set(m.name, m);
+          added++;
+        }
+      }
+      // 可选覆盖全局项（仅当导入文件明确提供且合法）
+      if (data.activeModel && byName.has(data.activeModel)) cfg.activeModel = data.activeModel;
+      if (Number.isInteger(data.maxSteps) && data.maxSteps >= 1 && data.maxSteps <= 200) cfg.maxSteps = data.maxSteps;
+      if (data.language === 'zh' || data.language === 'en') cfg.language = data.language;
+      fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      config = resolveModelConfig({ cliName: cfg.activeModel || undefined });
+      json(res, 200, { ok: true, added, updated, activeModel: cfg.activeModel });
+      return;
+    }
+
  //  API: 会话实时状态（ 右侧状态面板）
  // 只读快照：任务/上下文/运行时三组指标全部来自事件日志，缺失一律 null。
     if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/status') && req.method === 'GET') {
@@ -213,7 +282,7 @@ const server = http.createServer(async (req, res) => {
           return;
         }
  // 步骤预算来自当前配置（不在事件里），由服务端补齐，前端不自行猜测
-        json(res, 200, { ...snap, stepBudget: config.maxSteps || 12 });
+        json(res, 200, { ...snap, stepBudget: config.maxSteps || 20 });
       } catch (e) {
         json(res, 500, { error: e.message });
       }
@@ -274,47 +343,76 @@ const server = http.createServer(async (req, res) => {
         const { apiKey, ...rest } = m;
         return { ...rest, hasKey: Boolean(apiKey) };
       });
+      // NRF-WO-021：GET 返回全局设置（maxSteps 默认 20、language），供设置中心回填。
       json(res, 200, {
         models,
         activeModel: cfg.activeModel || (models[0]?.name),
         contextWindow: config.contextWindow,
         maxOutputTokens: config.maxOutputTokens,
-        maxSteps: cfg.maxSteps || 12,
+        maxSteps: cfg.maxSteps || 20,
+        language: cfg.language || '',
       });
       return;
     }
 
- //  API: 切换模型（ §P3.3/§P7）
+ //  API: 保存配置（切换活动模型 / 全局设置 maxSteps / language）
+ // NRF-WO-021：activeModel 改为可选——只改 maxSteps/language 时不强制带 activeModel，
+ // 三者读-改-写同一文件原子落盘，避免 GUI 显示新值但后台仍旧值的分叉。
     if (pathname === '/api/config' && req.method === 'PUT') {
       const body = await readBody(req);
-      if (!body.activeModel) {
-        json(res, 400, { error: 'activeModel required' });
-        return;
-      }
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
       const models = listConfiguredModels(cfg);
- // 校验目标模型已配置（不静默切换到未配置的模型）
-      if (!models.some((m) => m.name === body.activeModel)) {
-        json(res, 400, { error: `model not configured: ${body.activeModel}` });
-        return;
+      let modelChanged = false;
+
+ // 1) 切换活动模型（可选；提供时校验已配置）
+      if (body.activeModel != null) {
+        if (!models.some((m) => m.name === body.activeModel)) {
+          json(res, 400, { error: `model not configured: ${body.activeModel}` });
+          return;
+        }
+        if (cfg.activeModel !== body.activeModel) { cfg.activeModel = body.activeModel; modelChanged = true; }
       }
-      cfg.activeModel = body.activeModel;
-      fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
- // P0-1 修复：刷新进程内 config，确保新任务使用新模型
-      config = resolveModelConfig({ cliName: body.activeModel });
- // 更新健康监测器（切换到新模型的 baseURL/model）
-      const newModel = models.find((m) => m.name === body.activeModel);
-      if (newModel) {
-        const newBase = newModel.baseURL;
-        if (newBase !== config.baseURL) {
-          healthMonitor?.stop();
-          healthMonitor = getHealthMonitor(newBase, newModel.modelId, (evt) => {
-            broadcastModelEvent(evt);
-            if (evt.type === 'model.recovered') autoResumeWaitingTasks();
-          });
+
+ // 2) 全局 maxSteps（整数 1–200，默认 20）
+      if (body.maxSteps != null) {
+        const n = Number(body.maxSteps);
+        if (!Number.isInteger(n) || n < 1 || n > 200) {
+          json(res, 400, { error: 'maxSteps must be an integer in [1, 200]' });
+          return;
+        }
+        cfg.maxSteps = n;
+      }
+
+ // 3) 全局 language（zh / en）
+      if (body.language != null) {
+        if (body.language !== 'zh' && body.language !== 'en') {
+          json(res, 400, { error: 'language must be "zh" or "en"' });
+          return;
+        }
+        cfg.language = body.language;
+      }
+
+      if (modelChanged || body.maxSteps != null || body.language != null) {
+        fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
+      }
+ // 刷新进程内 config（maxSteps/language/活动模型 全部从同一来源重新解析）
+      const activeName = cfg.activeModel || models[0]?.name || '';
+      config = resolveModelConfig({ cliName: activeName || undefined });
+ // 更新健康监测器（仅当活动模型端点变化时）
+      if (modelChanged) {
+        const newModel = models.find((m) => m.name === cfg.activeModel);
+        if (newModel) {
+          const newBase = newModel.baseURL;
+          if (newBase !== config.baseURL) {
+            healthMonitor?.stop();
+            healthMonitor = getHealthMonitor(newBase, newModel.modelId, (evt) => {
+              broadcastModelEvent(evt);
+              if (evt.type === 'model.recovered') autoResumeWaitingTasks();
+            });
+          }
         }
       }
-      json(res, 200, { ok: true, activeModel: cfg.activeModel });
+      json(res, 200, { ok: true, activeModel: cfg.activeModel, maxSteps: cfg.maxSteps, language: cfg.language });
       return;
     }
 
@@ -581,9 +679,11 @@ const server = http.createServer(async (req, res) => {
           visionEnabled,
           reasoningEffort,
           capabilities: activeModelObj?.capabilities,
+          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置，
+          // 不再硬编码 12/0 —— 否则用户在设置中心改 maxSteps/推理温度后实际请求不生效。
           config: {
-            maxSteps: 12,
-            temperature: 0,
+            maxSteps: config.maxSteps || 20,
+            temperature: config.temperature ?? 0,
             maxOutputTokens: config.maxOutputTokens,
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
@@ -674,9 +774,10 @@ const server = http.createServer(async (req, res) => {
             capabilities: caps,
             visionEnabled: visionEn,
             reasoningEffort: rEffort,
+            // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
             config: {
-              maxSteps: 12,
-              temperature: 0,
+              maxSteps: cfg.maxSteps || 20,
+              temperature: cfg.temperature ?? 0,
               maxOutputTokens: cfg.maxOutputTokens,
               contextWindow: cfg.contextWindow,
               timeoutMs: cfg.timeoutMs || 120000,
@@ -1196,14 +1297,15 @@ async function autoResumeWaitingTasks() {
       const registry = createRegistry();
       await resumeTask({
         session, task, registry,
-        config: {
-          maxSteps: config.maxSteps || 12,
-          temperature: 0,
-          maxOutputTokens: config.maxOutputTokens,
-          contextWindow: config.contextWindow,
-          timeoutMs: config.timeoutMs || 120000,
-          workspace: createWorkspaceGuard(WORKSPACE),
-        },
+          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
+          config: {
+            maxSteps: config.maxSteps || 20,
+            temperature: config.temperature ?? 0,
+            maxOutputTokens: config.maxOutputTokens,
+            contextWindow: config.contextWindow,
+            timeoutMs: config.timeoutMs || 120000,
+            workspace: createWorkspaceGuard(WORKSPACE),
+          },
         onEvent: (e) => broadcastModelEvent(e),
       });
  // 广播恢复事件给所有 SSE 客户端
@@ -1257,9 +1359,10 @@ async function startupRecoverWaitingTasks() {
         const registry = createRegistry();
         await resumeTask({
           session, task, registry,
+          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
           config: {
-            maxSteps: config.maxSteps || 12,
-            temperature: 0,
+            maxSteps: config.maxSteps || 20,
+            temperature: config.temperature ?? 0,
             maxOutputTokens: config.maxOutputTokens,
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,

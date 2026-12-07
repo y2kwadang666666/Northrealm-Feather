@@ -89,12 +89,6 @@
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
                stroke-width="1.5"><circle cx="8" cy="8" r="4"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/></svg>
         </button>
-        <button id="btn-settings" class="icon-btn" title="Settings">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
-            <circle cx="8" cy="8" r="2.2"/>
-            <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>
-          </svg>
-        </button>
       </div>
     </div>
   </aside>
@@ -205,6 +199,13 @@
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l5-5 5 5"/></svg>
       </button>
+      <!-- NRF-WO-021：常驻设置入口（状态栏最右，模型离线/无会话/左右栏全收起时仍可打开） -->
+      <button id="btn-settings" class="sb-toggle sb-settings" title="设置" aria-label="打开设置中心">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4">
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>
+        </svg>
+      </button>
     </div>
 
     <!-- ══ 状态详情浮层（向上弹出，覆盖对话区底部，不改变布局高度） ══ -->
@@ -301,56 +302,239 @@
 </div>
 
 <!-- ══ D. 设置抽屉（玻璃） ══ -->
+<!-- ══ E. 设置中心（左导航 + 右内容，NRF-WO-021）══ -->
 <div id="settings-overlay" class="overlay hidden">
-  <div id="settings-panel" class="drawer glass-panel">
-    <div class="drawer-header">
-      <h2 id="model-settings-title">Settings</h2>
-      <button id="btn-close-settings" class="icon-btn" aria-label="Close">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
-             stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
-    </div>
-    <div class="drawer-body">
-      <section class="settings-section">
-        <h3 class="settings-section-title">模型</h3>
-        <div id="model-list" class="model-list"></div>
-        <div class="setting-row">
-          <label id="active-model-label">当前模型</label>
-          <select id="select-model" class="select"></select>
-        </div>
-        <div class="setting-actions">
-          <button id="btn-add-model" class="btn-ghost">+ 添加模型</button>
-          <button id="btn-test-conn" class="btn-ghost">测试连接</button>
-          <span id="test-result" class="test-result"></span>
-        </div>
-      </section>
+  <div id="settings-panel" class="settings-center glass-panel">
+    <aside class="sc-nav" id="sc-nav">
+      <div class="sc-nav-header">
+        <span class="sc-nav-title" id="sc-nav-title">设置</span>
+        <button id="btn-close-settings" class="icon-btn" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <nav class="sc-nav-list" role="tablist">
+        <button class="sc-nav-item active" data-cat="general" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14"/></svg>
+          <span data-i18n="sc.general">常规</span>
+        </button>
+        <button class="sc-nav-item" data-cat="model" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M5 7h6M5 10h4"/></svg>
+          <span data-i18n="sc.model">模型</span>
+        </button>
+        <button class="sc-nav-item" data-cat="personal" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5" r="2.4"/><path d="M3.5 13c.6-2.4 2.4-3.6 4.5-3.6S11.9 10.6 12.5 13"/></svg>
+          <span data-i18n="sc.personal">个性化</span>
+        </button>
+        <button class="sc-nav-item" data-cat="agent" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 13l3-3 2.5 2.5L13 6"/><path d="M10 6h3v3"/></svg>
+          <span data-i18n="sc.agent">Agent 工作</span>
+        </button>
+        <button class="sc-nav-item" data-cat="memory" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><ellipse cx="8" cy="4.5" rx="5" ry="2"/><path d="M3 4.5v7c0 1.1 2.2 2 5 2s5-.9 5-2v-7M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>
+          <span data-i18n="sc.memory">记忆</span>
+        </button>
+        <button class="sc-nav-item" data-cat="security" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z"/><path d="M6 8l1.5 1.5L10.5 6"/></svg>
+          <span data-i18n="sc.security">安全</span>
+        </button>
+        <button class="sc-nav-item" data-cat="data" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 8h8M8 5l3 3-3 3"/></svg>
+          <span data-i18n="sc.data">数据</span>
+        </button>
+        <button class="sc-nav-item" data-cat="about" role="tab">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5h.01"/></svg>
+          <span data-i18n="sc.about">关于</span>
+        </button>
+      </nav>
+    </aside>
 
-      <section class="settings-section">
-        <h3 class="settings-section-title">外观</h3>
-        <div class="setting-row">
-          <label id="pref-theme-label">主题</label>
-          <select id="pref-theme" class="select">
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
-          </select>
+    <section class="sc-content" id="sc-content">
+      <!-- 常规 -->
+      <div class="sc-page" data-page="general">
+        <h2 class="sc-page-title" data-i18n="sc.general">常规</h2>
+        <div class="sc-card">
+          <div class="setting-row">
+            <label id="pref-lang-label" data-i18n="pref.language">语言</label>
+            <select id="pref-lang" class="select">
+              <option value="zh" data-i18n="pref.langZh">中文</option>
+              <option value="en" data-i18n="pref.langEn">English</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label data-i18n="general.workspace">当前工作区</label>
+            <span id="sc-workspace" class="sc-mono sc-readonly"></span>
+          </div>
+          <div class="setting-row">
+            <label data-i18n="general.sessRestore">会话恢复策略</label>
+            <select id="sc-sess-restore" class="select">
+              <option value="auto" data-i18n="general.restoreAuto">自动恢复等待中任务</option>
+              <option value="manual" data-i18n="general.restoreManual">仅手动恢复</option>
+            </select>
+          </div>
         </div>
-        <div class="setting-row">
-          <label id="pref-lang-label">语言</label>
-          <select id="pref-lang" class="select">
-            <option value="zh">中文</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-      </section>
+      </div>
 
-      <section class="settings-section">
-        <h3 class="settings-section-title">运行</h3>
-        <div class="setting-row">
-          <label id="pref-steps-label">最大步数</label>
-          <input id="pref-steps" type="number" min="1" max="100" class="input-number" value="12">
+      <!-- 模型 -->
+      <div class="sc-page" data-page="model" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.model">模型</h2>
+        <div class="sc-card">
+          <div class="sc-card-head">
+            <span data-i18n="model.list">模型列表</span>
+            <div class="sc-card-actions">
+              <button id="btn-add-model" class="btn-ghost" data-i18n="model.add">+ 添加</button>
+              <button id="btn-test-conn" class="btn-ghost" data-i18n="model.test">测试连接</button>
+              <span id="test-result" class="test-result"></span>
+            </div>
+          </div>
+          <div id="model-list" class="model-list"></div>
+          <div class="setting-row">
+            <label id="active-model-label" data-i18n="model.active">活动模型</label>
+            <select id="select-model" class="select"></select>
+          </div>
+          <p class="sc-hint" data-i18n="model.taskNote">切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。</p>
         </div>
-      </section>
-    </div>
+      </div>
+
+      <!-- 个性化 -->
+      <div class="sc-page" data-page="personal" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.personal">个性化</h2>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="personal.appearance">界面外观</h3>
+          <div class="setting-row">
+            <label id="pref-theme-label" data-i18n="pref.theme">主题</label>
+            <select id="pref-theme" class="select">
+              <option value="light" data-i18n="pref.light">浅色</option>
+              <option value="dark" data-i18n="pref.dark">深色</option>
+              <option value="system" data-i18n="pref.system">跟随系统</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label data-i18n="personal.anim">动画</label>
+            <label class="switch"><input type="checkbox" id="sc-anim" checked><span class="switch-track"></span></label>
+          </div>
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="personal.layout">布局偏好</h3>
+          <div class="setting-row">
+            <label data-i18n="personal.sidebars">左右栏宽度 / 展开</label>
+            <button id="sc-reset-layout" class="btn-ghost" data-i18n="personal.resetLayout">恢复默认布局</button>
+          </div>
+          <p class="sc-hint" data-i18n="personal.layoutHint">拖动栏边缘调整宽度，自动记忆；恢复默认将清除本地记忆。</p>
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="personal.instructions">用户个性化指令</h3>
+          <textarea id="sc-persona" class="sc-textarea" rows="4"
+            data-i18n-ph="persona.ph" placeholder="例如：回答尽量简洁；优先中文；代码注释用中文"></textarea>
+          <div class="sc-card-actions" style="margin-top:10px">
+            <button id="sc-persona-clear" class="btn-ghost" data-i18n="persona.clear">清空</button>
+            <span id="sc-persona-status" class="sc-save-status"></span>
+          </div>
+          <p class="sc-hint" data-i18n="persona.note">该指令计入上下文预算，会追加到系统提示，不覆盖安全规则。</p>
+        </div>
+      </div>
+
+      <!-- Agent 工作 -->
+      <div class="sc-page" data-page="agent" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.agent">Agent 工作</h2>
+        <div class="sc-card">
+          <div class="setting-row">
+            <label id="pref-steps-label" data-i18n="agent.maxSteps">最大步数（默认）</label>
+            <input id="pref-steps" type="number" min="1" max="200" class="input-number" value="20">
+          </div>
+          <p class="sc-hint" data-i18n="agent.maxStepsHint">单个任务的最大工具调用步数，超出即停止。默认 20，可在 1–200 调整。</p>
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="agent.advanced">高级（已内置稳定策略）</h3>
+          <div class="setting-row"><span class="stat-k" data-i18n="agent.budget">动态执行预算</span><span class="stat-v" data-i18n="agent.builtin">内置 · 按剩余预算自适应</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="agent.recall">历史结果召回</span><span class="stat-v" data-i18n="agent.builtin">内置 · 精确召回</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="agent.inject">插话优先回答</span><span class="stat-v" data-i18n="agent.builtin">内置 · 用户插话优先</span></div>
+          <p class="sc-hint" data-i18n="agent.advHint">以上为经过验证的核心能力，非可关闭开关；为保持行为稳定不对外暴露。</p>
+        </div>
+      </div>
+
+      <!-- 记忆 -->
+      <div class="sc-page" data-page="memory" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.memory">记忆</h2>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="memory.project">项目约定</h3>
+          <div class="setting-row"><span class="stat-k" data-i18n="memory.docPath">AGENTS.md 路径</span><span id="sc-agents-path" class="sc-mono"></span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="memory.docFound">状态</span><span id="sc-agents-found" class="stat-v"></span></div>
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="memory.sessions">会话</h3>
+          <div class="setting-row"><span class="stat-k" data-i18n="memory.total">会话总数</span><span id="sc-sess-total" class="stat-v">—</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="memory.empty">空会话</span><span id="sc-sess-empty" class="stat-v">—</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="memory.dataDir">存储位置</span><span id="sc-data-dir" class="sc-mono"></span></div>
+          <div class="sc-card-actions" style="margin-top:8px">
+            <button id="sc-sess-clean" class="btn-ghost" data-i18n="memory.cleanEmpty">清理空会话</button>
+            <span id="sc-sess-clean-status" class="sc-save-status"></span>
+          </div>
+          <p class="sc-hint" data-i18n="memory.cleanHint">仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。</p>
+        </div>
+      </div>
+
+      <!-- 安全 -->
+      <div class="sc-page" data-page="security" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.security">安全</h2>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="sec.workspace">工作区保护</h3>
+          <div class="setting-row"><span class="stat-k" data-i18n="sec.pathGuard">路径穿越防护</span><span class="stat-v sc-on" data-i18n="sec.enabled">已启用</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="sec.scope">访问范围</span><span class="sc-mono" id="sec-scope"></span></div>
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="sec.local">本地服务</h3>
+          <div class="setting-row"><span class="stat-k" data-i18n="sec.listen">监听</span><span class="sc-mono" id="sec-listen"></span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="sec.origin">Host / Origin 校验</span><span class="stat-v sc-on" data-i18n="sec.enabled">已启用</span></div>
+          <p class="sc-hint" data-i18n="sec.note">仅绑定本机回环，不对外网开放；设置中心不提供放宽安全边界的开关。</p>
+        </div>
+      </div>
+
+      <!-- 数据 -->
+      <div class="sc-page" data-page="data" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.data">数据</h2>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="data.config">配置导入 / 导出</h3>
+          <div class="sc-card-actions">
+            <button id="sc-export-cfg" class="btn-ghost" data-i18n="data.exportCfg">导出配置</button>
+            <button id="sc-import-cfg" class="btn-ghost" data-i18n="data.importCfg">导入配置</button>
+            <span id="sc-io-status" class="sc-save-status"></span>
+          </div>
+          <p class="sc-hint" data-i18n="data.credNote">导出默认排除 API Key；导入前先预览与校验，合并导入优先，覆盖需确认。</p>
+          <input type="file" id="sc-import-file" accept=".json" style="display:none">
+        </div>
+        <div class="sc-card">
+          <h3 class="sc-subtitle" data-i18n="data.session">会话导出</h3>
+          <div class="sc-card-actions">
+            <button id="sc-export-sess" class="btn-ghost" data-i18n="data.exportSess">导出当前会话</button>
+            <span id="sc-sess-export-status" class="sc-save-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 关于 -->
+      <div class="sc-page" data-page="about" hidden>
+        <h2 class="sc-page-title" data-i18n="sc.about">关于</h2>
+        <div class="sc-card">
+          <div class="about-brand">
+            <span class="about-logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/>
+                <line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/>
+              </svg>
+            </span>
+            <div>
+              <div class="about-name">北境灵羽 · NORTHREALM FEATHER</div>
+              <div class="about-ver" id="about-version">—</div>
+            </div>
+          </div>
+          <div class="setting-row"><span class="stat-k" data-i18n="about.node">Node 运行时</span><span id="about-node" class="sc-mono">—</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="about.env">运行环境</span><span id="about-env" class="sc-mono">—</span></div>
+          <div class="setting-row"><span class="stat-k" data-i18n="about.dataDir">数据目录</span><span id="about-data" class="sc-mono">—</span></div>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 
