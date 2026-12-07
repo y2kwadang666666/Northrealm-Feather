@@ -698,9 +698,24 @@ export async function buildContext({
  // 【为什么末尾更快】system + 用户目标 + 较早的历史保持逐字节不变 → 前缀可复用，
  // 后端只需 prefill "末尾新增部分"，这正是家用显卡最缺的能力。
  // 【风险与缓解】模型可能把末尾消息误当新指令 → 清单首行明确写"这不是新指令"。
+  // 【§NRF-WO-022 空 content 净化】小模型（如 qwen3.5:4b）可能产出"无 tool_calls 且
+  // content 为空"的 assistant 消息。直接发给 Ollama 会触发 HTTP 400（invalid message
+  // content type: nil）。这类消息没有语义内容，替换为占位文本保持协议合法。
+  // 【为什么不删除】删除会打乱消息序号，可能影响 KV Cache 前缀对齐；占位文本最小改动。
+  // 【不影响带 tool_calls 的消息】带 tool_calls 的 assistant 消息允许 content 为空（合法）。
+  const sanitized = deduped.messages.map((m) => {
+    if (m.role === 'assistant' && !Array.isArray(m.tool_calls) && (m.tool_calls === undefined || m.tool_calls.length === 0)) {
+      const content = typeof m.content === 'string' ? m.content.trim() : '';
+      if (!content) {
+        return { ...m, content: '[模型本轮未输出文本]' };
+      }
+    }
+    return m;
+  });
+
   const finalMessages = [
     { role: 'system', content: systemPrompt },
-    ...deduped.messages,
+    ...sanitized,
     ...manifestMessages,
   ];
 
