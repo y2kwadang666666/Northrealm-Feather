@@ -306,10 +306,22 @@ export function planValueTrim({ messages, historyBudget, evictOrder }) {
     .map((t, i) => (droppedIdx.has(i) ? t : 0))
     .reduce((a, b) => a + b, 0);
 
+ // §NRF-WO-013 虚拟内存"页表"：把被淘汰单元的**原始消息**一并返回。
+ // 【为什么需要】淘汰是破坏性的（消息直接从上下文消失）。模型因此失去"我做过什么、
+ // 结果如何"的记忆，在受限窗口下只能重新读同一批文件 → 无进展循环。
+ // 调用方（core/context）据此生成极小的"换出清单"，让模型知道被移出的工作可用
+ // 路径/命令重新获取，而不必盲目重试。原始事实仍在事件日志，这里只传递引用所需的材料。
+ // 【不影响】淘汰决策本身（仍是低价值优先）、预算恒等式、call/result 配对。
+  const droppedMessages = [];
+  for (const i of droppedIdx) {
+    for (const m of units[i].messages) droppedMessages.push(m);
+  }
+
   return {
     messages: kept,
     dropped: droppedIdx.size,
     droppedTokens,
+    droppedMessages,
     overflow: total > historyBudget,
   };
 }
