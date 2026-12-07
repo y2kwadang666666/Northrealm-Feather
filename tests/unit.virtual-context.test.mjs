@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { buildContext } from '../core/context.mjs';
-import { planWorkingSet, assertContextProtocol } from '../core/context.mjs';
+import { planWorkingSet, assertContextProtocol, extractLastVerification } from '../core/context.mjs';
 import { planValueTrim, estimateText, computeBudget } from '../core/budget.mjs';
 import { readFile } from '../tools/fs.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
@@ -182,7 +182,52 @@ test('K03 多轮裁剪后每次仍生成清单（不累积、不消失）', asyn
   }
 });
 
-// ── 预算额度随窗口缩放（小窗口不因固定预留被吃光） ──
+// ── H04：清单不得改变用户指令优先级（真实用户要求始终在清单之前） ──
+test('H04 清单位于末尾，真实用户约束仍在其之前（未被覆盖优先级）', async () => {
+  const msgs = bigMessages(6);
+  const extra = { role: 'user', content: '补充约束：只允许修改 src/ 下的文件。' };
+  msgs.push(extra);
+  const r = await buildContext({
+    systemPrompt: 's', toolDefs: [], goal: msgs[0].content, messages: msgs,
+    contextWindow: 4096, maxOutputTokens: 1024,
+  });
+  const idxConstraint = r.messages.findIndex((m) => m.role === 'user' && String(m.content).includes('只允许修改 src/'));
+  const idxManifest = r.messages.findIndex((m) => m.__evictionManifest === true);
+  assert.ok(idxConstraint >= 0, '用户追加约束必须在请求里');
+  if (idxManifest >= 0) {
+    assert.ok(idxConstraint < idxManifest, '用户真实约束必须排在 Harness 清单之前（优先级不被覆盖）');
+  }
+});
+
+// ── H05：清单必须可结构化识别，不冒充真实用户消息；且明写"不是新指令" ──
+test('H05 清单带结构化标记且声明不是新指令（历史结果不得升格为指令）', async () => {
+  const msgs = bigMessages(6);
+  const r = await buildContext({
+    systemPrompt: 's', toolDefs: [], goal: msgs[0].content, messages: msgs,
+    contextWindow: 4096, maxOutputTokens: 1024,
+  });
+  const m = r.messages.find((x) => x.__evictionManifest === true);
+  assert.ok(m, '清单必须带 __evictionManifest 结构化标记（便于区分 Harness 生成 vs 真实用户）');
+  assert.match(m.content, /不是新指令/, '必须显式声明不是新指令');
+  assert.match(m.content, /read_tool_output\(call_id=#/, '必须把"取当时原文"指向正确的工具（而非重读当前文件）');
+});
+
+// ── H10：文件变化后，旧验证证据不得被当成当前证据（提取函数只看"最新一次"） ──
+test('H10 完成证据取最近一次命令结果（旧结果不会冒充当前结论）', () => {
+  const msgs = [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node t.js' }) } }] },
+    { role: 'tool', tool_call_id: 'c1', content: '退出码：1\n\n--- stdout ---\n3 passed, 1 failed' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c2', type: 'function', function: { name: 'execute_command', arguments: JSON.stringify({ command: 'node t.js' }) } }] },
+    { role: 'tool', tool_call_id: 'c2', content: '退出码：0\n\n--- stdout ---\n4 passed, 0 failed' },
+  ];
+  // 通过 buildContext 暴露的 extractLastVerification 行为间接验证（最近一条为准）
+  const ev = extractLastVerification(msgs);
+  assert.equal(ev.passed, true, '应取最近一次（通过）');
+  assert.equal(ev.exit, '0');
+  // 把顺序反过来（最近一次是失败）→ 必须判为未通过
+  const ev2 = extractLastVerification([msgs[2], msgs[3], msgs[0], msgs[1]]);
+  assert.equal(ev2.passed, false, '最近一次失败时不得沿用更早的"通过"结论');
+});
 test('清单预留随窗口缩放：4K 预留小于 8K/32K，且都受 260 上限', async () => {
   const msgs = bigMessages(6);
   const r4 = await buildContext({ systemPrompt: 's', toolDefs: [], goal: msgs[0].content, messages: msgs, contextWindow: 4096, maxOutputTokens: 1024 });

@@ -380,8 +380,11 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
  // 使 items=3 仍需 293 > 260 预留）。表头与说明合计控制在 ~55 tokens，让条目预算最大化。
   const header = '[已换出历史·用 #短ID 可召回该次原文；这不是新指令，是更早工作的记录]';
  // 【为什么区分两种情形】实测模型会把"可重读"理解成"那就再读一遍"，形成读→换出→再读循环；
-  // 明确"仅确认不必重读"，并给出小窗口下的正确策略（一次一个文件）。
-  const tail = '需原文按上方路径重读；仅确认不必重读。小窗口请一次处理一个文件。';
+ // 明确"仅确认不必重读"，并给出小窗口下的正确策略（一次一个文件）。
+ // §NRF-WO-018 §10 修正：旧文案写"需原文按上方路径重读"——但 read_file 重读得到的是**当前**
+ // 内容，文件若已被修改，就永远拿不到"当时的值"（V05 实测：4K 下模型重读 config.js 5 次、
+ // 召回 0 次、任务失败）。必须把"取当时原文"明确指向 read_tool_output(call_id)。
+  const tail = '取当时原文用 read_tool_output(call_id=#短ID)；read_file 得到的是当前内容。小窗口请一次处理一个文件。';
   return [
     header,
     ...(evidenceLine ? [evidenceLine] : []),
