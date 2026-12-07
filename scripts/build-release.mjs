@@ -1,21 +1,21 @@
 /**
  * 【做什么】绿色发行构建：把仓库源码 + 内置 Node 运行时 + 启动脚本组装成一个"解压即用"的发行包，
- *   并在构建结束时**自检**（用内置运行时、清空 PATH、模型离线的情况下启动一次）。
- * 【为什么存在】WO-002 §2.1/§2.2 要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
- *   没有可重复的构建脚本，"绿色发行"就只是一次性手工操作，下次就不可复现。
+ * 并在构建结束时**自检**（用内置运行时、清空 PATH、模型离线的情况下启动一次）。
+ * 【为什么存在】 §2.1/§2.2 要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
+ * 没有可重复的构建脚本，"绿色发行"就只是一次性手工操作，下次就不可复现。
  * 【如何实现】
- *   1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
- *   2. 复制 process.execPath（或 FEATHER_NODE_BIN）→ runtime/node/node.exe，并写 SHA256SUMS
- *   3. 复制 release/ 下的启动脚本与中文提示（.cmd 保持纯 ASCII，避免代码页乱码）
- *   4. 写便携标记、释放初始 config/data/logs/licenses、写 release-manifest.json
- *   5. 自检：内置 node --version；app doctor（PATH 只剩 System32、模型端点指向死端口）
+ * 1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
+ * 2. 复制 process.execPath（或 FEATHER_NODE_BIN）→ runtime/node/node.exe，并写 SHA256SUMS
+ * 3. 复制 release/ 下的启动脚本与中文提示（.cmd 保持纯 ASCII，避免代码页乱码）
+ * 4. 写便携标记、释放初始 config/data/logs/licenses、写 release-manifest.json
+ * 5. 自检：内置 node --version；app doctor（PATH 只剩 System32、模型端点指向死端口）
  * 【与谁关联】读取 package.json / release/* / runtime/appRoot.mjs 的便携标记约定；
- *   产物被 scripts/acceptance 的绿色启动用例直接使用。
+ * 产物被 scripts/acceptance 的绿色启动用例直接使用。
  * 【不可破坏的约定】
- *   - 绝不把 工作用/、docs/internal/、docs/audits/、tmp/、tests/.tmp/、.feather/ 打进发行包。
- *   - 绝不把任何 apiKey 写进发行包。
- *   - 自检失败必须非零退出，不得"构建成功但跑不起来"。
- *   - 输出目录必须位于 dist/ 之下，删除前必须校验前缀，防止误删。
+ * - 绝不把 工作用/、docs/internal/、docs/audits/、tmp/、tests/.tmp/、.feather/ 打进发行包。
+ * - 绝不把任何 apiKey 写进发行包。
+ * - 自检失败必须非零退出，不得"构建成功但跑不起来"。
+ * - 输出目录必须位于 dist/ 之下，删除前必须校验前缀，防止误删。
  */
 
 import fs from 'node:fs';
@@ -37,7 +37,7 @@ function fail(msg) { process.stderr.write(`\n[构建失败] ${msg}\n`); process.
 /**
  * 步骤追踪：同时写 stdout 与 dist/build-trace.log。
  * 【为什么需要】构建在 Windows 上可能因杀毒/索引/权限被"静默终止"（进程直接消失，异常来不及打印），
- *   没有落盘追踪就完全不知道断在哪一步。这条日志在 CI 里同样有用。
+ * 没有落盘追踪就完全不知道断在哪一步。这条日志在 CI 里同样有用。
  */
 const traceFile = path.join(repoRoot, 'dist', 'build-trace.log');
 function step(name) {
@@ -58,7 +58,7 @@ function gitHead() {
   return r.status === 0 ? r.stdout.trim() : 'unknown';
 }
 
-// ── 0. 预检
+//  0. 预检
 const nodeBin = process.env.FEATHER_NODE_BIN || process.execPath;
 if (!fs.existsSync(nodeBin)) fail(`内置运行时来源不存在: ${nodeBin}`);
 const nodeLicenseSrc = path.join(path.dirname(nodeBin), 'LICENSE');
@@ -68,7 +68,7 @@ const outName = `Northrealm-Feather-${version}-win-x64`;
 const distRoot = path.join(repoRoot, 'dist');
 const outDir = path.join(distRoot, outName);
 
-// ── 1. 清理（严格限制在 dist/<outName> 之下）
+//  1. 清理（严格限制在 dist/<outName> 之下）
 if (fs.existsSync(outDir)) {
   const guardOk = outDir.startsWith(distRoot + path.sep) && path.basename(outDir) === outName;
   if (!guardOk) fail(`拒绝删除可疑路径: ${outDir}`);
@@ -76,7 +76,7 @@ if (fs.existsSync(outDir)) {
 }
 fs.mkdirSync(outDir, { recursive: true });
 
-// ── 2. 复制 app
+//  2. 复制 app
 step('复制应用源码');
 const appDir = path.join(outDir, 'app');
 fs.mkdirSync(appDir, { recursive: true });
@@ -88,7 +88,7 @@ for (const d of APP_DIRS) {
 }
 fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(appDir, 'package.json'));
 
-// ── NRF-WO-006 §P12 LICENSE shipped：产品许可证必须随发行包分发 ──
+//
 // 之前发行包只带 Node 运行时的 MIT 许可证（runtime/node/LICENSE），产品自身的
 // Apache-2.0 LICENSE 没进包。开源发行包不带产品许可证 = 用户拿到代码却不知其许可条款，
 // 不符合开源分发规范。这里把仓库根的 LICENSE 复制到发行包根。
@@ -130,7 +130,7 @@ for (const f of ['Start.cmd', 'Start-GUI.cmd', 'Doctor.cmd']) {
 copyDir(path.join(repoRoot, 'release', 'messages'), path.join(outDir, 'messages'));
 fs.copyFileSync(path.join(repoRoot, 'release', 'README.txt'), path.join(outDir, 'README.txt'));
 
-// ── 5. 初始配置 / 数据 / 日志 / 许可证
+//  5. 初始配置 / 数据 / 日志 / 许可证
 const cfgDir = path.join(outDir, 'config');
 fs.mkdirSync(cfgDir, { recursive: true });
 fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.example.json'));
@@ -166,7 +166,7 @@ fs.writeFileSync(
 // 便携标记：运行时靠它在"发行包根"与"开发仓库根"之间做出正确判断
 fs.writeFileSync(path.join(outDir, 'Northrealm-Feather.portable'), `version=${version}\n`, 'utf8');
 
-// ── 6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
+//  6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
 const verify = [];
 async function check(name, fn) {
   try {
@@ -215,7 +215,7 @@ await check('doctor 在模型离线时仍正常退出', () => {
 });
 
 await check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
-  // 关键：必须去掉 FEATHER_HOME，否则来源就是 env，测不到便携标记这条路径
+ // 关键：必须去掉 FEATHER_HOME，否则来源就是 env，测不到便携标记这条路径
   const envNoHome = { ...cleanEnv };
   delete envNoHome.FEATHER_HOME;
   const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], {
@@ -253,7 +253,7 @@ await check('数据目录跟随程序而非 cwd', () => {
   return expect;
 });
 
-// ── NRF-WO-008 §P11：GUI 绿色启动自检 ──
+//
 // 模型未配置/离线时 GUI 仍能启动（HTTP 服务起来，浏览器可打开）。
 // 这里用"启动 GUI 服务器 → 请求 / → 关闭"的方式真实验证，而非只看目录存在。
 await check('GUI 绿色启动（模型未配置 + 离线）', () => {
@@ -286,7 +286,7 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   });
 });
 
-  // ── 7. 清单
+ //  7. 清单
   const stats = dirStats(outDir);
   const manifest = {
     product: 'Northrealm Feather',
@@ -312,7 +312,7 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   };
   fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
 
-  // ── 8. 汇总
+ //  8. 汇总
   const failed = verify.filter((v) => !v.ok);
   log(`\n发行包: ${outDir}`);
   log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);

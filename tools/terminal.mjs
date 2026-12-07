@@ -2,18 +2,18 @@
  * 【做什么】终端工具：execute_command。真实执行命令并返回退出码/输出/耗时/超时/取消状态。
  * 【为什么存在】P4.4 要求真实命令执行，且必须能判定超时、取消与残留进程。
  * 【如何实现】
- *   - child_process.spawn(shell:true)，cwd 经 workspace.resolve（越界即 PATH_DENIED）。
- *   - 超时：先 SIGTERM，Windows 用 taskkill /T /F 杀**进程树**（只 kill 父进程会留下孤儿）。
- *   - 取消：监听 ctx.signal；一旦 abort，立刻同样杀进程树，并在结果里如实标记"已取消"。
- *     （缺陷 D1：旧版完全没接 signal，取消后子进程照跑 —— 这是本轮修复的重点。）
- *   - 输出分 stdout/stderr 各自限流，超限只保留头部；完整输出由 registry 统一落 artifact。
+ * - child_process.spawn(shell:true)，cwd 经 workspace.resolve（越界即 PATH_DENIED）。
+ * - 超时：先 SIGTERM，Windows 用 taskkill /T /F 杀**进程树**（只 kill 父进程会留下孤儿）。
+ * - 取消：监听 ctx.signal；一旦 abort，立刻同样杀进程树，并在结果里如实标记"已取消"。
+ * （缺陷 D1：旧版完全没接 signal，取消后子进程照跑 —— 这是本轮修复的重点。）
+ * - 输出分 stdout/stderr 各自限流，超限只保留头部；完整输出由 registry 统一落 artifact。
  * 【与谁关联】注册进 tools/registry（sideEffect: true）；registry 负责超时兜底与 OUTCOME_UNKNOWN 判定。
  * 【不可破坏的约定】
- *   - 不得无条件放行任意路径；cwd 必须过边界校验。
- *   - 超时/取消必须真的回收进程树，不允许残留。
- *   - 必须如实返回 exitCode；被终止时不得伪造 exitCode=0。
- *   - 明确声明：本实现**不提供操作系统级沙箱**，仅工作空间路径约束。
- *   - 返回对象里的 cancelled/timedOut 标记是 registry 判定结果语义的依据，不得删除。
+ * - 不得无条件放行任意路径；cwd 必须过边界校验。
+ * - 超时/取消必须真的回收进程树，不允许残留。
+ * - 必须如实返回 exitCode；被终止时不得伪造 exitCode=0。
+ * - 明确声明：本实现**不提供操作系统级沙箱**，仅工作空间路径约束。
+ * - 返回对象里的 cancelled/timedOut 标记是 registry 判定结果语义的依据，不得删除。
  */
 
 import { spawn } from 'node:child_process';
@@ -26,7 +26,7 @@ const MAX_CAPTURE = 512 * 1024; // 单流最多捕获，超出截断
 /**
  * 杀掉整棵进程树。
  * 【为什么不能只用 child.kill】Windows 上 shell:true 会多一层 cmd.exe，
- *   杀 cmd 不会带走它启动的真正命令，必须 taskkill /T 递归。
+ * 杀 cmd 不会带走它启动的真正命令，必须 taskkill /T 递归。
  */
 function killTree(child) {
   if (!child?.pid) return { attempted: false };
@@ -47,7 +47,7 @@ export function executeCommand(args, ctx) {
   const command = String(args.command ?? '').trim();
   if (!command) return { content: '参数错误：command 不能为空。' };
 
-  // 权限策略：Fail-Closed，命中拒绝就绝不 spawn（不是沙箱，是最小拦截）
+ // 权限策略：Fail-Closed，命中拒绝就绝不 spawn（不是沙箱，是最小拦截）
   const verdict = checkCommand(command, ctx?.commandPolicy ?? {});
   if (!verdict.allowed) {
     return {
@@ -99,7 +99,7 @@ export function executeCommand(args, ctx) {
       killTree(child);
     }, timeoutMs);
 
-    /** 取消：与超时走同一套回收逻辑，但语义不同（用户主动 vs 系统超时） */
+ /** 取消：与超时走同一套回收逻辑，但语义不同（用户主动 vs 系统超时） */
     const onAbort = () => {
       cancelled = true;
       killTree(child);
@@ -107,7 +107,7 @@ export function executeCommand(args, ctx) {
     if (ctx.signal) {
       if (ctx.signal.aborted) {
         cancelled = true;
-        // 还没启动就已取消：直接收尾，避免 spawn 后立刻泄漏
+ // 还没启动就已取消：直接收尾，避免 spawn 后立刻泄漏
         killTree(child);
       } else {
         ctx.signal.addEventListener('abort', onAbort, { once: true });
@@ -129,7 +129,7 @@ export function executeCommand(args, ctx) {
 
     child.on('close', (code, signal) => {
       const dur = Math.round(performance.now() - started);
-      // 防御：回调里绝不能抛裸异常（抛了会变成未捕获异常，直接打死整个进程）
+ // 防御：回调里绝不能抛裸异常（抛了会变成未捕获异常，直接打死整个进程）
       let rel = '.';
       try { rel = ctx.workspace.relative(cwd); } catch { rel = String(cwd); }
       const parts = [

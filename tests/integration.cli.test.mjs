@@ -1,8 +1,8 @@
 /**
  * 【做什么】CLI 端到端测试：脚本化 SSE 服务 + 真实 CLI 子进程，验证"CLI → 任务循环 → 工具注册表 → 文件工具"整链通。
  * 【为什么存在】本轮真实运行抓到过一个 P0 回归：CLI 把 workspace **守卫对象**退化成了字符串路径，
- *   导致所有文件工具在运行期炸掉，而单元测试全绿（因为单测里自己构造了守卫对象）。
- *   这个用例的价值就在于：它必须走真实 CLI 入口，才可能发现这类接线错误。
+ * 导致所有文件工具在运行期炸掉，而单元测试全绿（因为单测里自己构造了守卫对象）。
+ * 这个用例的价值就在于：它必须走真实 CLI 入口，才可能发现这类接线错误。
  * 【如何实现】起一个按脚本返回 tool_call 的 SSE 服务 → spawn `cli/main.mjs run` → 独立核验磁盘与事件日志。
  * 【与谁关联】cli/main.mjs、core/loop、tools/{registry,fs}、storage/session。
  * 【重要声明】模型部分为**模拟**；它验证的是接线与工具链，不替代真实模型验收。
@@ -93,7 +93,7 @@ test('CLI 端到端：工具调用真正落到磁盘（workspace 守卫必须被
     assert.equal(r.code, 0, `CLI 应正常结束，stderr=${r.stderr.slice(0, 300)}`);
     assert.match(r.stdout, /DONE-CLI-E2E/, '应输出模型最终文本');
 
-    // 关键断言：工具必须真的 COMPLETED（若 workspace 传错，会变成 FAILED）
+ // 关键断言：工具必须真的 COMPLETED（若 workspace 传错，会变成 FAILED）
     const sessionsDir = path.join(dataDir, 'sessions');
     const ids = fs.readdirSync(sessionsDir);
     assert.equal(ids.length, 1, '应只有一个会话');
@@ -106,11 +106,11 @@ test('CLI 端到端：工具调用真正落到磁盘（workspace 守卫必须被
     assert.equal(toolResults[0].data.outcome, 'COMPLETED', '工具必须真实完成，而不是失败');
     assert.equal(toolResults[0].data.name, 'read_file');
 
-    // 工具回填内容必须包含文件真实内容（证明读的是磁盘，不是幻觉）
+ // 工具回填内容必须包含文件真实内容（证明读的是磁盘，不是幻觉）
     const toolMsg = events.find((e) => e.type === 'message' && e.data.message.role === 'tool');
     assert.match(String(toolMsg.data.message.content), /CLI-E2E-MAGIC/, '回填内容必须来自真实文件');
 
-    // 任务必须以 COMPLETED 结束，且状态迁移事件带 reason（D4 回归）
+ // 任务必须以 COMPLETED 结束，且状态迁移事件带 reason（D4 回归）
     const states = events.filter((e) => e.type === 'task.state');
     assert.ok(states.some((e) => e.data.to === 'COMPLETED'));
     const toRunning = states.find((e) => e.data.to === 'RUNNING');

@@ -1,24 +1,24 @@
 #!/usr/bin/env node
 /**
- * 【做什么】NRF-WO-007 §P1.2 持续工作验证：区分"同一 Agent 运行时持续工作"与"同一会话累计上下文压力"
- *   两类**不能互相替代**的连续运行形态，并按任务类型做**独立确定性验收**（禁止仅以 exit=0 判断成功）。
- * 【为什么存在】WO-006 的 soak 只是"循环启动独立 CLI 进程"（§P1.2 第 5 类），只能证明重复任务执行
- *   稳定性，不能证明长期驻留 Agent 的资源稳定性；且其验收仅凭 exit=0 + 简单 stdout 匹配，
- *   把"进程退出码 0"误当"业务完成"。本脚本补上 §P1.2 的 B（同进程持续）与 C（同会话累计压力）两类。
+ * 【做什么】 §P1.2 持续工作验证：区分"同一 Agent 运行时持续工作"与"同一会话累计上下文压力"
+ * 两类**不能互相替代**的连续运行形态，并按任务类型做**独立确定性验收**（禁止仅以 exit=0 判断成功）。
+ * 【为什么存在】 的 soak 只是"循环启动独立 CLI 进程"（§P1.2 第 5 类），只能证明重复任务执行
+ * 稳定性，不能证明长期驻留 Agent 的资源稳定性；且其验收仅凭 exit=0 + 简单 stdout 匹配，
+ * 把"进程退出码 0"误当"业务完成"。本脚本补上 §P1.2 的 B（同进程持续）与 C（同会话累计压力）两类。
  * 【如何实现】
- *   - 直接 import 产品核心（runTask/store/registry），在**同一个 Node 进程**内连续跑多任务（B 类），
- *     以及**同一 session** 连续多轮（C 类），全程在同一运行时驻留。
- *   - 每个任务按类型做**独立确定性验收**：
- *       文件创建 → 检查文件存在 + 内容；计算 → 核对结果；数据提取 → 核对原始资料字段；
- *       多文件 → 检查全部目标完成；Bug 修复 → 独立运行回归（node -e 执行修复后函数）；
- *       任务恢复 → 检查恢复前后状态。
- *   - 模型最终回答的自然语言措辞**不**作为唯一验收依据（只核验可观测的产物/结果）。
- *   - 全程记录：墙钟、每任务耗时、进程 RSS（memory）、模型请求数、是否触发工作集/压缩。
+ * - 直接 import 产品核心（runTask/store/registry），在**同一个 Node 进程**内连续跑多任务（B 类），
+ * 以及**同一 session** 连续多轮（C 类），全程在同一运行时驻留。
+ * - 每个任务按类型做**独立确定性验收**：
+ * 文件创建 → 检查文件存在 + 内容；计算 → 核对结果；数据提取 → 核对原始资料字段；
+ * 多文件 → 检查全部目标完成；Bug 修复 → 独立运行回归（node -e 执行修复后函数）；
+ * 任务恢复 → 检查恢复前后状态。
+ * - 模型最终回答的自然语言措辞**不**作为唯一验收依据（只核验可观测的产物/结果）。
+ * - 全程记录：墙钟、每任务耗时、进程 RSS（memory）、模型请求数、是否触发工作集/压缩。
  * 【与谁关联】core/loop.mjs(runTask) · storage/session · tools/registry · core/budget。
  * 【不可破坏的约定】
- *   - 不得以 exit=0 / 模型自述"完成"作为业务成功判据（必须核验产物）。
- *   - 模型不可达 → 整体 BLOCKED，不得用 mock 冒充。
- *   - 资源记录用 process.memoryUsage()（进程 RSS/heap），不虚构显存释放。
+ * - 不得以 exit=0 / 模型自述"完成"作为业务成功判据（必须核验产物）。
+ * - 模型不可达 → 整体 BLOCKED，不得用 mock 冒充。
+ * - 资源记录用 process.memoryUsage（进程 RSS/heap），不虚构显存释放。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,8 +65,8 @@ function makeRunner(store, registry, model, workspace, dataDir) {
     let stdout = '';
     const events = [];
     const t0 = Date.now();
-    // 【关键】config.workspace 必须是 runtime/paths 的守卫对象（提供 resolve/relative/root），
-    // 与 cli/main.mjs 的 buildRunConfig 一致；drive() 用它作为工具的 workspace 根。
+ // 【关键】config.workspace 必须是 runtime/paths 的守卫对象（提供 resolve/relative/root），
+ // 与 cli/main.mjs 的 buildRunConfig 一致；drive 用它作为工具的 workspace 根。
     const task = await runTask({
       session, goal, registry,
       config: { maxSteps, temperature: 0, maxOutputTokens: 4096, contextWindow: window, timeoutMs: 120000, workspace: createWorkspaceGuard(workspace) },
@@ -90,7 +90,7 @@ function verifyCalculation(stdout, expect) {
   return { ok: stdout.includes(expect), why: `期望输出含 ${JSON.stringify(expect)}` };
 }
 function verifyFixByRunning(ws, fileFn, expectVal) {
-  // 独立运行修复后的函数（node -e），用真实执行结果判定，不看模型措辞
+ // 独立运行修复后的函数（node -e），用真实执行结果判定，不看模型措辞
   return new Promise((res) => {
     const c = spawn(process.execPath, ['-e', `import(${JSON.stringify(path.join(ws, fileFn))}).then(m=>console.log(m.f(5)))`], { cwd: ws, stdio: ['ignore', 'pipe', 'pipe'] });
     let o = ''; c.stdout.on('data', (b) => o += b); c.stderr.on('data', (b) => o += b);
@@ -113,10 +113,10 @@ async function main() {
   registerFsTools(registry);
   registerTerminalTools(registry);
 
-  // ════════════════════════════════════════════════════════════
-  // B 类：同一 Agent 运行时持续工作（同一 Node 进程内连续多次 runTask，不同 session）
-  // 关键：所有任务在**同一个进程**里顺序执行，验证长期驻留不崩、不泄漏、状态不串扰。
-  // ════════════════════════════════════════════════════════════
+ // ════════════════════════════════════════════════════════════
+ // B 类：同一 Agent 运行时持续工作（同一 Node 进程内连续多次 runTask，不同 session）
+ // 关键：所有任务在**同一个进程**里顺序执行，验证长期驻留不崩、不泄漏、状态不串扰。
+ // ════════════════════════════════════════════════════════════
   log('── B 类：同一 Agent 运行时持续工作（同进程连续 N 任务）──');
   const memStart = process.memoryUsage();
   let bOk = 0, bTotal = 0;
@@ -152,14 +152,14 @@ async function main() {
     `完成 ${bOk}/${bTotal}（文件/计算/读文件独立核验）；进程 RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memEnd.rss / 1048576)}MB（Δ=${rssDelta}MB）。` +
     `【§3.3 结论边界】本测试只验证"同进程连续多任务的基本能力"；短时长 RSS 小幅变化不能证明长期无内存泄漏。`);
 
-  // ════════════════════════════════════════════════════════════
-  // C 类：同一会话短期累积验证（§3.3/§3.4 修正后）
-  // 拆成两个**独立**验证，避免早期强信息（8080）干扰后续独立任务：
-  //   C1 早期约束保留：单独 session 读 early.txt 记 8080 → 多轮无关对话后复测 8080
-  //   C2 计算累积：单独 session 连续多轮纯计算（无早期干扰），确定性 JSON 验收
-  // 此前把"记 8080"与"做计算"混在同一 session，导致模型把 8080 当成每轮答案
-  //   （C#1-5 全返回 8080）——那是**任务序列设计缺陷**，不是上下文压力失败。
-  // ════════════════════════════════════════════════════════════
+ // ════════════════════════════════════════════════════════════
+ // C 类：同一会话短期累积验证（§3.3/§3.4 修正后）
+ // 拆成两个**独立**验证，避免早期强信息（8080）干扰后续独立任务：
+ // C1 早期约束保留：单独 session 读 early.txt 记 8080 → 多轮无关对话后复测 8080
+ // C2 计算累积：单独 session 连续多轮纯计算（无早期干扰），确定性 JSON 验收
+ // 此前把"记 8080"与"做计算"混在同一 session，导致模型把 8080 当成每轮答案
+ // （C#1-5 全返回 8080）——那是**任务序列设计缺陷**，不是上下文压力失败。
+ // ════════════════════════════════════════════════════════════
   log('\n── C 类：同一会话短期累积验证（早期约束保留 + 计算累积，分离设计）──');
   const C_N = Number(process.env.SUST_C ?? 6);
   const mkSession = (tag) => {
@@ -180,14 +180,14 @@ async function main() {
   };
   const jsonNum = (s) => { const m = s.match(/"result"\s*:\s*(\d+)/); return m ? Number(m[1]) : null; };
 
-  // ── C1 早期约束保留（单独 session）──
+ //  C1 早期约束保留（单独 session）
   {
     const { s, ws } = mkSession('C1');
     fs.writeFileSync(path.join(ws, 'early.txt'), 'EARLY PORT=8080\n', 'utf8');
     let ok = false, got = null, maxCtx = 0;
     const r0 = await runIn(s, ws, '读取 early.txt，把端口号以 JSON 输出：{"result": <数字>}');
     got = jsonNum(r0.out); maxCtx = r0.maxCtx;
-    // 多轮无关对话填充上下文（同一 session 累积），再复测早期 8080
+ // 多轮无关对话填充上下文（同一 session 累积），再复测早期 8080
     for (let k = 1; k < C_N; k++) {
       const rf = await runIn(s, ws, `以 JSON 输出：{"note": "第${k}轮占位对话", "result": ${k * 10}}`);
       maxCtx = Math.max(maxCtx, rf.maxCtx);
@@ -198,7 +198,7 @@ async function main() {
     record('C1', `同一会话早期约束保留（${C_N} 轮后复测 8080）`, ok ? 'PASS' : 'FAIL',
       `早期端口复测：期望=8080 实测=${got} maxCtx=${maxCtx}。【§3.3 边界】只验证短期信息保留，非有限上下文压力下的注意力控制。`);
   }
-  // ── C2 计算累积（单独 session，纯计算多轮，无早期干扰）──
+ //  C2 计算累积（单独 session，纯计算多轮，无早期干扰）
   {
     const { s, ws } = mkSession('C2');
     let ok = 0, tot = 0;
@@ -213,9 +213,9 @@ async function main() {
       `确定性 JSON 验收 ${ok}/${tot}。【§3.4】独立核验 result 字段值，非"含任意数字"。【§3.3 边界】只验证同会话累积下任务持续可完成。`);
   }
 
-  // ════════════════════════════════════════════════════════════
-  // 资源变化审计（同进程全程 RSS/heap 增长是否异常）
-  // ════════════════════════════════════════════════════════════
+ // ════════════════════════════════════════════════════════════
+ // 资源变化审计（同进程全程 RSS/heap 增长是否异常）
+ // ════════════════════════════════════════════════════════════
   const memFinal = process.memoryUsage();
   record('RES', '进程资源变化审计（同进程全程 RSS/heap，短时长）',
     (memFinal.rss < memStart.rss * 3) ? 'PASS' : 'PARTIAL',
@@ -226,7 +226,7 @@ async function main() {
   log(`\n════ 汇总 ════`);
   for (const [k, v] of Object.entries(tally)) log(`  ${k}: ${v}`);
 
-  const out = path.join(repoRoot, 'docs', 'audits', 'NRF-WO-007-SUSTAINED.json');
+  const out = path.join(repoRoot, 'docs', 'audits', 'SUSTAINED.json');
   fs.writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), model: model.base, results }, null, 2), 'utf8');
   log(`\n证据: ${out}`);
   log('诚实边界：B/C 类验证的是"同进程持续 + 同会话累计"形态；多 CLI 进程反复启动（第5类）由独立 soak 覆盖，二者不可互相替代。');

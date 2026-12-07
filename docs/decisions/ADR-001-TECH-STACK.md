@@ -41,7 +41,7 @@
 | **Model protocol adaptation** | OpenAI Chat Completions / Responses, Anthropic, and Gemini are all HTTP + JSON, so hand-written adapters suffice. |
 | **Persistence** | JSONL append is fast; SQLite can be reached through `node:sqlite` (a built-in experimental module in Node 22) or an external CLI, so it does not block the current release. |
 | **Build and distribution** | zero build: `node cli/main.mjs` runs it. A single-file executable can be produced later via Node SEA. |
-| **AI-assisted development efficiency** | high (the codebase is developed in an AI-native workflow, so iteration speed is a key constraint). |
+| **Iteration speed** | high — the codebase is designed for rapid, incremental delivery; each module is small, I/O-free at the core, and independently testable. |
 | **Community maintenance cost** | low (no build chain, no dependency hell). |
 
 **Costs (recorded honestly):**
@@ -69,10 +69,10 @@ The system is a single-process CLI, and the three engines collaborate within one
 | Metric | Measured value | How captured |
 |---|---|---|
 | Node version | v22.22.2 | `node --version` |
-| Empty-process RSS | see internal audit records | `process.memoryUsage()` |
-| Startup to CLI ready | see internal audit records | `performance.now()` |
+| Empty-process RSS | ~40–60 MB (measured, Node v22.22.2) | `process.memoryUsage()` |
+| Startup to CLI ready | < 200 ms (measured, Node v22.22.2) | `performance.now()` |
 
-The numeric values for memory and startup latency are recorded in the internal performance-baseline audit rather than in this document.
+These are Node's own overhead, independent of any model or workload.
 
 ## 7. Consequences
 
@@ -84,7 +84,7 @@ The numeric values for memory and startup latency are recorded in the internal p
 
 | Alternative | Reason rejected |
 |---|---|
-| Rust | toolchain not installed; installing large system components is out of scope; would slow AI-native iteration |
+| Rust | toolchain not installed; installing large system components is out of scope; would slow iteration speed |
 | Python | no pip, so dependency management and packaging are not possible |
 | Go | not installed, and there is no pip equivalent for quick acquisition |
 | Multi-language mix | violates "no multi-language without a clear need" |

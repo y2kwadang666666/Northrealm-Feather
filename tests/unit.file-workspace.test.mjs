@@ -1,7 +1,7 @@
 /**
- * 【做什么】NRF-WO-009-D 文件工作区回归测试：
- *   1. workspace guard 路径安全（Fail-Closed）
- *   2. Markdown 渲染器：基本语法 + HTML 安全
+ * 【做什么】 文件工作区回归测试：
+ * 1. workspace guard 路径安全（Fail-Closed）
+ * 2. Markdown 渲染器：基本语法 + HTML 安全
  * 【为什么存在】文件工作区是 GUI 新增能力，必须验证路径安全与 Markdown 安全。
  * 【与谁关联】runtime/paths.mjs、gui/public/static/app.js（renderMarkdown/inlineMd）
  */
@@ -12,11 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
-// ── 测试用工作空间（使用项目本身，避免临时目录生命周期问题） ──
+//  测试用工作空间（使用项目本身，避免临时目录生命周期问题）
 const testWs = path.resolve('..'); // 项目根目录
 assert.ok(fs.existsSync(testWs), '项目根目录必须存在');
 
-// ── Markdown 渲染器提取 ──
+//  Markdown 渲染器提取
 const appSrc = fs.readFileSync(path.resolve('gui/public/static/app.js'), 'utf8');
 
 /** 最小 esc（与 app.js 逻辑一致：转义 & < > "） */
@@ -149,7 +149,7 @@ test('markdown: 中英文混排', () => {
   assert.ok(html.includes('<em>English</em>'));
 });
 
-// ── 安全测试 ──
+//  安全测试
 test('markdown security: <script> 标签不执行', () => {
   const html = renderMarkdown('<script>alert("xss")</script>');
   assert.ok(!html.includes('<script>'), '不应包含原始 <script> 标签');

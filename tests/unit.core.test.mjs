@@ -42,11 +42,11 @@ test('状态机：INTERRUPTED 可显式恢复', () => {
 
 test('Token 估算：分内容类型、偏保守、单调、标注 estimated（§P9.1 校准）', () => {
   assert.equal(estimateText('').tokens, 0);
-  // 单调性：更长的文本估算不会更小
+ // 单调性：更长的文本估算不会更小
   assert.ok(estimateText('abcdefgh').tokens >= estimateText('abcd').tokens);
-  // 偏保守（宁多勿少）：CJK/数字等 token 密度高的内容，估算应 ≥ chars/4 旧值
+ // 偏保守（宁多勿少）：CJK/数字等 token 密度高的内容，估算应 ≥ chars/4 旧值
   assert.ok(estimateText('中文').tokens >= 1, 'CJK 估算应偏保守');
-  // 标注 estimated（是估算不是实测）
+ // 标注 estimated（是估算不是实测）
   assert.equal(estimateText('中文').source, 'estimated');
   assert.equal(estimateText('abcd').source, 'estimated');
 });
@@ -57,7 +57,7 @@ test('动态预算：随窗口缩放，不适用只适合大窗口的固定预�
   const big = computeBudget({ window: 262144 });
   assert.ok(small.outputReserve >= 1024);
   assert.ok(small.safety >= 512);
-  // 预留必须随窗口增长（不能是固定值）
+ // 预留必须随窗口增长（不能是固定值）
   assert.ok(mid.outputReserve > small.outputReserve);
   assert.ok(big.outputReserve > mid.outputReserve);
   assert.ok(small.safety < big.safety);
@@ -84,7 +84,7 @@ test('裁剪：保护 system 与首条 user，且不拆 tool 轮次', () => {
     { role: 'assistant', content: 'ok' },
     { role: 'user', content: 'later' },
   ];
-  // 预算极小，强制裁剪
+ // 预算极小，强制裁剪
   const out = planTrim({ messages, historyBudget: 50 });
   assert.ok(out.dropped > 0, '应当发生裁剪');
 
@@ -92,7 +92,7 @@ test('裁剪：保护 system 与首条 user，且不拆 tool 轮次', () => {
   assert.equal(keptRoles[0], 'system', 'system 必须保留');
   assert.ok(out.messages.some((m) => m.content === 'GOAL 原始目标'), '用户原始目标必须保留');
 
-  // tool_call 与 tool_result 必须成对出现或都不出现
+ // tool_call 与 tool_result 必须成对出现或都不出现
   const hasAssistantCall = out.messages.some((m) => Array.isArray(m.tool_calls) && m.tool_calls.length);
   const hasToolResult = out.messages.some((m) => m.role === 'tool');
   assert.equal(hasAssistantCall, hasToolResult, 'tool_call 与 tool_result 必须配对');

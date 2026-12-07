@@ -1,22 +1,22 @@
 #!/usr/bin/env node
 /**
- * 【做什么】NRF-WO-005 §P7 四组 A/B/C/D × S/M/L 任务规模对照基准。
- * 【为什么存在】WO-005 P7 要求：独立工作目录、关键对照重复 ≥3 次、完整成本（含子任务/摘要/重试），
- *   用真实收益决定默认策略，而不是拍脑袋。WO-004 只跑了 A/D 两端，B/C 中间组缺失（G24 PARTIAL）。
+ * 【做什么】 §P7 四组 A/B/C/D × S/M/L 任务规模对照基准。
+ * 【为什么存在】 P7 要求：独立工作目录、关键对照重复 ≥3 次、完整成本（含子任务/摘要/重试），
+ * 用真实收益决定默认策略，而不是拍脑袋。 只跑了 A/D 两端，B/C 中间组缺失（G24 PARTIAL）。
  * 【四组开关】
- *   A = 分层关 + 注意力关（--no-delegation --no-working-set）—— 最小基线
- *   B = 分层开 + 注意力关（--no-working-set）
- *   C = 分层关 + 注意力开（--no-delegation）
- *   D = 全开（默认）
- *   压缩(compaction)在本轮基准中保持开启（它是"必要时才触发"的安全网，不参与 A/B/C/D 的主对照维度，
- *   避免把"注意力开关"和"压缩开关"两个变量混在一个维度里；注意力=working-set 才是 P7 的主对照轴）。
+ * A = 分层关 + 注意力关（--no-delegation --no-working-set）—— 最小基线
+ * B = 分层开 + 注意力关（--no-working-set）
+ * C = 分层关 + 注意力开（--no-delegation）
+ * D = 全开（默认）
+ * 压缩(compaction)在本轮基准中保持开启（它是"必要时才触发"的安全网，不参与 A/B/C/D 的主对照维度，
+ * 避免把"注意力开关"和"压缩开关"两个变量混在一个维度里；注意力=working-set 才是 P7 的主对照轴）。
  * 【三档任务规模】
- *   S = 小任务（读 2 个文件并汇总）—— 测"简单任务是否承受不必要的机制开销"
- *   M = 中任务（读 6 个文件并汇总）
- *   L = 大任务（读 15 个文件并汇总）—— 累计信息压力递增，测注意力控制/压缩的真实收益
+ * S = 小任务（读 2 个文件并汇总）—— 测"简单任务是否承受不必要的机制开销"
+ * M = 中任务（读 6 个文件并汇总）
+ * L = 大任务（读 15 个文件并汇总）—— 累计信息压力递增，测注意力控制/压缩的真实收益
  * 【重复】D 组（默认策略候选）S/M/L 各重复 3 次取均值，其余组各 1 次（关键对照重复落在默认候选上）。
  * 【独立核验】每组跑完后程序自己数 stdout 里 KEY 命中数，不信任模型自述。
- * 【输出】docs/audits/NRF-WO-005-BENCHMARK.json（机器可读）+ 控制台摘要。
+ * 【输出】docs/audits/ENCHMARK.json（机器可读）+ 控制台摘要。
  * 【不可破坏的约定】所有指标从事件日志独立解析；模型离线 → BLOCKED（不冒充）；独立核验不达标 → FAIL。
  */
 import fs from 'node:fs';
@@ -45,7 +45,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
-  // §3.1 统一配置来源
+ // §3.1 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -146,7 +146,7 @@ async function runOnce(group, size, env, runIdx) {
 }
 
 async function main() {
-  log('北境灵羽 · NRF-WO-005 四组 A/B/C/D × S/M/L 对照基准');
+  log('北境灵羽 · 四组 A/B/C/D × S/M/L 对照基准');
   const ma = await modelAvailable();
   if (!ma.ok) {
     log(`模型服务不可达（${ma.error ?? ma.base}）——全部标记 BLOCKED`);
@@ -174,7 +174,7 @@ async function main() {
     );
   };
 
-  // 完整 4×3 矩阵，每组 1 次；D 组（默认候选）额外 2 次重复 → D 每档共 3 次
+ // 完整 4×3 矩阵，每组 1 次；D 组（默认候选）额外 2 次重复 → D 每档共 3 次
   for (const g of Object.keys(GROUPS)) {
     for (const s of Object.keys(SIZES)) {
       await runAndRecord(g, s, 1);
@@ -185,7 +185,7 @@ async function main() {
     }
   }
 
-  // ── 汇总：按组比较（D 取 3 次均值，A/B/C 取单次）──
+ //  汇总：按组比较（D 取 3 次均值，A/B/C 取单次）
   log('\n──────── 对照汇总（总token / 请求 / 成功率）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {
@@ -196,7 +196,7 @@ async function main() {
     summary[key] = { avgTok, avgReq, succ, n: a.runs.length, hits: a.hits };
     log(`${key.padEnd(3)} 总token均值=${String(avgTok).padStart(6)} 请求均值=${String(avgReq).padStart(4)} 成功=${succ}/${a.runs.length}`);
   }
-  // 默认策略决策：D(全开) vs A(基线) 在各档的成本对比
+ // 默认策略决策：D(全开) vs A(基线) 在各档的成本对比
   log('\n──────── 默认策略决策（D 全开 vs A 基线）────────');
   for (const s of Object.keys(SIZES)) {
     const A = summary[`A${s}`], D = summary[`D${s}`];
@@ -211,7 +211,7 @@ function flush(summary) {
   const tally = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
   log('\n════════════ 汇总 ════════════');
   for (const [k, v] of Object.entries(tally)) log(`${k}: ${v}`);
-  const out = path.join(repoRoot, 'docs', 'audits', 'NRF-WO-005-BENCHMARK.json');
+  const out = path.join(repoRoot, 'docs', 'audits', 'BENCHMARK.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), summary, results }, null, 2), 'utf8');
   log(`\n机器可读结果: ${out}`);

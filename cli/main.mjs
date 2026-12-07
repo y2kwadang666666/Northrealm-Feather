@@ -3,15 +3,15 @@
  * 【做什么】Feather CLI：run / chat / sessions / log / doctor，唯一交互入口，中英文双语。
  * 【为什么存在】P8 要求最小可用入口；且明确禁止为演示另写一套简化 Agent Loop。
  * 【如何实现】解析参数 → 组装 config → 调用 core/loop.runTask（与未来 UI 完全同一套 Core）。
- *   所有面向用户的文字经 core/i18n 取值；语言按 --lang > 配置 language > 系统区域 > zh 判定。
- *   程序根由 runtime/appRoot 推导，配置/数据/日志都跟着程序走，不依赖 cwd。
+ * 所有面向用户的文字经 core/i18n 取值；语言按 --lang > 配置 language > 系统区域 > zh 判定。
+ * 程序根由 runtime/appRoot 推导，配置/数据/日志都跟着程序走，不依赖 cwd。
  * 【与谁关联】core/loop、core/i18n、tools/*、storage/session、models/gateway、runtime/appRoot。
  * 【不可破坏的约定】
- *   - 绝不打印 apiKey（只显示是否已配置）。
- *   - 必须真实反映任务终态（COMPLETED/FAILED/CANCELLED），不得美化。
- *   - Ctrl+C 必须触发取消并让任务落入 CANCELLED。
- *   - doctor / sessions / log 在没有模型、模型离线时也必须可用（WO-002 §2.4）。
- *   - 语言只影响展示，绝不改变任何控制流。
+ * - 绝不打印 apiKey（只显示是否已配置）。
+ * - 必须真实反映任务终态（COMPLETED/FAILED/CANCELLED），不得美化。
+ * - Ctrl+C 必须触发取消并让任务落入 CANCELLED。
+ * - doctor / sessions / log 在没有模型、模型离线时也必须可用（ §2.4）。
+ * - 语言只影响展示，绝不改变任何控制流。
  */
 
 import fs from 'node:fs';
@@ -59,7 +59,7 @@ function parseArgs(argv) {
 /**
  * 取值优先级：CLI 参数 > 环境变量（非空）> 配置文件 > 默认值。
  * 【为什么环境变量要压过配置】FEATHER_* 这类环境变量是"当前这一次运行的显式意图"
- *   （CI、临时切换端点、排查问题），必须能覆盖持久化的配置文件；否则一次改配置就再也没法临时覆盖。
+ * （CI、临时切换端点、排查问题），必须能覆盖持久化的配置文件；否则一次改配置就再也没法临时覆盖。
  */
 function pick(cliVal, envVal, cfgVal, def) {
   if (cliVal !== undefined && cliVal !== true) return cliVal;
@@ -69,7 +69,7 @@ function pick(cliVal, envVal, cfgVal, def) {
 }
 
 function loadConfig(cliArgs) {
-  // 程序根由 runtime/appRoot 推导（env > 便携标记 > 代码根），绝不用 cwd
+ // 程序根由 runtime/appRoot 推导（env > 便携标记 > 代码根），绝不用 cwd
   const { home, source: homeSource } = resolveHome();
   const hp = homePaths(home);
 
@@ -78,21 +78,21 @@ function loadConfig(cliArgs) {
   if (fs.existsSync(cfgPath)) {
     try { fileCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); }
     catch (e) {
-      // 此时 i18n 还没建立，用最简中英双语兜底，绝不用裸栈
+ // 此时 i18n 还没建立，用最简中英双语兜底，绝不用裸栈
       console.error(`配置解析失败 / Failed to parse config ${cfgPath}: ${e.message}`);
       process.exit(2);
     }
   }
 
-  // ── 模型配置统一解析（NRF-WO-007-A §3.1）──
-  // CLI 是产品入口，allowDefault=true：无有效配置时保留通用端点兜底（向后兼容），
-  // 与 scripts/* 共用同一解析优先级（cli > env > config）。
+ //  模型配置统一解析
+ // CLI 是产品入口，allowDefault=true：无有效配置时保留通用端点兜底（向后兼容），
+ // 与 scripts/* 共用同一解析优先级（cli > env > config）。
   const mc = resolveModelConfig({
     cliBase: cliArgs['base-url'],
     cliModel: cliArgs.model,
     allowDefault: true,
   });
-  // context-window 仍支持 CLI/env 覆盖（mc 只取 config 文件的 contextWindow），保持原有优先级
+ // context-window 仍支持 CLI/env 覆盖（mc 只取 config 文件的 contextWindow），保持原有优先级
   const contextWindow = Number(pick(cliArgs['context-window'], process.env.FEATHER_CONTEXT_WINDOW, mc.contextWindow, 32768));
   const maxOutputTokens = Number(cliArgs['max-output'] ?? fileCfg.maxOutputTokens ?? mc.maxOutputTokens);
   const temperature = Number(cliArgs.temperature ?? fileCfg.temperature ?? mc.temperature);
@@ -101,21 +101,21 @@ function loadConfig(cliArgs) {
   const apiKey = mc.apiKey;
   const maxSteps = Number(cliArgs['max-steps'] ?? fileCfg.maxSteps ?? 12);
   const timeoutMs = Number(cliArgs.timeout ?? fileCfg.requestTimeout ?? 120000);
-  // workspace 是"用户任务目录"，语义上就该是 cwd；dataDir 是"灵羽自己的数据"，必须跟着程序走
+ // workspace 是"用户任务目录"，语义上就该是 cwd；dataDir 是"灵羽自己的数据"，必须跟着程序走
   const workspace = path.resolve(cliArgs.workspace ?? fileCfg.workspace ?? process.cwd());
   const dataDir = path.resolve(cliArgs['data-dir'] ?? fileCfg.dataDir ?? hp.dataDir);
   const lang = detectLang(cliArgs.lang === true ? undefined : cliArgs.lang ?? fileCfg.language);
   const commandPolicy = fileCfg.commandPolicy ?? { mode: 'deny-list' };
 
-  // ── 核心能力开关 ──
-  // delegation 为三态（NRF-WO-006 §P3.1 区分"能力存在"与"能力激活"）：
-  //   off  → 从不注册 delegate_task（对照组 A/C）
-  //   on   → 总是注册 delegate_task（对照组 D 全开，向后兼容旧 boolean true）
-  //   auto → 按需分层（模式 E）：任务启动时按目标文本做一次确定性判定，整会话保持稳定
-  //     —— 简单任务不注册（省常驻 schema token），复杂任务才注册（保留分层能力）。
-  // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存（§P3.2）。
-  // CLI 优先级：--no-delegation → off；--delegation <off|on|auto> 或 --delegation(无值=on) → 用 CLI 值；
-  // 否则回退配置文件 delegation；最后默认 on（能力可用）。
+ //  核心能力开关
+ // delegation 为三态（ §P3.1 区分"能力存在"与"能力激活"）：
+ // off → 从不注册 delegate_task（对照组 A/C）
+ // on → 总是注册 delegate_task（对照组 D 全开，向后兼容旧 boolean true）
+ // auto → 按需分层（模式 E）：任务启动时按目标文本做一次确定性判定，整会话保持稳定
+ // —— 简单任务不注册（省常驻 schema token），复杂任务才注册（保留分层能力）。
+ // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存（§P3.2）。
+ // CLI 优先级：--no-delegation → off；--delegation <off|on|auto> 或 --delegation(无值=on) → 用 CLI 值；
+ // 否则回退配置文件 delegation；最后默认 on（能力可用）。
   const delegationRaw = cliArgs['no-delegation']
     ? 'off'
     : (cliArgs.delegation !== undefined ? cliArgs.delegation : fileCfg.delegation);
@@ -126,8 +126,8 @@ function loadConfig(cliArgs) {
     : 'on'; // 默认 on（能力可用），可用 auto 省简单任务成本
   const workingSet = cliArgs['no-working-set'] ? false : (fileCfg.workingSet !== false);
   const compaction = cliArgs['no-compaction'] ? false : (fileCfg.compaction !== false);
-  // ── 最小命令授权（§P2.3）：--allow-commands "a,b,c" 用户显式授权的可信命令前缀 ──
-  // 未授权时终端执行受黑名单最小拦截；授权仅在本进程内生效，由程序维护（非模型可自授予）。
+ //  最小命令授权（§P2.3）：--allow-commands "a,b,c" 用户显式授权的可信命令前缀
+ // 未授权时终端执行受黑名单最小拦截；授权仅在本进程内生效，由程序维护（非模型可自授予）。
   const allowCommands = cliArgs['allow-commands']
     ? String(cliArgs['allow-commands']).split(',').map((s) => s.trim()).filter(Boolean)
     : (Array.isArray(fileCfg.allowCommands) ? fileCfg.allowCommands : []);
@@ -214,12 +214,12 @@ const stateColor = (state) =>
 /**
  * 组装 runTask 需要的 config。
  * 【关键】workspace 必须传 runtime/paths 的**守卫对象**（提供 resolve/relative/root），
- *   不是字符串路径 —— 传字符串会让所有文件工具在运行时炸掉。
+ * 不是字符串路径 —— 传字符串会让所有文件工具在运行时炸掉。
  */
 function buildRunConfig(cfg, workspace) {
-  // ── 最小命令授权（§P2.3）：把用户显式授权的命令前缀并入 commandPolicy.allow。
-  //    授权由**程序**在进程内维护（来自 CLI/配置），模型无法自行授予；子任务原样继承。
-  //    未授权时仍受黑名单最小拦截；授权 ≠ 操作系统级沙箱（已授权命令仍可访问当前用户有权限的资源）。
+ //  最小命令授权（§P2.3）：把用户显式授权的命令前缀并入 commandPolicy.allow。
+ // 授权由**程序**在进程内维护（来自 CLI/配置），模型无法自行授予；子任务原样继承。
+ // 未授权时仍受黑名单最小拦截；授权 ≠ 操作系统级沙箱（已授权命令仍可访问当前用户有权限的资源）。
   const commandPolicy = {
     ...(cfg.commandPolicy ?? { mode: 'deny-list' }),
     ...(cfg.allowCommands?.length ? { allow: cfg.allowCommands } : {}),
@@ -233,37 +233,37 @@ function buildRunConfig(cfg, workspace) {
     workspace,
     apiKey: cfg.apiKey,
     commandPolicy,
-    // ── NRF-WO-004 核心能力开关（默认开启；基准对照组可显式关闭）──
-    // delegation：任务分层（delegate_task 工具 + 子任务走同一 drive）
+ //
+ // delegation：任务分层（delegate_task 工具 + 子任务走同一 drive）
     delegation: cfg.delegation !== false,
-    // workingSet：注意力控制（Active Working Set 上下文管理）
+ // workingSet：注意力控制（Active Working Set 上下文管理）
     workingSet: cfg.workingSet !== false,
-    // compaction：自适应语义压缩（压力触发）
+ // compaction：自适应语义压缩（压力触发）
     compaction: cfg.compaction !== false,
   };
 }
 
 /**
- * 按需分层判定（NRF-WO-006 §P3.2 模式 E）。
+ * 按需分层判定（ §P3.2 模式 E）。
  *
- * 【设计边界】遵守工作令全部禁令：
- *   - 不调用模型判断是否分层（这里是纯文本启发式，零额外请求成本）。
- *   - 不是"大量硬编码关键词规则"——只用**两个确定性信号**：目标长度 + 是否出现
- *     "多目标/多对象"结构（中英文并列连接词或项目符号）。
- *   - 判定在**任务启动时做一次**，整个会话内保持不变 → 工具集合会话内稳定，
- *     不破坏 KV 前缀缓存（§P3.2"必须考虑动态工具集合对前缀缓存的影响"）。
- *   - 能力可发现性（§P3.3）：复杂任务仍注册 delegate_task，模型仍可用分层；
- *     简单任务不注册只是省掉常驻 schema，不会"丢失原始目标"（目标照常进入 user 消息）。
+ * 【设计边界】遵守设计决策全部禁令：
+ * - 不调用模型判断是否分层（这里是纯文本启发式，零额外请求成本）。
+ * - 不是"大量硬编码关键词规则"——只用**两个确定性信号**：目标长度 + 是否出现
+ * "多目标/多对象"结构（中英文并列连接词或项目符号）。
+ * - 判定在**任务启动时做一次**，整个会话内保持不变 → 工具集合会话内稳定，
+ * 不破坏 KV 前缀缓存（§P3.2"必须考虑动态工具集合对前缀缓存的影响"）。
+ * - 能力可发现性（§P3.3）：复杂任务仍注册 delegate_task，模型仍可用分层；
+ * 简单任务不注册只是省掉常驻 schema，不会"丢失原始目标"（目标照常进入 user 消息）。
  *
  * 【为什么用这两个信号】
- *   - 短目标（< 40 字）且无并列结构 → 典型单一任务（"读这个文件"、"写 fizzbuzz"），
- *     拆分层只会徒增 schema 成本而无收益（WO-005 基准：简单任务全开多花 ~13%）。
- *   - 长目标（≥ 40 字）或含"并且/和/以及/分别/多个/每个/..."等并列信号 → 任务本身已暗示
- *     多个子目标，分层有真实收益（降低单上下文认知压力，§task.mjs 注释）。
+ * - 短目标（< 40 字）且无并列结构 → 典型单一任务（"读这个文件"、"写 fizzbuzz"），
+ * 拆分层只会徒增 schema 成本而无收益（ 基准：简单任务全开多花 ~13%）。
+ * - 长目标（≥ 40 字）或含"并且/和/以及/分别/多个/每个/..."等并列信号 → 任务本身已暗示
+ * 多个子目标，分层有真实收益（降低单上下文认知压力，§task.mjs 注释）。
  *
  * 【不破坏的能力】此判定只影响"delegate_task 是否出现在 tools 里"。即便误判为简单，
- *   模型仍能用全部基础工具（fs/terminal）在单上下文内完成任务，不会失败——
- *   只是少了一个可选的拆分手段。反之误判为复杂最多多花一点 schema token，无正确性风险。
+ * 模型仍能用全部基础工具（fs/terminal）在单上下文内完成任务，不会失败——
+ * 只是少了一个可选的拆分手段。反之误判为复杂最多多花一点 schema token，无正确性风险。
  *
  * @param {string} goal 用户原始目标
  * @returns {boolean} true=该任务值得分层（注册 delegate_task）；false=简单任务（不注册）
@@ -272,21 +272,21 @@ export function shouldDelegate(goal) {
   const g = String(goal ?? '').trim();
   if (!g) return false;
   const len = [...g].length; // 按码点计字（中文每字 1）
-  // 信号 1：明确的多目标/多对象结构。
-  // 【关键：区分"并列多目标"与"顺承单任务"】
-  //   - 并列（值得分层）：涉及**多个独立对象/子目标**——顿号枚举多个实体（a、b、c）、
-  //     量词+复数（两个模块/三个文件）、"分别"（对各自独立操作）、"各个/每个"、
-  //     英文 "X and Y modules"（and 两侧都是名词性对象）。
-  //   - 顺承（不值得分层）：单一动作流里的步骤——"写文件**并**运行它"、"读文件**然后**
-  //     告诉我"——这里的"并/然后"连接的是同一目标的先后步骤，不是独立子目标。
-  // 因此并列信号必须落在"多对象"上：顿号枚举、量词复数、"分别/各个/每个"，或英文
-  // "and/each/multiple/several" + 名词对象。单纯的"并/然后/and"顺承不算。
+ // 信号 1：明确的多目标/多对象结构。
+ // 【关键：区分"并列多目标"与"顺承单任务"】
+ // - 并列（值得分层）：涉及**多个独立对象/子目标**——顿号枚举多个实体（a、b、c）、
+ // 量词+复数（两个模块/三个文件）、"分别"（对各自独立操作）、"各个/每个"、
+ // 英文 "X and Y modules"（and 两侧都是名词性对象）。
+ // - 顺承（不值得分层）：单一动作流里的步骤——"写文件**并**运行它"、"读文件**然后**
+ // 告诉我"——这里的"并/然后"连接的是同一目标的先后步骤，不是独立子目标。
+ // 因此并列信号必须落在"多对象"上：顿号枚举、量词复数、"分别/各个/每个"，或英文
+ // "and/each/multiple/several" + 名词对象。单纯的"并/然后/and"顺承不算。
   const hasMultiObject =
     /、/.test(g)                              // 顿号枚举多个对象
     || /(两个|三个|多个|若干|各个|每个|所有|全部|不同).{0,6}(模块|文件|函数|类|目录|组件|配置|任务|部分|章节)/.test(g)
     || /\b(two|three|multiple|several|all|each|different|various)\s+\w*(module|file|function|class|dir|component|config|task|part|section)\b/i.test(g)
     || /分别/.test(g);                          // 对各自独立操作
-  // 信号 2：足够长的目标（复杂任务的粗略代理；40 字以上才视为需要分层）
+ // 信号 2：足够长的目标（复杂任务的粗略代理；40 字以上才视为需要分层）
   const isLong = len >= 40;
   return hasMultiObject || isLong;
 }
@@ -312,11 +312,11 @@ async function cmdRun(cfg, goal, opts, t) {
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
 
-  // ── 任务分层（NRF-WO-006 §P3.1）：按三态 delegation 决定是否注册 delegate_task ──
-  //   off  → 从不注册（对照组 A/C）
-  //   on   → 总是注册（对照组 D）
-  //   auto → 按需分层（模式 E）：启动时按目标文本判定一次，整会话稳定（不破坏前缀缓存）
-  // 子任务经 core/task 不再递归（depth>0 时 registerDelegationTool 直接返回）。
+ //  任务分层（ §P3.1）：按三态 delegation 决定是否注册 delegate_task
+ // off → 从不注册（对照组 A/C）
+ // on → 总是注册（对照组 D）
+ // auto → 按需分层（模式 E）：启动时按目标文本判定一次，整会话稳定（不破坏前缀缓存）
+ // 子任务经 core/task 不再递归（depth>0 时 registerDelegationTool 直接返回）。
   let delegationActive = false;
   if (cfg.delegation === 'on') {
     delegationActive = true;
@@ -348,9 +348,9 @@ async function cmdRun(cfg, goal, opts, t) {
     session: session.id, model: cfg.model, window: cfg.contextWindow, maxSteps: cfg.maxSteps,
   })}\x1b[0m\n`);
 
-  // 测试钩子：--abort-after-ms N 在 N 毫秒后走同一条 AbortController 取消路径。
-  // 【为什么需要】Windows 上 child.kill('SIGINT') 会直接终止进程、不触发 JS 的 SIGINT 处理器，
-  //   脚本无法投递真实 Ctrl+C。此钩子让自动化测试仍能覆盖"取消 → 杀进程树 → 落 CANCELLED"整链。
+ // 测试钩子：--abort-after-ms N 在 N 毫秒后走同一条 AbortController 取消路径。
+ // 【为什么需要】Windows 上 child.kill('SIGINT') 会直接终止进程、不触发 JS 的 SIGINT 处理器，
+ // 脚本无法投递真实 Ctrl+C。此钩子让自动化测试仍能覆盖"取消 → 杀进程树 → 落 CANCELLED"整链。
   let abortTimer = null;
   if (opts.abortAfterMs && Number(opts.abortAfterMs) > 0) {
     abortTimer = setTimeout(() => { ac.abort(); }, Number(opts.abortAfterMs));
@@ -371,7 +371,7 @@ async function cmdRun(cfg, goal, opts, t) {
 
 async function cmdResume(cfg, taskId, opts, t) {
   const { workspace, store, registry } = bootstrap(cfg);
-  // 续作必须能在所有会话里找到该任务
+ // 续作必须能在所有会话里找到该任务
   const found = store.findTask(taskId);
   if (!found) { console.error(t('resume.notFound', { id: taskId })); process.exit(2); }
 
@@ -491,7 +491,7 @@ async function cmdDoctor(cfg, t) {
   process.stdout.write(`${t('doctor.workspace', { path: cfg.workspace })}\n`);
   process.stdout.write(`${t('doctor.window', { n: cfg.contextWindow })}\n\n`);
 
-  // 模型服务不可用不得让程序本身失败（WO-002 §2.4）
+ // 模型服务不可用不得让程序本身失败（ §2.4）
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -544,7 +544,7 @@ async function main() {
   }
 
   if (cmd === 'run' || cmd === 'chat' || cmd === 'resume') {
-    // 可写性前置检查：目录不可写时给出人话错误，而不是让 fs 抛栈
+ // 可写性前置检查：目录不可写时给出人话错误，而不是让 fs 抛栈
     ensureWritableDirs(cfg.home);
     requireModel(cfg, t);
   }
@@ -577,7 +577,7 @@ async function main() {
 
 main().catch((e) => {
   console.error('FATAL', e?.message ?? e);
-  // 绿色发行没有安装器，出问题时用户需要能贴给我们一份日志
+ // 绿色发行没有安装器，出问题时用户需要能贴给我们一份日志
   try {
     const { home } = resolveHome();
     const dir = homePaths(home).logsDir;
@@ -586,7 +586,7 @@ main().catch((e) => {
     fs.writeFileSync(f, `${e?.stack ?? e?.message ?? String(e)}\n`, 'utf8');
     console.error(`Diagnostic log / 诊断日志: ${f}`);
   } catch {
-    /* 日志写入失败不得掩盖原始错误 */
+ /* 日志写入失败不得掩盖原始错误 */
   }
   process.exit(1);
 });

@@ -1,5 +1,5 @@
 /**
- * NRF-WO-008 §P5: 模型服务中断故障测试矩阵 (R01-R15 本轮覆盖)
+ * §P5: 模型服务中断故障测试矩阵 (R01-R15 本轮覆盖)
  * 方法：临时 HTTP 代理注入故障（仅测试代码，非产品运行时依赖），保留真实模型请求及输出。
  * 严格区分：模拟协议故障 / 真实模型+故障注入 / 物理重启（本轮覆盖前两类）。
  * 验收依据：Agent 进程存活 / 任务状态正确 / 目标不丢失 / 已完成工具不重复 / 恢复后业务正确 / 无失控重试 / 无定时器泄漏。
@@ -22,7 +22,7 @@ import { TaskState } from '../core/contracts.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODEL = 'ALI QWEN4';
 
-// ── 故障注入代理 ──
+//  故障注入代理
 let faultMode = 'none'; // none | reset | 503 | auth | rate
 const proxy = http.createServer((req, res) => {
   if (faultMode === 'reset') {
@@ -44,7 +44,7 @@ const proxy = http.createServer((req, res) => {
     res.end(JSON.stringify({ error: { message: 'Rate limited' } }));
     return;
   }
-  // 正常转发到真实模型
+ // 正常转发到真实模型
   const fwd = http.request({
     host: '127.0.0.1', port: 8080, path: req.url, method: req.method,
     headers: { ...req.headers, host: '127.0.0.1:8080' },
@@ -81,7 +81,7 @@ const CFG = (maxSteps = 5) => ({
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
 
-// ── R01: 启动时模型服务不可用 ──
+//  R01: 启动时模型服务不可用
 {
   faultMode = 'reset';
   const { session, registry } = newSession();
@@ -91,7 +91,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
   record('R01', '启动时不可用→WAITING', task.state === 'WAITING' ? 'PASS' : 'FAIL', `state=${task.state}`);
 }
 
-// ── R02: 发送任务前模型服务不可用 ──
+//  R02: 发送任务前模型服务不可用
 {
   faultMode = '503';
   const { session, registry } = newSession();
@@ -101,7 +101,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
   record('R02', '发送前不可用→WAITING', task.state === 'WAITING' ? 'PASS' : 'FAIL', `state=${task.state}`);
 }
 
-// ── R03: 模型请求建立连接前中断 ──
+//  R03: 模型请求建立连接前中断
 {
   faultMode = 'reset';
   const { session, registry } = newSession();
@@ -111,7 +111,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
   record('R03', '连接前中断→WAITING', task.state === 'WAITING' ? 'PASS' : 'FAIL', `state=${task.state}`);
 }
 
-// ── R09: 模型离线后自动恢复 ──
+//  R09: 模型离线后自动恢复
 {
   faultMode = 'reset';
   const { session, registry } = newSession();
@@ -119,7 +119,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
   try { task = await runTask({ session, goal: GOAL, registry, config: CFG() }); } catch {}
   const wasWaiting = task.state === 'WAITING';
   faultMode = 'none'; // 服务恢复
-  // 主动探测确认服务恢复（真实请求），再 resumeTask
+ // 主动探测确认服务恢复（真实请求），再 resumeTask
   await sleep(2000);
   const monitor = getHealthMonitor(PROXY, MODEL);
   await monitor._probe(); // 触发一次主动探测
@@ -135,7 +135,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
     `waiting=${wasWaiting} recovered=${recovered} resume=${resumeOk} result=${(task.result || '').slice(0, 40)}`);
 }
 
-// ── R12: 等待期间用户取消任务 ──
+//  R12: 等待期间用户取消任务
 {
   faultMode = 'reset';
   const { session, registry } = newSession();
@@ -152,7 +152,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
     `cancelled=${cancelled} afterRecover=${task.state}`);
 }
 
-// ── R14: 模型认证错误，不进入无意义重试 ──
+//  R14: 模型认证错误，不进入无意义重试
 {
   faultMode = 'auth';
   const { session, registry } = newSession();
@@ -165,7 +165,7 @@ const GOAL = '计算 6*7，只以 JSON 输出：{"result": <积>}。';
     `state=${task.state} elapsed=${elapsed}ms reason=${task.stopReason}`);
 }
 
-// ── R15: 模型返回限流(429) ──
+//  R15: 模型返回限流(429)
 {
   faultMode = 'rate';
   const { session, registry } = newSession();

@@ -4,9 +4,9 @@
  * 【如何实现】全部经 workspace.resolve 做边界校验；读取必须支持行范围，禁止默认全文灌入上下文。
  * 【与谁关联】注册进 tools/registry；依赖 runtime/paths 的守卫。
  * 【不可破坏的约定】
- *   - 任何路径都必须过 workspace.resolve（Fail-Closed）。
- *   - 写入必须报告"新建/覆盖、字节数"，不得出现"声称成功但文件未变"。
- *   - 读取必须带行号并支持范围，避免把大文件整块塞进上下文。
+ * - 任何路径都必须过 workspace.resolve（Fail-Closed）。
+ * - 写入必须报告"新建/覆盖、字节数"，不得出现"声称成功但文件未变"。
+ * - 读取必须带行号并支持范围，避免把大文件整块塞进上下文。
  */
 
 import fs from 'node:fs';

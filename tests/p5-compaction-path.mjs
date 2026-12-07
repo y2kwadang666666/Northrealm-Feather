@@ -16,7 +16,7 @@ function mkMsgs({ users, toolRounds, resultLen }) {
 }
 
 test('P5.4 P+K>B 触发语义压缩，压缩后进入预算且协议完整', async () => {
-  // 足够小窗口 + 足够多受保护 user → evict 不够 → 必须压缩
+ // 足够小窗口 + 足够多受保护 user → evict 不够 → 必须压缩
   const msgs = mkMsgs({ users: 10, toolRounds: 10, resultLen: 400 });
   let calls = 0;
   const compaction = { summarize: async () => { calls++; return '摘要：保留全部 user 约束，已完成工作概述。'; } };
@@ -29,17 +29,17 @@ test('P5.4 P+K>B 触发语义压缩，压缩后进入预算且协议完整', asy
   assert.strictEqual(r.budget.evictMode, 'compaction', `evictMode=${r.budget.evictMode}`);
   assert.strictEqual(r.budget.summaryApplied, true);
   assert.ok(r.budget.finalTotal <= r.budget.window, `压缩后 final=${r.budget.finalTotal} ≤ window=${r.budget.window}`);
-  // 协议完整
+ // 协议完整
   const ids = new Set();
   for (const m of r.messages) if (m.role === 'assistant' && m.tool_calls) for (const tc of m.tool_calls) ids.add(tc.id);
   assert.strictEqual(r.messages.filter((m) => m.role === 'tool' && !ids.has(m.tool_call_id)).length, 0, '无孤儿 tool 结果');
-  // 所有 user 约束仍在（未被压缩丢弃）
+ // 所有 user 约束仍在（未被压缩丢弃）
   const users = r.messages.filter((m) => m.role === 'user' && !m.__summary);
   assert.ok(users.length >= 10, `10 条 user 约束保留: 实际 ${users.length}`);
 });
 
 test('P5.6 关键信息本身超窗口 → 显式 CONTEXT_OVERFLOW，不返回超窗请求', async () => {
-  // 极端小窗口：即使压缩+裁剪，受保护 user 本身也放不下 → 必须抛 CONTEXT_OVERFLOW
+ // 极端小窗口：即使压缩+裁剪，受保护 user 本身也放不下 → 必须抛 CONTEXT_OVERFLOW
   const msgs = mkMsgs({ users: 15, toolRounds: 8, resultLen: 400 });
   const compaction = { summarize: async () => '短摘要' };
   await assert.rejects(

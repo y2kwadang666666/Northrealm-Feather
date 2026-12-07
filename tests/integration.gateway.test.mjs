@@ -161,7 +161,7 @@ test('HTTP 400 归类为 MODEL_BAD_REQUEST 且不可重试', async () => {
         { baseURL: srv.baseURL, model: 'm', messages: [] },
         { maxRetries: 2, onRetry: () => { retried = true; } },
       ),
-      // 契约变更（WO-002 P2.3）：4xx 不再统一为 MODEL_HTTP_ERROR，而是细分错误码
+ // 契约变更（ P2.3）：4xx 不再统一为 MODEL_HTTP_ERROR，而是细分错误码
       (e) => e.code === 'MODEL_BAD_REQUEST',
     );
     assert.equal(retried, false, '4xx 不应重试');
@@ -236,7 +236,7 @@ test('HTTP 503 可重试，最终归类 MODEL_HTTP_ERROR', async () => {
 test('请求超时 → MODEL_TIMEOUT', async () => {
   const srv = await startServer((req, res) => {
     sseHead(res);
-    // 故意不结束
+ // 故意不结束
   });
 
   await assert.rejects(
@@ -257,7 +257,7 @@ test('外部取消 → CANCELLED', async () => {
   const srv = await startServer((req, res) => {
     sseHead(res);
     res.write(frame({ choices: [{ delta: { content: 'partial' } }] }));
-    // 不结束，等待取消
+ // 不结束，等待取消
   });
 
   const ac = new AbortController();

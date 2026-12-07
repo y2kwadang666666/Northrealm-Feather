@@ -1,13 +1,13 @@
 /**
- * 【做什么】NRF-WO-009-C 回归测试：追加消息的意图分类、待回答问题判定、
- *   以及"停止"链路是否真的接通到服务端任务。
- * 【为什么存在】工作令要求"新增修复必须有针对性的回归测试"。
- *   这几项能力此前不存在（消息一律当普通追加、停止只断 SSE），
- *   行为一旦回退，用户的问题会被吞掉、停止按钮会失效，必须能被测试挡住。
+ * 【做什么】 回归测试：追加消息的意图分类、待回答问题判定、
+ * 以及"停止"链路是否真的接通到服务端任务。
+ * 【为什么存在】设计决策要求"新增修复必须有针对性的回归测试"。
+ * 这几项能力此前不存在（消息一律当普通追加、停止只断 SSE），
+ * 行为一旦回退，用户的问题会被吞掉、停止按钮会失效，必须能被测试挡住。
  * 【如何实现】
- *   - 纯函数测试：classifyMessage / findPendingQuestion 的边界与负例；
- *   - 源码断言：/api/chat 必须把 AbortSignal 传给 runTask，且存在 /api/cancel；
- *   - drive() 必须在每个 step 开始时清零注入标志，并在收尾时补答。
+ * - 纯函数测试：classifyMessage / findPendingQuestion 的边界与负例；
+ * - 源码断言：/api/chat 必须把 AbortSignal 传给 runTask，且存在 /api/cancel；
+ * - drive 必须在每个 step 开始时清零注入标志，并在收尾时补答。
  * 【与谁关联】runtime/message-intent.mjs, core/loop.mjs, gui/server.mjs
  */
 import { test, describe } from 'node:test';

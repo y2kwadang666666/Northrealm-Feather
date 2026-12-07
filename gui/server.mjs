@@ -1,21 +1,21 @@
 /**
  * 【做什么】Feather GUI 服务器：Node 内置 HTTP + SSE，复用统一 Agent Core（runTask）。
- *   双栏聊天界面：左侧会话管理，右侧聊天及任务执行。
- * 【为什么存在】NRF-WO-007-B §10：最小可用 GUI，不等待核心算法研究结束。
- *   禁止建立第二套 Agent Loop；禁止浏览器端自行执行核心任务调度。
+ * 双栏聊天界面：左侧会话管理，右侧聊天及任务执行。
+ * 【为什么存在】：最小可用 GUI，不等待核心算法研究结束。
+ * 禁止建立第二套 Agent Loop；禁止浏览器端自行执行核心任务调度。
  * 【如何实现】
- *   - HTTP 服务监听 127.0.0.1（默认端口 3000，可配置）。
- *   - 静态文件：gui/public/ 下的 HTML/CSS/JS。
- *   - SSE 端点 /api/chat：接收 {sessionId, message}，创建/复用 session，
- *     调用 runTask（与 CLI 完全同一套 Core），通过 SSE 流式推送事件。
- *   - 会话管理：/api/sessions 列出/创建/删除会话。
- *   - 模型配置：/api/config 获取/更新模型配置（复用 runtime/model-config）。
- *   - 安全：Host/Origin 校验，仅允许 127.0.0.1 访问。
+ * - HTTP 服务监听 127.0.0.1（默认端口 3000，可配置）。
+ * - 静态文件：gui/public/ 下的 HTML/CSS/JS。
+ * - SSE 端点 /api/chat：接收 {sessionId, message}，创建/复用 session，
+ * 调用 runTask（与 CLI 完全同一套 Core），通过 SSE 流式推送事件。
+ * - 会话管理：/api/sessions 列出/创建/删除会话。
+ * - 模型配置：/api/config 获取/更新模型配置（复用 runtime/model-config）。
+ * - 安全：Host/Origin 校验，仅允许 127.0.0.1 访问。
  * 【与谁关联】core/loop.mjs（runTask）、runtime/model-config.mjs、storage/session.mjs、tools/*。
  * 【不可破坏的约定】
- *   - 不引入 Electron / 大型前端框架 / 第三方 npm 依赖。
- *   - 本地服务默认仅监听 127.0.0.1。
- *   - 无私人模型配置/密钥暴露到前端。
+ * - 不引入 Electron / 大型前端框架 / 第三方 npm 依赖。
+ * - 本地服务默认仅监听 127.0.0.1。
+ * - 无私人模型配置/密钥暴露到前端。
  */
 
 import http from 'node:http';
@@ -38,8 +38,8 @@ import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-// ── 配置 ──
-// NRF-WO-009 P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
+//  配置
+// P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
 let config = resolveModelConfig({});
 const HOME = resolveHome().home;
 const HP = homePaths(HOME);
@@ -47,18 +47,18 @@ const DATA_DIR = HP.dataDir;
 const PORT = Number(process.env.FEATHER_GUI_PORT || 3000);
 const HOST = '127.0.0.1';
 
-// ── 存储 ──
+//  存储
 const store = createSessionStore(DATA_DIR);
 const sessions = new Map(); // id → session object
 /**
- * NRF-WO-009-C：正在运行的任务控制器（sessionId → { controller, startedAt, message }）。
+ * ：正在运行的任务控制器（sessionId → { controller, startedAt, message }）。
  * 【为什么需要】此前 /api/chat 没有把 AbortSignal 传给 runTask，前端"停止"只断开 SSE，
- *   服务端任务继续执行（工具照跑），停止按钮不生效。这里保存控制器，供
- *   POST /api/cancel 与 /api/inject 的取消类指令真实中止执行。
+ * 服务端任务继续执行（工具照跑），停止按钮不生效。这里保存控制器，供
+ * POST /api/cancel 与 /api/inject 的取消类指令真实中止执行。
  */
 const runningTasks = new Map();
 
-// ── 工作目录（GUI 默认使用程序根）──
+//  工作目录（GUI 默认使用程序根）
 const WORKSPACE = path.resolve(__dirname, '..');
 
 function createRegistry() {
@@ -71,7 +71,7 @@ function createRegistry() {
   return registry;
 }
 
-// ── 安全：Host/Origin 校验 ──
+//  安全：Host/Origin 校验
 function checkOrigin(req) {
   const origin = req.headers.origin || req.headers.referer || '';
   if (origin && !origin.startsWith(`http://${HOST}`) && !origin.startsWith(`http://localhost`)) {
@@ -93,7 +93,7 @@ function sseInit(res) {
     'Access-Control-Allow-Origin': `http://${HOST}:${PORT}`,
   });
   res.write(': connected\n\n');
-  // 注册到广播列表（模型状态变化时推送给所有客户端）
+ // 注册到广播列表（模型状态变化时推送给所有客户端）
   sseClients.add(res);
   res.on('close', () => sseClients.delete(res));
 }
@@ -102,7 +102,7 @@ function sseSend(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-// ── 路由 ──
+//  路由
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'OPTIONS') {
@@ -123,7 +123,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
     const pathname = url.pathname;
 
-    // ── 静态文件 ──
+ //  静态文件
     if (pathname === '/' || pathname === '/index.html') {
       const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -131,12 +131,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname.startsWith('/static/')) {
-      // NRF-WO-008 §P8 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
-      // NRF-WO-009-B P1 根因修复：原实现 `'.' + pathname.slice(7)` 把 '/static/style.css'
-      //   切成 './style.css' → 解析到 gui/public/style.css（不存在）→ CSS/JS 全部 404。
-      //   '/static/' 是 8 个字符；正确做法是保留完整 pathname（'.' + '/static/style.css'
-      //   → './static/style.css'），或按 slice('/static/'.length) 取相对路径。
-      //   此处统一用完整 pathname，路径穿越防护仍由下方 startsWith 校验保证。
+ // §P8 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
+ // P1 根因修复：原实现 `'.' + pathname.slice(7)` 把 '/static/style.css'
+ // 切成 './style.css' → 解析到 gui/public/style.css（不存在）→ CSS/JS 全部 404。
+ // '/static/' 是 8 个字符；正确做法是保留完整 pathname（'.' + '/static/style.css'
+ // → './static/style.css'），或按 slice('/static/'.length) 取相对路径。
+ // 此处统一用完整 pathname，路径穿越防护仍由下方 startsWith 校验保证。
       const file = path.resolve(PUBLIC_DIR, '.' + pathname);
       if (!file.startsWith(PUBLIC_DIR + path.sep) && file !== PUBLIC_DIR) {
         json(res, 403, { error: 'forbidden' });
@@ -153,14 +153,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 会话列表 ──
+ //  API: 会话列表
     if (pathname === '/api/sessions' && req.method === 'GET') {
       const list = store.list ? store.list() : [];
       json(res, 200, { sessions: list });
       return;
     }
 
-    // ── API: 创建会话 ──
+ //  API: 创建会话
     if (pathname === '/api/sessions' && req.method === 'POST') {
       const body = await readBody(req);
       const session = store.create({
@@ -178,8 +178,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 会话实时状态（NRF-WO-009-C 右侧状态面板）──
-    // 只读快照：任务/上下文/运行时三组指标全部来自事件日志，缺失一律 null。
+ //  API: 会话实时状态（ 右侧状态面板）
+ // 只读快照：任务/上下文/运行时三组指标全部来自事件日志，缺失一律 null。
     if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/status') && req.method === 'GET') {
       const parts = pathname.split('/').filter(Boolean); // ['api','sessions','<id>','status']
       const id = parts[2];
@@ -193,7 +193,7 @@ const server = http.createServer(async (req, res) => {
           json(res, 404, { error: 'session not found' });
           return;
         }
-        // 步骤预算来自当前配置（不在事件里），由服务端补齐，前端不自行猜测
+ // 步骤预算来自当前配置（不在事件里），由服务端补齐，前端不自行猜测
         json(res, 200, { ...snap, stepBudget: config.maxSteps || 12 });
       } catch (e) {
         json(res, 500, { error: e.message });
@@ -201,7 +201,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 获取会话历史消息（NRF-WO-009 P0-4 修复：浏览器刷新后恢复聊天历史）──
+ //  API: 获取会话历史消息（ P0-4 修复：浏览器刷新后恢复聊天历史）
     if (pathname.startsWith('/api/sessions/') && req.method === 'GET') {
       const id = pathname.split('/').pop();
       if (!id || id === 'new') {
@@ -214,9 +214,9 @@ const server = http.createServer(async (req, res) => {
           json(res, 404, { error: 'session not found' });
           return;
         }
-        // 提取消息列表（user/assistant/tool 角色）
-        // NRF-WO-009-C：附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
-        //   而不是只在当前会话的实时交互里可见。
+ // 提取消息列表（user/assistant/tool 角色）
+ // ：附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
+ // 而不是只在当前会话的实时交互里可见。
         const msgs = opened.messages.map((m) => ({
           role: m.role || 'assistant',
           content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
@@ -238,7 +238,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 删除会话 ──
+ //  API: 删除会话
     if (pathname.startsWith('/api/sessions/') && req.method === 'DELETE') {
       const id = pathname.split('/').pop();
       sessions.delete(id);
@@ -246,11 +246,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 模型配置 ──
+ //  API: 模型配置
     if (pathname === '/api/config' && req.method === 'GET') {
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
       const models = listConfiguredModels(cfg).map((m) => {
-        // NRF-WO-008 §P8 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
+ // §P8 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
         const { apiKey, ...rest } = m;
         return { ...rest, hasKey: Boolean(apiKey) };
       });
@@ -264,7 +264,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 切换模型（NRF-WO-008 §P3.3/§P7）──
+ //  API: 切换模型（ §P3.3/§P7）
     if (pathname === '/api/config' && req.method === 'PUT') {
       const body = await readBody(req);
       if (!body.activeModel) {
@@ -273,16 +273,16 @@ const server = http.createServer(async (req, res) => {
       }
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
       const models = listConfiguredModels(cfg);
-      // 校验目标模型已配置（不静默切换到未配置的模型）
+ // 校验目标模型已配置（不静默切换到未配置的模型）
       if (!models.some((m) => m.name === body.activeModel)) {
         json(res, 400, { error: `model not configured: ${body.activeModel}` });
         return;
       }
       cfg.activeModel = body.activeModel;
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
-      // NRF-WO-009 P0-1 修复：刷新进程内 config，确保新任务使用新模型
+ // P0-1 修复：刷新进程内 config，确保新任务使用新模型
       config = resolveModelConfig({ cliName: body.activeModel });
-      // 更新健康监测器（切换到新模型的 baseURL/model）
+ // 更新健康监测器（切换到新模型的 baseURL/model）
       const newModel = models.find((m) => m.name === body.activeModel);
       if (newModel) {
         const newBase = newModel.baseURL;
@@ -298,7 +298,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 保存/更新模型（NRF-WO-009-A 模型 CRUD）──
+ //  API: 保存/更新模型（ 模型 CRUD）
     if (pathname === '/api/config/save-model' && req.method === 'POST') {
       const body = await readBody(req);
       const { model, idx } = body;
@@ -308,22 +308,22 @@ const server = http.createServer(async (req, res) => {
       }
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
       if (!Array.isArray(cfg.models)) cfg.models = [];
-      // idx >= 0 → 更新；idx < 0 或 undefined → 新增
+ // idx >= 0 → 更新；idx < 0 或 undefined → 新增
       if (typeof idx === 'number' && idx >= 0 && idx < cfg.models.length) {
-        // 更新：保留原 apiKey（如果新提交未提供）
+ // 更新：保留原 apiKey（如果新提交未提供）
         if (!model.apiKey) model.apiKey = cfg.models[idx].apiKey || '';
         cfg.models[idx] = model;
       } else {
         cfg.models.push(model);
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
-      // 刷新进程内 config
+ // 刷新进程内 config
       config = resolveModelConfig({});
       json(res, 200, { ok: true });
       return;
     }
 
-    // ── API: 删除模型（NRF-WO-009-A 模型 CRUD）──
+ //  API: 删除模型（ 模型 CRUD）
     if (pathname === '/api/config/delete-model' && req.method === 'POST') {
       const body = await readBody(req);
       if (!body.name) {
@@ -337,13 +337,13 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'model not found' });
         return;
       }
-      // 如果删除的是当前激活模型，切到第一个可用模型
+ // 如果删除的是当前激活模型，切到第一个可用模型
       if (cfg.activeModel === body.name) {
         cfg.activeModel = cfg.models[0]?.name || '';
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({});
-      // 更新健康监测器
+ // 更新健康监测器
       if (config.baseURL) {
         healthMonitor?.stop();
         healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
@@ -355,14 +355,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 模型服务状态（NRF-WO-008 §P4）──
+ //  API: 模型服务状态（ §P4）
     if (pathname === '/api/model-status' && req.method === 'GET') {
       const snap = healthMonitor?.snapshot() ?? { state: 'UNCONFIGURED' };
       json(res, 200, { ...snap, allMonitors: allMonitorsSnapshot() });
       return;
     }
 
-    // ── API: 模型连接测试 ──
+ //  API: 模型连接测试
     if (pathname === '/api/config/test' && req.method === 'POST') {
       const body = await readBody(req);
       const base = body.baseURL || config.baseURL;
@@ -381,13 +381,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 运行期间追加指令（NRF-WO-009-C：分类 + 优先级处理）──
-    // 【为什么服务端再分类一次】前端传来的内容不可信；分类结果决定调度方式，
-    //   必须在服务端权威判定：
-    //     cancel   → 中止当前任务（control，不进入模型上下文）
-    //     pause    → 如实返回"暂不支持暂停"，不假装已暂停
-    //     question → 写入会话并标记 intent，loop 会在下个 step 优先回答
-    //     其他     → 写入会话，作为普通追加要求
+ //  API: 运行期间追加指令（：分类 + 优先级处理）
+ // 【为什么服务端再分类一次】前端传来的内容不可信；分类结果决定调度方式，
+ // 必须在服务端权威判定：
+ // cancel → 中止当前任务（control，不进入模型上下文）
+ // pause → 如实返回"暂不支持暂停"，不假装已暂停
+ // question → 写入会话并标记 intent，loop 会在下个 step 优先回答
+ // 其他 → 写入会话，作为普通追加要求
     if (pathname === '/api/inject' && req.method === 'POST') {
       const body = await readBody(req);
       const { sessionId, message } = body;
@@ -397,7 +397,7 @@ const server = http.createServer(async (req, res) => {
       }
       const intent = classifyMessage(message);
 
-      // 控制类：取消 —— 真实中止，不写入模型上下文（避免模型以为用户改主意要求它停）
+ // 控制类：取消 —— 真实中止，不写入模型上下文（避免模型以为用户改主意要求它停）
       if (intent.kind === MessageKind.CANCEL) {
         const entry = runningTasks.get(sessionId);
         if (entry) {
@@ -410,7 +410,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // 控制类：暂停 —— 当前任务状态机没有 PAUSED 语义，如实拒绝而不是静默降级
+ // 控制类：暂停 —— 当前任务状态机没有 PAUSED 语义，如实拒绝而不是静默降级
       if (intent.kind === MessageKind.PAUSE) {
         json(res, 200, {
           ok: false,
@@ -421,7 +421,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // 查找已有 session（内存或磁盘）
+ // 查找已有 session（内存或磁盘）
       let session = sessions.get(sessionId);
       if (!session) {
         try { session = store.open(sessionId); } catch { /* not found */ }
@@ -430,20 +430,20 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'session not found' });
         return;
       }
-      // 写入事件日志（持久化）+ 内存消息；intent 一并落盘，供 loop 判定"待回答问题"
+ // 写入事件日志（持久化）+ 内存消息；intent 一并落盘，供 loop 判定"待回答问题"
       const userMsg = { role: 'user', content: message, intent };
       session.events.append('message', { message: userMsg });
       session.messages.push(userMsg);
-      // 标记"注入后尚无 step 消费过它"：若任务在本 step 之后直接收尾，
-      // loop 会据此补一轮回答，避免问题被静默吞掉（见 core/loop.mjs 收尾分支）。
+ // 标记"注入后尚无 step 消费过它"：若任务在本 step 之后直接收尾，
+ // loop 会据此补一轮回答，避免问题被静默吞掉（见 core/loop.mjs 收尾分支）。
       session.injectedSinceLastStep = true;
-      // 广播给所有 SSE 客户端
+ // 广播给所有 SSE 客户端
       broadcastModelEvent({ type: 'message.injected', data: { sessionId, message, intent } });
       json(res, 200, { ok: true, action: 'appended', injected: message, intent });
       return;
     }
 
-    // ── API: 聊天（SSE 流式）──
+ //  API: 聊天（SSE 流式）
     if (pathname === '/api/chat' && req.method === 'POST') {
       const body = await readBody(req);
       const { sessionId, message } = body;
@@ -476,9 +476,9 @@ const server = http.createServer(async (req, res) => {
         const registry = createRegistry();
         sseSend(res, 'session', { id: session.id });
 
-        // NRF-WO-009-C：为本次任务建立 AbortController，让"停止"真正中止服务端执行。
-        // 此前 /api/chat 没有把 signal 传给 runTask，前端 abort 只断开了 SSE，
-        // 服务端任务仍在继续跑（工具照常执行），停止按钮形同虚设。
+ // ：为本次任务建立 AbortController，让"停止"真正中止服务端执行。
+ // 此前 /api/chat 没有把 signal 传给 runTask，前端 abort 只断开了 SSE，
+ // 服务端任务仍在继续跑（工具照常执行），停止按钮形同虚设。
         const controller = new AbortController();
         runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
 
@@ -512,7 +512,7 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         sseSend(res, 'error', { message: e.message });
       } finally {
-        // 无论正常结束、异常还是被取消，都要清掉控制器，避免残留
+ // 无论正常结束、异常还是被取消，都要清掉控制器，避免残留
         if (sessionRef) runningTasks.delete(sessionRef.id);
         clearInterval(heartbeat);
         res.end();
@@ -520,20 +520,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 立即停止任务（NRF-WO-009-C）──
-    // 真正中止服务端执行：abort 会让 loop 在下一个检查点退出、中断进行中的模型流、
-    // 杀掉正在执行的工具子进程树（terminal 已接 signal）。
+ //  API: 立即停止任务
+ // 真正中止服务端执行：abort 会让 loop 在下一个检查点退出、中断进行中的模型流、
+ // 杀掉正在执行的工具子进程树（terminal 已接 signal）。
     if (pathname === '/api/cancel' && req.method === 'POST') {
       const body = await readBody(req);
       const sid = body.sessionId;
       const entry = sid ? runningTasks.get(sid) : undefined;
       if (!entry) {
-        // 如实告知：没有正在运行的任务，而不是假装已停止
+ // 如实告知：没有正在运行的任务，而不是假装已停止
         json(res, 200, { ok: false, action: 'no-running-task', sessionId: sid ?? null });
         return;
       }
       entry.controller.abort('user-cancel');
-      // 等一小段时间让 loop 收敛到 CANCELLED（不阻塞太久）
+ // 等一小段时间让 loop 收敛到 CANCELLED（不阻塞太久）
       const deadline = Date.now() + 2000;
       while (runningTasks.has(sid) && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 50));
@@ -548,9 +548,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 读取工作空间文件（NRF-WO-009-D 文件工作区）──
-    // 路径经 workspace 守卫（Fail-Closed），只允许读取 workspace 内的文件。
-    // 前端标签页打开文件时调用；返回原始文本 + 文件元信息。
+ //  API: 读取工作空间文件（ 文件工作区）
+ // 路径经 workspace 守卫（Fail-Closed），只允许读取 workspace 内的文件。
+ // 前端标签页打开文件时调用；返回原始文本 + 文件元信息。
     if (pathname === '/api/file' && req.method === 'GET') {
       const filePath = url.searchParams.get('path');
       if (!filePath) {
@@ -585,7 +585,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── API: 工作空间目录列表（NRF-WO-009-D 文件入口）──
+ //  API: 工作空间目录列表（ 文件入口）
     if (pathname === '/api/directory' && req.method === 'GET') {
       const dirPath = url.searchParams.get('path') || '.';
       const guard = createWorkspaceGuard(WORKSPACE);
@@ -616,14 +616,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // ── 404 ──
+ //  404
     json(res, 404, { error: 'not found' });
   } catch (e) {
     json(res, 500, { error: e.message });
   }
 });
 
-// NRF-WO-008 §P8 安全：请求体大小限制（1MB），超限断开防止内存耗尽
+// §P8 安全：请求体大小限制（1MB），超限断开防止内存耗尽
 const MAX_BODY_BYTES = 1024 * 1024;
 function readBody(req) {
   return new Promise((resolve) => {
@@ -646,7 +646,7 @@ function readBody(req) {
   });
 }
 
-// ── NRF-WO-008 §P1/P2/P4：模型服务健康监测 + 任务自动恢复 ──
+//
 // 监测器状态变化时：① SSE 广播给所有已连接客户端 ② 自动恢复 WAITING 任务
 const sseClients = new Set(); // 所有活跃的 SSE 响应（用于广播模型状态）
 
@@ -663,7 +663,7 @@ let healthMonitor = null;
 if (config.baseURL) {
   healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
     broadcastModelEvent(evt);
-    // 服务恢复 → 自动继续 WAITING 任务
+ // 服务恢复 → 自动继续 WAITING 任务
     if (evt.type === 'model.recovered') {
       autoResumeWaitingTasks();
     }
@@ -671,7 +671,7 @@ if (config.baseURL) {
 }
 
 // 自动恢复所有 WAITING 状态的任务（模型服务恢复后触发）
-// NRF-WO-009 P0-2 修复：从 store 读取 lastTask（而非内存 Map 中的空数组），
+// P0-2 修复：从 store 读取 lastTask（而非内存 Map 中的空数组），
 // 确保进程重启后 WAITING 任务也能被自动恢复。
 async function autoResumeWaitingTasks() {
   const list = store.list(100);
@@ -680,7 +680,7 @@ async function autoResumeWaitingTasks() {
     try { session = store.open(meta.id); } catch { continue; }
     const task = session.lastTask;
     if (!task) continue;
-    // 只恢复 WAITING(model_unavailable) 任务；用户取消/已完成/进行中 不恢复
+ // 只恢复 WAITING(model_unavailable) 任务；用户取消/已完成/进行中 不恢复
     if (task.state !== 'WAITING') continue;
     if (task.stopReason?.startsWith('user-cancel')) continue;
     if (!task.stopReason?.startsWith('model_unavailable')) continue;
@@ -698,10 +698,10 @@ async function autoResumeWaitingTasks() {
         },
         onEvent: (e) => broadcastModelEvent(e),
       });
-      // 广播恢复事件给所有 SSE 客户端
+ // 广播恢复事件给所有 SSE 客户端
       broadcastModelEvent({ type: 'task.resumed', data: { taskId: task.id, sessionId: meta.id } });
     } catch (e) {
-      // 恢复失败不阻塞其他任务
+ // 恢复失败不阻塞其他任务
       broadcastModelEvent({ type: 'task.resume_failed', data: { taskId: task.id, error: e.message } });
     }
   }
@@ -715,19 +715,19 @@ server.listen(PORT, HOST, () => {
   if (healthMonitor) {
     console.log(`  model health: ${healthMonitor.state}`);
   }
-  // NRF-WO-009 P1：启动时扫描并恢复 WAITING 任务
-  //   场景 A（正常退出→重启）：WAITING 任务保持 WAITING 状态
-  //   场景 C/D/E（模型离线/恢复时重启）：根据模型当前状态决定恢复策略
-  //   场景 F（用户取消）：CANCELLED 是终态，不受影响
+ // P1：启动时扫描并恢复 WAITING 任务
+ // 场景 A（正常退出→重启）：WAITING 任务保持 WAITING 状态
+ // 场景 C/D/E（模型离线/恢复时重启）：根据模型当前状态决定恢复策略
+ // 场景 F（用户取消）：CANCELLED 是终态，不受影响
   startupRecoverWaitingTasks();
 });
 
 /**
- * NRF-WO-009 P1：启动时恢复 WAITING 任务。
+ * P1：启动时恢复 WAITING 任务。
  * 扫描所有会话的 lastTask，找到 WAITING(model_unavailable) 状态的任务，
  * 根据模型服务当前状态决定是否立即恢复：
- *   - 模型可用 → 立即 resume
- *   - 模型不可用 → 保持 WAITING（healthMonitor 恢复后会自动触发 autoResumeWaitingTasks）
+ * - 模型可用 → 立即 resume
+ * - 模型不可用 → 保持 WAITING（healthMonitor 恢复后会自动触发 autoResumeWaitingTasks）
  * 防重复：跳过已在 sessions Map 中活跃的任务。
  */
 async function startupRecoverWaitingTasks() {
@@ -739,10 +739,10 @@ async function startupRecoverWaitingTasks() {
     const task = session.lastTask;
     if (!task || task.state !== 'WAITING') continue;
     if (!task.stopReason?.startsWith('model_unavailable')) continue;
-    // 防重复：如果该 session 已在内存中活跃，跳过
+ // 防重复：如果该 session 已在内存中活跃，跳过
     if (sessions.has(meta.id)) continue;
     sessions.set(meta.id, session);
-    // 模型可用 → 立即恢复
+ // 模型可用 → 立即恢复
     if (healthMonitor?.state === 'AVAILABLE' || config.baseURL === '') {
       try {
         const registry = createRegistry();

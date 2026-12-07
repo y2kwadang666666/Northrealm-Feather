@@ -113,8 +113,6 @@ Feather is engineered to raise the effective utilization of the intelligence a g
 - **Prefix stability.** The system prompt is byte-stable, so a model backend can reuse its KV-cache prefix across requests. Each request records a prefix hash as a logical-prefix-stability indicator (not a physical cache-hit metric).
 - **Bounded work.** A per-task step budget and a no-progress detector stop unproductive loops rather than letting them run to the limit.
 
-Exact per-environment numbers depend on the model and hardware in use; the project records measured baselines in its internal audit materials.
-
 ## Roadmap
 
 - Semantic compaction tuning under sustained context pressure.

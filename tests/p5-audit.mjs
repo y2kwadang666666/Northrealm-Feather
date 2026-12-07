@@ -23,7 +23,7 @@ function pkE(msgs) {
 }
 
 test('P5.2 恒等式：(P+K ≤ B) ⟺ (只删 E 能进入预算)', async () => {
-  // 小历史：P+K 远低于 B → 只删 E 应够
+ // 小历史：P+K 远低于 B → 只删 E 应够
   const msgs = mkMsgs({ sys: 'sys', users: 2, userLen: 50, toolRounds: 5, resultLen: 50 });
   const { P, K, E, sysTok } = pkE(msgs);
   const total = P + K + E;
@@ -32,7 +32,7 @@ test('P5.2 恒等式：(P+K ≤ B) ⟺ (只删 E 能进入预算)', async () => 
 });
 
 test('P5.2 互斥：P+K > B 时缺口 > E（只删 E 数学上不够）', async () => {
-  // 小窗口 + 大量长 user 约束 → 保护层本身超预算
+ // 小窗口 + 大量长 user 约束 → 保护层本身超预算
   const msgs = mkMsgs({ sys: 's', users: 15, userLen: 400, toolRounds: 5, resultLen: 100 });
   const { P, K, E, sysTok } = pkE(msgs);
   const window = 2048;
@@ -45,7 +45,7 @@ test('P5.2 互斥：P+K > B 时缺口 > E（只删 E 数学上不够）', async 
 });
 
 test('P5 触发顺序：溢出时进入递进式淘汰，所有 user 约束被保护', async () => {
-  // 小窗口 + 大量大结果 tool 轮次 → 真实溢出
+ // 小窗口 + 大量大结果 tool 轮次 → 真实溢出
   const msgs = mkMsgs({ sys: 'sys', users: 3, userLen: 80, toolRounds: 30, resultLen: 400 });
   const r = await buildContext({
     systemPrompt: 'sys', goal: 'goal', toolDefs: [], messages: msgs,

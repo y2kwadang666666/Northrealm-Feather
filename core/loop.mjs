@@ -1,22 +1,22 @@
 /**
  * 【做什么】Agent Loop：驱动 收输入 → 建会话 → 建任务 → 构建上下文 → 调模型 → 执行工具 → 回填 → 继续 的完整闭环，
- *   并提供"被中断任务的续作"入口（resumeTask）。
+ * 并提供"被中断任务的续作"入口（resumeTask）。
  * 【为什么存在】P3 的核心。没有它，灵羽只是一个 API 封装；有了它，才有"持续工作"的能力。
- *   续作要解决的是：进程崩了/被杀之后，已完成的工作不能重做、未知副作用不能瞎猜。
+ * 续作要解决的是：进程崩了/被杀之后，已完成的工作不能重做、未知副作用不能瞎猜。
  * 【如何实现】
- *   - 每次迭代 = 一个 step：Context Builder 组装 → gateway 流式调用 → 解析工具调用 → 串行执行 → 回填 tool 消息 → 下一 step。
- *   - 终止：无工具调用 → COMPLETED；步数耗尽 → FAILED(step_budget)；取消 → CANCELLED；异常 → FAILED。
- *   - 无进展检测：同一工具+同一参数+**同一结果**连续 N 次才判无效循环（结果变了 = 正常复核，不误杀）。
- *   - 请求冻结：同一 step 内的重试复用同一份已构建消息（不重建上下文）；每次请求记录前缀哈希，供缓存观测。
- *   - 续作：只接 INTERRUPTED；若事件日志里存在"有 tool.call 无 tool.result"的悬挂调用，
- *     说明副作用未知 → 拒绝自动续作，保持 INTERRUPTED 交人工核验。
- *   - 所有阶段写事件（model.request / tool.call / tool.result / usage / task.completed），供恢复与审计。
+ * - 每次迭代 = 一个 step：Context Builder 组装 → gateway 流式调用 → 解析工具调用 → 串行执行 → 回填 tool 消息 → 下一 step。
+ * - 终止：无工具调用 → COMPLETED；步数耗尽 → FAILED(step_budget)；取消 → CANCELLED；异常 → FAILED。
+ * - 无进展检测：同一工具+同一参数+**同一结果**连续 N 次才判无效循环（结果变了 = 正常复核，不误杀）。
+ * - 请求冻结：同一 step 内的重试复用同一份已构建消息（不重建上下文）；每次请求记录前缀哈希，供缓存观测。
+ * - 续作：只接 INTERRUPTED；若事件日志里存在"有 tool.call 无 tool.result"的悬挂调用，
+ * 说明副作用未知 → 拒绝自动续作，保持 INTERRUPTED 交人工核验。
+ * - 所有阶段写事件（model.request / tool.call / tool.result / usage / task.completed），供恢复与审计。
  * 【与谁关联】调用 core/{context,state,contracts}、models/gateway、tools/registry、storage/session。
  * 【不可破坏的约定】
- *   - 达到步数上限绝不允许伪造成 COMPLETED。
- *   - OUTCOME_UNKNOWN 的工具结果不得自动重试。
- *   - 工具结果必须按模型给出的顺序回填，且每个 tool_call 必须有对应 tool 消息。
- *   - 悬挂工具调用（有调用无结果）绝不能自动重放 —— 这是副作用保护的最后一道闸。
+ * - 达到步数上限绝不允许伪造成 COMPLETED。
+ * - OUTCOME_UNKNOWN 的工具结果不得自动重试。
+ * - 工具结果必须按模型给出的顺序回填，且每个 tool_call 必须有对应 tool 消息。
+ * - 悬挂工具调用（有调用无结果）绝不能自动重放 —— 这是副作用保护的最后一道闸。
  */
 
 import crypto from 'node:crypto';
@@ -49,10 +49,10 @@ function toApiMessage(m) {
 /**
  * 稳定的系统提示：不含时间戳、不含会话 ID，保证 KV Cache 前缀可复用。
  * 【为什么写平台与 shell】真实运行发现：模型在 Windows 上会发 `find`/`head` 这类 POSIX 命令，
- *   命令必然失败，然后它开始反复"再找找"，白白烧掉步数预算。
- *   平台信息在同一次运行内是常量，写进固定前缀不会破坏缓存复用。
+ * 命令必然失败，然后它开始反复"再找找"，白白烧掉步数预算。
+ * 平台信息在同一次运行内是常量，写进固定前缀不会破坏缓存复用。
  * 【为什么强调"读到就答"】同一轮真实运行里，模型读完目标文件仍在 list_directory / search_files。
- *   明确写"信息已足够就作答"，比事后加轮数惩罚更省 token。
+ * 明确写"信息已足够就作答"，比事后加轮数惩罚更省 token。
  */
 export function defaultSystemPrompt(toolNames, opts = {}) {
   const platform = opts.platform ?? process.platform;
@@ -103,50 +103,50 @@ function prefixHash(messages) {
 }
 
 /**
- * 对"结果语义"取哈希，用于无进展检测（NRF-WO-006 §P4.1 审计后重写）。
+ * 对"结果语义"取哈希，用于无进展检测（ §P4.1 审计后重写）。
  *
- * 【问题】NRF-WO-005 §P3 实测：模型原样重复同一条命令（参数逐字节相同），stdout 逐字节相同，
- *   但工具回传的前导元数据里"耗时：NNNms""进程号：NNN"每次不同。若直接对整段 content 取哈希，
- *   每次哈希都不同 → 无进展检测永不触发 → 模型重复 8 次才撞步数上限（"3253 多余 token"主因之一）。
+ * 【问题】 §P3 实测：模型原样重复同一条命令（参数逐字节相同），stdout 逐字节相同，
+ * 但工具回传的前导元数据里"耗时：NNNms""进程号：NNN"每次不同。若直接对整段 content 取哈希，
+ * 每次哈希都不同 → 无进展检测永不触发 → 模型重复 8 次才撞步数上限（"3253 多余 token"主因之一）。
  *
  * 【P4.1 审计结论】
- *   1) 工具层（terminal.mjs）的输出语言是**固定中文**（标签 `进程号：`/`耗时：`/`退出码：` 硬编码），
- *      不存在"中英切换"变体，因此旧版"只剥中文标签"在当前实现里不会因语言切换失效——但这是
- *      依赖工具层实现细节的脆弱耦合：一旦某个工具用不同标签或英文，归一化就漏判。
- *   2) 旧版按"特定行标签"剥元数据，属于**对展示文本的字符串猜测**，不同工具格式不一致时不可靠，
- *      且"剥掉哪些行"与"保留哪些语义行"难以对应回原始输出（P4.1 明确指出的风险）。
- *   3) 正确做法是**优先取工具结果里已有的结构化语义段**：execute_command 用 `--- stdout ---` /
- *      `--- stderr ---` 明确分界，语义正文就在这些标记之间；命令/目录/进程号/退出码/耗时这些
- *      前导行是元数据，天然落在标记之外，无需逐行猜测删除。
+ * 1) 工具层（terminal.mjs）的输出语言是**固定中文**（标签 `进程号：`/`耗时：`/`退出码：` 硬编码），
+ * 不存在"中英切换"变体，因此旧版"只剥中文标签"在当前实现里不会因语言切换失效——但这是
+ * 依赖工具层实现细节的脆弱耦合：一旦某个工具用不同标签或英文，归一化就漏判。
+ * 2) 旧版按"特定行标签"剥元数据，属于**对展示文本的字符串猜测**，不同工具格式不一致时不可靠，
+ * 且"剥掉哪些行"与"保留哪些语义行"难以对应回原始输出（P4.1 明确指出的风险）。
+ * 3) 正确做法是**优先取工具结果里已有的结构化语义段**：execute_command 用 `--- stdout ---` /
+ * `--- stderr ---` 明确分界，语义正文就在这些标记之间；命令/目录/进程号/退出码/耗时这些
+ * 前导行是元数据，天然落在标记之外，无需逐行猜测删除。
  *
  * 【实现】
- *   - 若 content 含 `--- stdout ---` 或 `--- stderr ---` 标记 → **只保留标记内的语义正文**
- *     （stdout + stderr 段），前导元数据整段排除。这是对"结构化语义字段"的利用，对格式变化稳健。
- *   - 否则（fs 工具等无标记、content 即语义正文，如文件内容）→ 回退到剥已知易变行
- *     （耗时/进程号/空行，含中英文变体以防未来工具层改标签），再哈希。
- *   这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时/PID）。
+ * - 若 content 含 `--- stdout ---` 或 `--- stderr ---` 标记 → **只保留标记内的语义正文**
+ * （stdout + stderr 段），前导元数据整段排除。这是对"结构化语义字段"的利用，对格式变化稳健。
+ * - 否则（fs 工具等无标记、content 即语义正文，如文件内容）→ 回退到剥已知易变行
+ * （耗时/进程号/空行，含中英文变体以防未来工具层改标签），再哈希。
+ * 这只影响"是否判定为重复"，不改变回填给模型的原始 content（模型看到的仍是真实耗时/PID）。
  */
 export function normalizeForProgress(content) {
   const s = String(content ?? '');
-  // 情形 1：execute_command 这类带 stdout/stderr 分界标记的结果 → 取标记内语义正文 + 退出码
+ // 情形 1：execute_command 这类带 stdout/stderr 分界标记的结果 → 取标记内语义正文 + 退出码
   const stdOutM = s.match(/--- stdout ---\n([\s\S]*?)(?=\n--- stderr ---|\n⚠|$)/);
   const stdErrM = s.match(/--- stderr ---\n([\s\S]*?)(?=\n⚠|$)/);
   if (stdOutM || stdErrM) {
     const out = (stdOutM?.[1] ?? '').trimEnd();
     const err = (stdErrM?.[1] ?? '').trimEnd();
-    // ── NRF-WO-007 §P2.1 退出码语义保留 ──
-    // 旧实现把退出码与耗时/PID 一起当作"前导元数据"丢弃 → 相同 stdout + 退出码 0 与退出码 1
-    //   被识别为"相同结果"，违反"不同执行结果不能等价"。退出码是**业务语义**（命令成功/失败），
-    //   不是易变遥测；耗时/PID 才是遥测。最小兼容修复：把退出码行纳入哈希，不改工具协议结构。
-    //   命令/目录/进程号/耗时仍剥离（它们对"是否重复"无业务意义）。
+ //
+ // 旧实现把退出码与耗时/PID 一起当作"前导元数据"丢弃 → 相同 stdout + 退出码 0 与退出码 1
+ // 被识别为"相同结果"，违反"不同执行结果不能等价"。退出码是**业务语义**（命令成功/失败），
+ // 不是易变遥测；耗时/PID 才是遥测。最小兼容修复：把退出码行纳入哈希，不改工具协议结构。
+ // 命令/目录/进程号/耗时仍剥离（它们对"是否重复"无业务意义）。
     const exitM = s.match(/退出码：([^\n]+)/);
     const exitPart = exitM ? `\n退出码：${exitM[1].trim()}` : '';
     return `${out}\n${err}${exitPart}`;
   }
-  // 情形 2：无标记的结果（fs 工具等，content 即语义正文）→ 剥已知易变行 + 空行
+ // 情形 2：无标记的结果（fs 工具等，content 即语义正文）→ 剥已知易变行 + 空行
   const lines = s.split('\n').map((l) => l.trimEnd()).filter((l) => {
     if (/^\s*$/.test(l)) return false;                       // 去空行
-    // 易变运行元数据（中英文变体，防未来工具层改标签）：耗时 / 进程号 / PID
+ // 易变运行元数据（中英文变体，防未来工具层改标签）：耗时 / 进程号 / PID
     if (/^(耗时|Duration|Elapsed)[：:]/i.test(l)) return false;
     if (/^(进程号|PID|Process)[：:]/i.test(l)) return false;
     return true;
@@ -160,13 +160,13 @@ export function resultHash(text) {
 
 /**
  * 【做什么】检测 A→B→A→B 式循环：最近序列里两个**不同**签名交替出现，且各自的结果哈希保持不变。
- * 【为什么存在】NRF-WO-007-A §3.5 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
- *   但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
- *   旧逻辑因"签名不同"而漏判。本函数在签名结果序列上检测这种交替循环。
+ * 【为什么存在】 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
+ * 但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
+ * 旧逻辑因"签名不同"而漏判。本函数在签名结果序列上检测这种交替循环。
  * 【判定】取最近 4 条 [a,b,c,d]：a.sig≠b.sig 且 a.sig===c.sig 且 b.sig===d.sig
- *   且 a.rHash===c.rHash 且 b.rHash===d.rHash（各自结果未变）→ 命中。
+ * 且 a.rHash===c.rHash 且 b.rHash===d.rHash（各自结果未变）→ 命中。
  * 【不可破坏的约定】只读序列做纯判定，不改任何状态；返回命中的 4 条或 null。
- * @param {{sig:string,rHash:string}[]} seq  最近的签名结果序列（最多 8 条）
+ * @param {{sig:string,rHash:string}[]} seq 最近的签名结果序列（最多 8 条）
  * @returns {Array|null}
  */
 export function detectABLoop(seq) {
@@ -180,8 +180,8 @@ export function detectABLoop(seq) {
 
 /**
  * 事件发射器：写事件日志 + 透传给实时渲染（CLI）。
- * 【为什么抽出来】drive() 与 resumeTask() 此前各自重复定义了一份完全相同的 emit 闭包，
- *   抽成单一工厂后，"事件只从一个地方发出"这条不变量由代码结构保证，而非靠自觉。
+ * 【为什么抽出来】drive 与 resumeTask 此前各自重复定义了一份完全相同的 emit 闭包，
+ * 抽成单一工厂后，"事件只从一个地方发出"这条不变量由代码结构保证，而非靠自觉。
  */
 function makeEmit(session, onEvent) {
   return (type, data) => {
@@ -191,21 +191,21 @@ function makeEmit(session, onEvent) {
 }
 
 /**
- * 语义压缩器（NRF-WO-004 §P5.3）——把冗长的可退出历史浓缩成一段任务连续性摘要。
+ * 语义压缩器（ §P5.3）——把冗长的可退出历史浓缩成一段任务连续性摘要。
  * 【复用当前模型】不引入额外模型服务；用同一个 model/baseURL 发一次**非流式**请求生成摘要。
- *   摘要额外消耗的 token 会自然计入本次任务的模型调用（§P6.4 完整成本）。
+ * 摘要额外消耗的 token 会自然计入本次任务的模型调用（§P6.4 完整成本）。
  * 【保留什么】当前目标、已完成工作、未完成工作、关键技术决策、已知错误、修改的文件、
- *   验证证据、原始记录引用。用户原始目标由 buildContext **独立保留**（第一条 user），
- *   不依赖这份摘要——摘要是派生信息，不得覆盖原始事实（§P5.3）。
+ * 验证证据、原始记录引用。用户原始目标由 buildContext **独立保留**（第一条 user），
+ * 不依赖这份摘要——摘要是派生信息，不得覆盖原始事实（§P5.3）。
  * 【失败语义】请求失败/超时/输出为空 → 抛错，由 buildContext 回退到确定性裁剪（§P5.5），
- *   绝不用不完整摘要覆盖已有上下文。
+ * 绝不用不完整摘要覆盖已有上下文。
  * @returns {{ summarize: (messages, goal) => Promise<string> }}
  */
 function makeCompactor(session, config) {
   return {
     async summarize(messages, goal) {
-      // 只摘要"可退出"部分（最近工作层保留，不摘要）。这里粗取：去掉最近 ~3 个单元后的历史。
-      // 直接复用 context 的 groupUnits 切单元，避免重复逻辑。
+ // 只摘要"可退出"部分（最近工作层保留，不摘要）。这里粗取：去掉最近 ~3 个单元后的历史。
+ // 直接复用 context 的 groupUnits 切单元，避免重复逻辑。
       const { groupUnits } = await import('./budget.mjs');
       const units = groupUnits(messages);
       const keepFrom = Math.max(0, units.length - 3);
@@ -213,7 +213,7 @@ function makeCompactor(session, config) {
       const oldMsgs = oldUnits.map((u) => u.messages).flat();
       if (oldMsgs.length === 0) return '';
 
-      // 把旧历史压成紧凑文本（截断每条，避免摘要请求本身过大）
+ // 把旧历史压成紧凑文本（截断每条，避免摘要请求本身过大）
       const lines = oldMsgs.map((m) => {
         const c = typeof m.content === 'string' ? m.content : JSON.stringify(m.tool_calls ?? m.tool_call_id ?? '');
         return `[${m.role}] ${c.slice(0, 400)}`;
@@ -225,7 +225,7 @@ function makeCompactor(session, config) {
         '6) 修改过的文件 7) 验证证据。只输出摘要正文，不要解释。若信息不足以判断，如实说明。\n\n' +
         `用户原始目标：${goal}\n\n早期历史：\n${lines.slice(0, 12000)}`;
 
-      // 非流式调用当前模型生成摘要（复用 gateway 的底层请求能力）
+ // 非流式调用当前模型生成摘要（复用 gateway 的底层请求能力）
       const { chatStreamWithRetry } = await import('../models/gateway.mjs');
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), Math.min(config.timeoutMs ?? 60000, 60000));
@@ -255,8 +255,8 @@ function makeCompactor(session, config) {
 /**
  * 执行驱动核心（runTask 与 resumeTask 共用，禁止各写一套循环）。
  * @param {object} o
- * @param {object} o.task       已存在的 task（状态必须是可运行态）
- * @param {boolean} o.isResume  是否续作（影响事件与首条 user 消息处理）
+ * @param {object} o.task 已存在的 task（状态必须是可运行态）
+ * @param {boolean} o.isResume 是否续作（影响事件与首条 user 消息处理）
  */
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false }) {
   const emit = makeEmit(session, onEvent);
@@ -266,29 +266,29 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
   const maxSteps = config.maxSteps ?? 12;
   const maxSameCallRepeats = config.maxSameCallRepeats ?? 3;
-  // ── NRF-WO-007 §P2.3 任务级纠偏总预算 ──
-  // 单签名只纠偏一次（entry.nudged），但多个签名各纠偏一次仍可能多次纠偏。
-  // 加一个"整个任务最多纠偏 N 次"的总预算（默认 2），超限直接安全终止，
-  // 防止纠偏本身成为无限循环的新来源。
+ //
+ // 单签名只纠偏一次（entry.nudged），但多个签名各纠偏一次仍可能多次纠偏。
+ // 加一个"整个任务最多纠偏 N 次"的总预算（默认 2），超限直接安全终止，
+ // 防止纠偏本身成为无限循环的新来源。
   const maxTaskNudges = config.maxTaskNudges ?? 2;
   let taskNudges = 0;
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' };
-  // ── NRF-WO-005 §P4.3：把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
-  //   并累加，使"子任务 token 计入整个任务总成本"（§P3.6/G25）。
+ //  §P4.3：把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
+ // 并累加，使"子任务 token 计入整个任务总成本"（§P3.6/G25）。
   task.usage = usageTotal;
   const toolStats = { calls: 0, failures: 0, unknown: 0 };
   const taskStarted = performance.now();
-  // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
+ // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
   const progress = new Map();
-  // ── NRF-WO-007-A §3.5 无进展收口：两个增强（最小实现，不建独立行为分析系统）──
-  // ① 签名结果序列（最近 N 次工具调用的 {sig, rHash}），用于检测 A→B→A→B 式循环。
-  //    旧逻辑只检测"同一签名连续重复"，无法识别两个签名交替循环（如反复 read_file A / read_file B，
-  //    各自结果都不变）——那种"看似在换文件、实则原地打转"的行为会被漏判。
+ //  无进展收口：两个增强（最小实现，不建独立行为分析系统）
+ // ① 签名结果序列（最近 N 次工具调用的 {sig, rHash}），用于检测 A→B→A→B 式循环。
+ // 旧逻辑只检测"同一签名连续重复"，无法识别两个签名交替循环（如反复 read_file A / read_file B，
+ // 各自结果都不变）——那种"看似在换文件、实则原地打转"的行为会被漏判。
   const sigResultSeq = [];
   const SEQ_LEN = 8;
-  // ② 纠偏基线：纠偏发生时刻各命中签名的结果哈希集合。下一轮若这些签名仍只产出基线内的
-  //    结果哈希（即纠偏没带来任何新信息），判"纠偏无效"→ 安全终止，而非继续纠偏。
-  //    这比"纠偏后重置 count 再数 N 次"更直接：看纠偏是否真的改变了结果。
+ // ② 纠偏基线：纠偏发生时刻各命中签名的结果哈希集合。下一轮若这些签名仍只产出基线内的
+ // 结果哈希（即纠偏没带来任何新信息），判"纠偏无效"→ 安全终止，而非继续纠偏。
+ // 这比"纠偏后重置 count 再数 N 次"更直接：看纠偏是否真的改变了结果。
   let nudgeBaseline = null; // { [sig]: Set<rHash> }
 
   try {
@@ -310,24 +310,24 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
       task.stepIndex += 1;
       const step = task.stepIndex;
-      // NRF-WO-009-C：本 step 会重新构建上下文、读取 session.messages，
-      //   因此注入的内容从此刻起被"消费"；清零标志供收尾判定使用。
+ // ：本 step 会重新构建上下文、读取 session.messages，
+ // 因此注入的内容从此刻起被"消费"；清零标志供收尾判定使用。
       session.injectedSinceLastStep = false;
       emit('step.started', { taskId: task.id, step });
 
-      // ── 构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
+ //  构建上下文（每个 step 只构建一次；重试复用这份冻结结果）
       let built;
       try {
-        // NRF-WO-009-C：执行期间用户提出了问题 → 在系统提示里要求本轮先回答。
-        // 【为什么放在这里】每 step 重建上下文时重新判定，问题被回答后（后续出现
-        //   assistant 消息）findPendingQuestion 自然返回 null，提示自动消失，
-        //   不需要额外维护"已答"状态字段。
+ // ：执行期间用户提出了问题 → 在系统提示里要求本轮先回答。
+ // 【为什么放在这里】每 step 重建上下文时重新判定，问题被回答后（后续出现
+ // assistant 消息）findPendingQuestion 自然返回 null，提示自动消失，
+ // 不需要额外维护"已答"状态字段。
         const pendingQ = findPendingQuestion(session.messages);
         const stepSystemPrompt = pendingQ
           ? `${systemPrompt}\n\n${pendingQuestionHint()}`
           : systemPrompt;
 
-        // 【NRF-WO-006 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
+ // 【 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
         built = await buildContext({
           systemPrompt: stepSystemPrompt,
           toolDefs,
@@ -335,7 +335,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           messages: session.messages.map(toApiMessage),
           contextWindow: config.contextWindow,
           maxOutputTokens: config.maxOutputTokens,
-          // NRF-WO-004：注意力控制（活跃工作集）+ 自适应压缩选项
+ // ：注意力控制（活跃工作集）+ 自适应压缩选项
           options: {
             workingSet: config.workingSet !== false,
             recentUnits: config.recentUnits ?? 3,
@@ -355,12 +355,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         trimmed: built.trimmed,
       });
 
-      // ── 调模型（同一 step 内重试复用同一份 messages = 请求冻结）
+ //  调模型（同一 step 内重试复用同一份 messages = 请求冻结）
       const reqId = `${task.id}#${step}`;
       const pHash = prefixHash(built.messages);
-      // ── NRF-WO-005 §P2.2 逐请求分项规模（本端估算，明确标注 estimated）──
-      // 把 built.messages 拆成 system / 历史(含工具结果) 两类；tools schema 与 system 已知。
-      // 这是"发送前"的估算，供归因；"发送后"的真实值在 model.done.usage（后端实测，若提供）。
+ //
+ // 把 built.messages 拆成 system / 历史(含工具结果) 两类；tools schema 与 system 已知。
+ // 这是"发送前"的估算，供归因；"发送后"的真实值在 model.done.usage（后端实测，若提供）。
       const sysTok = built.budget.system ?? 0;
       const toolsTok = built.budget.tools ?? 0;
       const restTok = built.budget.finalTotal > 0 ? built.budget.finalTotal - sysTok - toolsTok : 0;
@@ -370,7 +370,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         messages: built.messages.length,
         tools: apiTools.length,
         estimatedTokens: built.budget.finalTotal,
-        // 分项规模（估算）：system / tools / 历史+当前（含工具结果）
+ // 分项规模（估算）：system / tools / 历史+当前（含工具结果）
         split: { system: sysTok, tools: toolsTok, historyAndCurrent: restTok, source: 'estimated' },
         evictMode: built.budget.evictMode ?? null,
         summaryApplied: built.budget.summaryApplied ?? false,
@@ -399,12 +399,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         );
       } catch (e) {
         emit('model.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
-        // ── NRF-WO-008 §P2：区分"暂时性服务不可用"与"不可恢复错误"──
-        // 暂时性异常（ECONNREFUSED/RESET/超时/SSE中断/429/5xx）→ 进入 WAITING 等待服务恢复，
-        //   而非直接 FAILED。服务恢复后自动继续（复用现有 resumeTask 逻辑）。
-        // 不可恢复异常（401/403/模型ID不存在/格式错误/用户取消）→ 保持原行为。
+ //
+ // 暂时性异常（ECONNREFUSED/RESET/超时/SSE中断/429/5xx）→ 进入 WAITING 等待服务恢复，
+ // 而非直接 FAILED。服务恢复后自动继续（复用现有 resumeTask 逻辑）。
+ // 不可恢复异常（401/403/模型ID不存在/格式错误/用户取消）→ 保持原行为。
         if (isRetryableCode(e.code, e.detail) && e.code !== ErrorCode.MODEL_RATE_LIMIT) {
-          // 暂时性服务不可用：进入 WAITING，等待模型服务恢复
+ // 暂时性服务不可用：进入 WAITING，等待模型服务恢复
           const monitor = getHealthMonitor(
             config.model?.baseURL ?? config.baseURL ?? '',
             config.model?.model ?? config.modelId ?? ''
@@ -422,7 +422,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           });
           return task;
         }
-        // 限流（429）：短暂降级，仍可重试（不进入长期等待）
+ // 限流（429）：短暂降级，仍可重试（不进入长期等待）
         if (e.code === ErrorCode.MODEL_RATE_LIMIT) {
           const monitor = getHealthMonitor(
             config.model?.baseURL ?? config.baseURL ?? '',
@@ -438,7 +438,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       }
 
       usageTotal.requests += 1;
-      // ── NRF-WO-008 §P1：正常请求成功 → 更新健康状态（零额外探测）──
+ //
       {
         const monitor = getHealthMonitor(
           config.model?.baseURL ?? config.baseURL ?? '',
@@ -447,15 +447,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         monitor.markSuccess();
       }
       const u = resp.usage ?? {};
-      // ── NRF-WO-005 §P2.2：完整成本口径。后端实测字段（若提供）+ reasoning/cached（若提供）──
+ //
       if (u.total_tokens) {
         usageTotal.prompt_tokens += u.prompt_tokens ?? 0;
         usageTotal.completion_tokens += u.completion_tokens ?? 0;
         usageTotal.total_tokens += u.total_tokens ?? 0;
-        // 缓存复用 token（后端若提供 prompt_tokens_details.cached_tokens）
+ // 缓存复用 token（后端若提供 prompt_tokens_details.cached_tokens）
         const cached = u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
         if (Number.isFinite(cached)) usageTotal.cached_tokens = (usageTotal.cached_tokens ?? 0) + cached;
-        // 推理 token（后端若提供 completion_tokens_details.reasoning_tokens 或 usage.reasoning_tokens）
+ // 推理 token（后端若提供 completion_tokens_details.reasoning_tokens 或 usage.reasoning_tokens）
         const reasoningTok = u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
         if (Number.isFinite(reasoningTok)) usageTotal.reasoning_tokens = (usageTotal.reasoning_tokens ?? 0) + reasoningTok;
       } else {
@@ -477,7 +477,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       });
       emit('usage', { taskId: task.id, step, ...usageTotal });
 
-      // ── 记录 assistant 消息
+ //  记录 assistant 消息
       const assistantMsg = {
         role: 'assistant',
         content: resp.content || '',
@@ -488,14 +488,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       session.messages.push(assistantMsg);
       session.events.append('message', { message: assistantMsg });
 
-      // ── 无工具调用 → 完成
-      // NRF-WO-009-C：收尾前检查"注入后未被任何 step 消费"的追加消息。
-      // 【为什么在这里拦截】用户的问题可能在模型最后一次请求之后才注入，
-      //   若不处理，任务直接 COMPLETED，问题被静默吞掉（实测出现过）。
-      // 【判据】session.injectedSinceLastStep 由 GUI 的 /api/inject 置位，
-      //   drive() 每个 step 开始时清零。收尾时若仍为 true，说明注入之后
-      //   **没有任何 step 看到过它**，必须补一轮回答。
-      // 【安全边界】只补一次（task.pendingQuestionAnswered），不会形成新循环。
+ //  无工具调用 → 完成
+ // ：收尾前检查"注入后未被任何 step 消费"的追加消息。
+ // 【为什么在这里拦截】用户的问题可能在模型最后一次请求之后才注入，
+ // 若不处理，任务直接 COMPLETED，问题被静默吞掉（实测出现过）。
+ // 【判据】session.injectedSinceLastStep 由 GUI 的 /api/inject 置位，
+ // drive 每个 step 开始时清零。收尾时若仍为 true，说明注入之后
+ // **没有任何 step 看到过它**，必须补一轮回答。
+ // 【安全边界】只补一次（task.pendingQuestionAnswered），不会形成新循环。
       if (resp.toolCalls.length === 0) {
         const lastUser = [...session.messages].reverse()
           .find((m) => m && m.role === 'user' && !m._source);
@@ -531,8 +531,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         return task;
       }
 
-      // ── 执行工具（串行，保序）──
-      // noProgressHits：本批中命中"同签名+同结果达阈值"的项，延迟到整批结算后统一纠偏/终止。
+ //  执行工具（串行，保序）
+ // noProgressHits：本批中命中"同签名+同结果达阈值"的项，延迟到整批结算后统一纠偏/终止。
       const noProgressHits = [];
       for (const call of resp.toolCalls) {
         if (signal?.aborted) break;
@@ -553,9 +553,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           commandPolicy: config.commandPolicy,
         });
 
-        // ── NRF-WO-005 §P4.3：子任务 Token 计入整个任务总成本 ──
-        // delegate_task 回传 __subtaskUsage（子任务自己的模型请求/Token），
-        // 这里累加进父任务 usageTotal，使总成本 = 主循环 + 全部子任务。
+ //
+ // delegate_task 回传 __subtaskUsage（子任务自己的模型请求/Token），
+ // 这里累加进父任务 usageTotal，使总成本 = 主循环 + 全部子任务。
         if (result.__subtaskUsage) {
           const s = result.__subtaskUsage;
           usageTotal.prompt_tokens += s.prompt_tokens ?? 0;
@@ -587,10 +587,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });
 
-        // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核 = 正常重复/轮询）
-        // 【§3.5 正常重复 vs 无效重复】结果哈希变化（entry.lastResult !== rHash）→ count 重置为 1，
-        //   即"每次调用都产出新信息"是**有效**重复（合理轮询/复核），不累计、不纠偏。
-        //   只有"同签名且结果完全不变"连续达阈值才是**无效**重复（原地打转）。
+ // 无进展检测：同签名 + 同结果 才累计（结果变了说明是有效复核 = 正常重复/轮询）
+ // 【§3.5 正常重复 vs 无效重复】结果哈希变化（entry.lastResult !== rHash）→ count 重置为 1，
+ // 即"每次调用都产出新信息"是**有效**重复（合理轮询/复核），不累计、不纠偏。
+ // 只有"同签名且结果完全不变"连续达阈值才是**无效**重复（原地打转）。
         const rHash = resultHash(result.content);
         const entry = progress.get(sig) ?? { count: 0, lastResult: null, nudged: false };
         if (entry.lastResult === rHash) entry.count += 1;
@@ -598,33 +598,33 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         entry.lastResult = rHash;
         progress.set(sig, entry);
 
-        // §3.5 ① 记录签名结果序列（供 A→B→A 循环检测）
+ // §3.5 ① 记录签名结果序列（供 A→B→A 循环检测）
         sigResultSeq.push({ sig, rHash });
         if (sigResultSeq.length > SEQ_LEN) sigResultSeq.shift();
 
-        // ── 无进展累计只在此记录；纠偏/终止延迟到整批工具结果结算后（见 for 循环之后）──
-        // 【为什么延迟】本批可能是模型一次发起的多个并行 tool_call（如 12 个 read_file）。
-        //   若在循环中途插入 user 纠偏消息，会把"assistant(tool_calls) + 本批 tool 结果"
-        //   拆成两组，导致后半批 tool 结果成为孤儿 → assertContextProtocol 报
-        //   PROTOCOL_INVALID（NRF-WO-006 §P5 真实压测发现的缺陷）。
-        //   因此：先把本批**所有** tool 结果按序写回 session.messages，再统一处理无进展。
+ //  无进展累计只在此记录；纠偏/终止延迟到整批工具结果结算后（见 for 循环之后）
+ // 【为什么延迟】本批可能是模型一次发起的多个并行 tool_call（如 12 个 read_file）。
+ // 若在循环中途插入 user 纠偏消息，会把"assistant(tool_calls) + 本批 tool 结果"
+ // 拆成两组，导致后半批 tool 结果成为孤儿 → assertContextProtocol 报
+ // PROTOCOL_INVALID（ §P5 真实压测发现的缺陷）。
+ // 因此：先把本批**所有** tool 结果按序写回 session.messages，再统一处理无进展。
         if (entry.count >= maxSameCallRepeats) {
           noProgressHits.push({ sig, name: call.name, count: entry.count });
         }
       }
 
-      // ── 整批工具结果已结算 → 统一处理无进展（有限纠偏 / 安全终止）──
-      // 此刻 session.messages 里"assistant(tool_calls) + 全部本批 tool 结果"已完整成组，
-      // 再插入 user 纠偏消息不会拆散任何 tool 轮次，协议天然完整。
-      // ── §3.5 ② 纠偏后实际进展验证 ──
-      // 若上轮发生过纠偏（nudgeBaseline 非空），检查本轮各命中签名是否仍只产出基线内的结果。
-      // 全部在基线内 = 纠偏没带来任何新信息 = "纠偏无效" → 安全终止（不再纠偏）。
+ //  整批工具结果已结算 → 统一处理无进展（有限纠偏 / 安全终止）
+ // 此刻 session.messages 里"assistant(tool_calls) + 全部本批 tool 结果"已完整成组，
+ // 再插入 user 纠偏消息不会拆散任何 tool 轮次，协议天然完整。
+ //  §3.5 ② 纠偏后实际进展验证
+ // 若上轮发生过纠偏（nudgeBaseline 非空），检查本轮各命中签名是否仍只产出基线内的结果。
+ // 全部在基线内 = 纠偏没带来任何新信息 = "纠偏无效" → 安全终止（不再纠偏）。
       if (nudgeBaseline && noProgressHits.length === 0) {
-        // 无新命中但需核验纠偏后结果是否变化：取本轮所有工具结果的哈希，与基线比对
+ // 无新命中但需核验纠偏后结果是否变化：取本轮所有工具结果的哈希，与基线比对
         const thisRoundHashes = new Set(sigResultSeq.map((x) => x.rHash));
         const baselineAll = new Set();
         for (const s of Object.values(nudgeBaseline)) for (const h of s) baselineAll.add(h);
-        // 本轮结果哈希若全部 ⊆ 基线，说明纠偏后模型仍在产出纠偏前的相同结果（无进展）
+ // 本轮结果哈希若全部 ⊆ 基线，说明纠偏后模型仍在产出纠偏前的相同结果（无进展）
         const noNewInfo = baselineAll.size > 0 && [...thisRoundHashes].every((h) => baselineAll.has(h));
         if (noNewInfo) {
           emit('turn.no_progress', { taskId: task.id, step, reason: 'correction_no_effect' });
@@ -638,15 +638,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       }
 
       if (noProgressHits.length > 0) {
-        // ── §3.5 ① A→B→A→B 式循环检测 ──
-        // 单签名重复已被上面的 entry.count 捕获；这里检测"两个不同签名交替且各自结果不变"的循环。
-        // 模式：最近 4 次序列呈 [A, B, A, B]（A≠B，且 A 的两处 rHash 相同、B 的两处 rHash 相同）。
+ //  §3.5 ① A→B→A→B 式循环检测
+ // 单签名重复已被上面的 entry.count 捕获；这里检测"两个不同签名交替且各自结果不变"的循环。
+ // 模式：最近 4 次序列呈 [A, B, A, B]（A≠B，且 A 的两处 rHash 相同、B 的两处 rHash 相同）。
         const loopCycle = detectABLoop(sigResultSeq);
         if (loopCycle) {
-          // A→B→A 循环：两个工具在相同结果间来回切换，整体无进展
+ // A→B→A 循环：两个工具在相同结果间来回切换，整体无进展
           if (taskNudges < maxTaskNudges) {
             taskNudges += 1;
-            // 记录基线供下一轮进展验证
+ // 记录基线供下一轮进展验证
             nudgeBaseline = {};
             for (const { sig, rHash } of sigResultSeq) {
               (nudgeBaseline[sig] ??= new Set()).add(rHash);
@@ -669,23 +669,23 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             return task;
           }
         } else {
-          // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
+ // 取第一个命中的签名做纠偏（同一轮通常只有一个签名重复）
           const hit = noProgressHits[0];
           const entry = progress.get(hit.sig) ?? { count: 0, lastResult: null, nudged: false };
-          // ── NRF-WO-007 §P2.3 双保险：单签名只纠偏一次 + 任务级总预算 ──
+ //
           if (!entry.nudged && taskNudges < maxTaskNudges) {
             entry.nudged = true;
             taskNudges += 1;
             entry.count = 0; // 重置计数，给一次恢复窗口
-            // §3.5 ② 记录纠偏基线（本签名当前结果哈希），下一轮核验纠偏是否带来新结果
+ // §3.5 ② 记录纠偏基线（本签名当前结果哈希），下一轮核验纠偏是否带来新结果
             nudgeBaseline = { [hit.sig]: new Set([entry.lastResult]) };
             const nudge =
               `[系统提示 · 无进展纠偏] 你刚才用相同参数重复调用了 ${hit.name} 达 ${maxSameCallRepeats} 次，` +
               `且每次结果完全相同（无新信息）。这是无效重复，不要再用相同方式重试。` +
               `请基于已获得的结果继续：如果信息已足够，直接作答；如果仍需推进，换一种方法` +
               `（不同的参数/工具/文件），而不是重复上一次的操作。`;
-            // 【NRF-WO-007 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
-            //   但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
+ // 【 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
+ // 但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
             const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
             session.messages.push(nudgeMsg);
             session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-nudge' } });
@@ -694,10 +694,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               repeats: maxSameCallRepeats,
               taskNudges, maxTaskNudges,
             });
-            // 不 return：继续 while 循环，下一轮模型会看到这条提示
-            // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求。
+ // 不 return：继续 while 循环，下一轮模型会看到这条提示
+ // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求。
           } else {
-            // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
+ // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
             emit('turn.no_progress', {
               taskId: task.id, step, signature: hit.sig, repeats: entry.count,
               budgetExhausted: taskNudges >= maxTaskNudges,
@@ -723,7 +723,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   } catch (e) {
     const fe = e instanceof FeatherError ? e : new FeatherError(ErrorCode.INTERNAL, e.message ?? String(e));
     emit('task.error', { taskId: task.id, error: fe.toJSON() });
-    // 若当前状态已不可再迁移（例如已被标 CANCELLED），不要因迁移异常掩盖真实错误
+ // 若当前状态已不可再迁移（例如已被标 CANCELLED），不要因迁移异常掩盖真实错误
     try {
       transitionTask(task, TaskState.FAILED, { events: session.events, reason: `internal:${fe.code}` });
     } catch {
@@ -736,12 +736,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 /**
  * 开始一个新任务。
  * @param {object} o
- * @param {object} o.session   storage/session 返回的会话对象
- * @param {string} o.goal      用户原始目标
- * @param {object} o.registry  tools/registry
- * @param {object} o.config    { contextWindow, maxOutputTokens, temperature, maxSteps, timeoutMs, maxSameCallRepeats }
+ * @param {object} o.session storage/session 返回的会话对象
+ * @param {string} o.goal 用户原始目标
+ * @param {object} o.registry tools/registry
+ * @param {object} o.config { contextWindow, maxOutputTokens, temperature, maxSteps, timeoutMs, maxSameCallRepeats }
  * @param {AbortSignal} [o.signal]
- * @param {(e:object)=>void} [o.onEvent]  实时事件（CLI 渲染用）
+ * @param {(e:object)=>void} [o.onEvent] 实时事件（CLI 渲染用）
  * @returns {Promise<object>} task
  */
 export async function runTask({ session, goal, registry, config, signal, onEvent }) {
@@ -749,12 +749,12 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
   session.events.append('task.created', { task: { ...task } });
   onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
 
-  // 用户目标作为 user 消息。
-  // 【NRF-WO-007-B §P2.4 根因修复】旧实现只在 session 没有任何 user 消息时才添加 goal，
-  //   导致同一 session 连续调用 runTask 时（多轮任务），第二轮及之后的 goal 不被添加，
-  //   模型持续看到第一轮的目标，持续回答第一轮的答案（C2 连续计算 1/5 失败的根因）。
-  //   修复：每次 runTask 调用都添加一条新的 user 消息（当前 goal），模型看到最新的用户指令。
-  //   第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
+ // 用户目标作为 user 消息。
+ // 【 §P2.4 根因修复】旧实现只在 session 没有任何 user 消息时才添加 goal，
+ // 导致同一 session 连续调用 runTask 时（多轮任务），第二轮及之后的 goal 不被添加，
+ // 模型持续看到第一轮的目标，持续回答第一轮的答案（C2 连续计算 1/5 失败的根因）。
+ // 修复：每次 runTask 调用都添加一条新的 user 消息（当前 goal），模型看到最新的用户指令。
+ // 第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
   const userMsg = { role: 'user', content: goal };
   session.messages.push(userMsg);
   session.events.append('message', { message: userMsg });
@@ -772,7 +772,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
  */
 export async function resumeTask({ session, task, registry, config, signal, onEvent }) {
   const emit = makeEmit(session, onEvent);
-  // NRF-WO-008 §P2：除 INTERRUPTED 外，也接受 WAITING（模型服务不可用等待）状态
+ // §P2：除 INTERRUPTED 外，也接受 WAITING（模型服务不可用等待）状态
   const isWaitingModelUnavailable =
     task.state === TaskState.WAITING &&
     task.stopReason?.startsWith('model_unavailable');
@@ -784,7 +784,7 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
     );
   }
 
-  // 1) 悬挂工具调用检测（副作用保护闸）
+ // 1) 悬挂工具调用检测（副作用保护闸）
   const { events: all } = session.events.readAll();
   const called = new Map();
   const resolved = new Set();
@@ -805,7 +805,7 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
     return task;
   }
 
-  // 2) 恢复上下文：目标取 task.goal；历史消息由 open() 重放得到
+ // 2) 恢复上下文：目标取 task.goal；历史消息由 open 重放得到
   const goal = task.goal || '';
   emit('resume.started', { taskId: task.id, fromStep: task.stepIndex, events: all.length });
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'resume' });
