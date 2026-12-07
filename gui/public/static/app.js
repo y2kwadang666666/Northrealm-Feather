@@ -1473,6 +1473,12 @@ function openModelEdit(idx) {
     $('#model-edit-key').placeholder = m.hasKey ? '(has key — leave blank to keep)' : '(optional)';
     $('#model-edit-ctx').value = m.contextWindow || 32768;
     $('#model-edit-out').value = m.maxOutputTokens || 4096;
+    const caps = m.capabilities || {};
+    $('#model-edit-cap-vision').checked = caps.vision === true;
+    $('#model-edit-cap-reasoning').checked = caps.reasoning === true;
+    $('#model-edit-cap-tools').checked = caps.tools !== false;
+    $('#model-edit-cap-streaming').checked = caps.streaming !== false;
+    $('#model-edit-reasoning-effort').value = m.reasoningEffort || '';
   } else {
     $('#model-edit-name').value = '';
     $('#model-edit-base').value = '';
@@ -1481,6 +1487,11 @@ function openModelEdit(idx) {
     $('#model-edit-key').placeholder = '(optional)';
     $('#model-edit-ctx').value = 32768;
     $('#model-edit-out').value = 4096;
+    $('#model-edit-cap-vision').checked = false;
+    $('#model-edit-cap-reasoning').checked = false;
+    $('#model-edit-cap-tools').checked = true;
+    $('#model-edit-cap-streaming').checked = true;
+    $('#model-edit-reasoning-effort').value = '';
   }
 }
 
@@ -1494,9 +1505,16 @@ async function saveModel() {
     name: $('#model-edit-name').value.trim(),
     baseURL: $('#model-edit-base').value.trim(),
     modelId: $('#model-edit-modelid').value.trim(),
-    apiKey: $('#model-edit-key').value || '',
+    apiKey: $('#model-edit-key').value,
     contextWindow: parseInt($('#model-edit-ctx').value) || 32768,
     maxOutputTokens: parseInt($('#model-edit-out').value) || 4096,
+    capabilities: {
+      vision: $('#model-edit-cap-vision').checked,
+      reasoning: $('#model-edit-cap-reasoning').checked,
+      tools: $('#model-edit-cap-tools').checked,
+      streaming: $('#model-edit-cap-streaming').checked,
+    },
+    reasoningEffort: $('#model-edit-reasoning-effort').value || undefined,
   };
   if (!model.name || !model.baseURL || !model.modelId) return;
 

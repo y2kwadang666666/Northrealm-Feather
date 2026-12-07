@@ -258,7 +258,7 @@ function makeCompactor(session, config) {
  * @param {object} o.task 已存在的 task（状态必须是可运行态）
  * @param {boolean} o.isResume 是否续作（影响事件与首条 user 消息处理）
  */
-async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled }) {
+async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort }) {
   const emit = makeEmit(session, onEvent);
   const toolDefs = registry.list();
   const apiTools = toOpenAITools(toolDefs);
@@ -392,6 +392,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             signal,
             onDelta: (d) => onEvent?.({ type: 'model.delta', data: d }),
             visionEnabled: !!visionEnabled,
+            reasoningEffort,
           },
           {
             maxRetries: 1,
@@ -745,9 +746,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  * @param {(e:object)=>void} [o.onEvent] 实时事件（CLI 渲染用）
  * @param {Array} [o.attachments] 附件元数据（含 base64 图片），用于多模态请求
  * @param {boolean} [o.visionEnabled] 当前模型是否支持图片
+ * @param {string} [o.reasoningEffort] 推理强度（low/medium/high/xhigh），仅 reasoning 模型生效
  * @returns {Promise<object>} task
  */
-export async function runTask({ session, goal, registry, config, signal, onEvent, attachments, visionEnabled }) {
+export async function runTask({ session, goal, registry, config, signal, onEvent, attachments, visionEnabled, reasoningEffort }) {
   const task = createTask({ sessionId: session.id, goal });
   session.events.append('task.created', { task: { ...task } });
   onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
@@ -768,7 +770,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
 
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
 
-  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false, attachments, visionEnabled });
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false, attachments, visionEnabled, reasoningEffort });
 }
 
 /**
