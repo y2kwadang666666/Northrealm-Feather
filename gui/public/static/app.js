@@ -61,7 +61,11 @@ const I18N = {
     stopping: '正在停止…',
     stopped: '已停止',
     nothingToStop: '当前没有运行中的任务',
-    pauseUnsupported: '当前版本没有"暂停"，请用停止',
+    pausing: '正在暂停…',
+    paused: '已暂停',
+    resume: '继续',
+    resumed: '已恢复执行',
+    noPausedTask: '没有已暂停的任务',
     kindQuestion: '问题',
     kindConstraint: '约束',
     kindRedirect: '改目标',
@@ -105,7 +109,11 @@ const I18N = {
     stopping: 'Stopping…',
     stopped: 'Stopped',
     nothingToStop: 'No running task',
-    pauseUnsupported: 'Pause is not supported in this version — use Stop',
+    pausing: 'Pausing…',
+    paused: 'Paused',
+    resume: 'Resume',
+    resumed: 'Resumed',
+    noPausedTask: 'No paused task',
     kindQuestion: 'Question',
     kindConstraint: 'Constraint',
     kindRedirect: 'Redirect',
@@ -124,6 +132,7 @@ const chatMessages = $('#chat-messages');
 const chatInput = $('#chat-input');
 const btnSend = $('#btn-send');
 const btnStop = $('#btn-stop');
+const btnPause = $('#btn-pause');
 const modelBadge = $('#model-badge');
 const connStatus = $('#conn-status');
 const connStatusMain = $('#conn-status-main');
@@ -1171,8 +1180,10 @@ async function sendMessage() {
         btnStop.disabled = true;
         return;
       }
-      if (d.action === 'pause-unsupported') {
-        flashTaskStatus(t('pauseUnsupported'));
+      if (d.action === 'pausing') {
+        setTaskStatus(t('pausing'), 'warn');
+        btnPause.style.display = 'none';
+        btnStop.disabled = false;
         return;
       }
       if (d.action === 'no-running-task') {
@@ -1332,6 +1343,8 @@ async function runChatTask(message, attachmentIds) {
  */
 function updateSendState() {
   btnSend.disabled = chatInput.value.trim().length === 0 && attachments.length === 0;
+  btnStop.disabled = !isRunning;
+  btnPause.style.display = isRunning ? '' : 'none';
 }
 
 /**
@@ -1362,8 +1375,51 @@ async function stopTask() {
   isRunning = false;
   updateSendState();
   btnStop.disabled = true;
+  btnPause.style.display = 'none';
   currentAbort = null;
   refreshStatusPanel();
+}
+
+/** §NRF-WO-010-B 暂停：请求服务端在安全边界暂停任务 */
+async function pauseTask() {
+  const sid = currentSessionId;
+  if (!sid) return;
+  setTaskStatus(t('pausing'), 'warn');
+  try {
+    await fetch('/api/inject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, message: '__pause__' }),
+    });
+  } catch (e) {
+    console.error('pause:', e);
+  }
+}
+
+/** §NRF-WO-010-B 恢复：继续已暂停的任务 */
+async function resumeTask() {
+  const sid = currentSessionId;
+  if (!sid) return;
+  setTaskStatus(t('resumed'), 'ok');
+  try {
+    const r = await fetch('/api/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d.action === 'resuming') {
+      isRunning = true;
+      btnStop.disabled = false;
+      updateSendState();
+      refreshStatusPanel();
+    } else {
+      setTaskStatus(t('noPausedTask'), 'warn');
+    }
+  } catch (e) {
+    console.error('resume:', e);
+    setTaskStatus(t('noPausedTask'), 'warn');
+  }
 }
 
 //  Messages
@@ -1684,9 +1740,10 @@ function setupDropZone() {
 
 //  Event Wiring
 function setupEvents() {
- // Send / Stop
+ // Send / Stop / Pause
   btnSend.onclick = sendMessage;
   btnStop.onclick = stopTask;
+  btnPause.onclick = pauseTask;
   chatInput.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();

@@ -413,14 +413,17 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
- // 控制类：暂停 —— 当前任务状态机没有 PAUSED 语义，如实拒绝而不是静默降级
+ // 控制类：暂停 —— §NRF-WO-010-B：真实暂停（安全边界暂停）
       if (intent.kind === MessageKind.PAUSE) {
-        json(res, 200, {
-          ok: false,
-          action: 'pause-unsupported',
-          intent,
-          hint: '当前版本没有暂停语义，请使用"停止"来中止任务。',
-        });
+        const entry = runningTasks.get(sessionId);
+        if (entry) {
+          // 设置暂停标志，drive 循环在下一个 step 边界检测到并进入 PAUSED
+          entry.session.pauseRequested = true;
+          broadcastModelEvent({ type: 'task.pausing', data: { sessionId, reason: 'user-pause' } });
+          json(res, 200, { ok: true, action: 'pausing', intent });
+        } else {
+          json(res, 200, { ok: false, action: 'no-running-task', intent });
+        }
         return;
       }
 
@@ -590,6 +593,73 @@ const server = http.createServer(async (req, res) => {
         clearInterval(heartbeat);
         res.end();
       }
+      return;
+    }
+
+ //  API: 恢复暂停的任务（§NRF-WO-010-B）
+    if (pathname === '/api/resume' && req.method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sessionId;
+      if (!sid) { json(res, 400, { error: 'sessionId required' }); return; }
+
+      // 从事件日志找到最后一个 PAUSED 任务
+      let session = sessions.get(sid);
+      if (!session) {
+        try { session = store.open(sid); } catch { /* not found */ }
+      }
+      if (!session) { json(res, 404, { error: 'session not found' }); return; }
+
+      // 从事件日志重建任务状态，找 PAUSED 任务
+      const { events: allEvts } = session.events.readAll();
+      let pausedTask = null;
+      for (const ev of allEvts) {
+        if (ev.type === 'task.created' && ev.data?.task) {
+          pausedTask = { ...ev.data.task };
+        } else if (ev.type === 'task.state' && pausedTask && ev.data?.taskId === pausedTask.id) {
+          pausedTask.state = ev.data.to;
+          pausedTask.stopReason = ev.data.reason ?? null;
+          if (typeof ev.data.stepIndex === 'number') pausedTask.stepIndex = ev.data.stepIndex;
+        }
+      }
+      if (!pausedTask || pausedTask.state !== 'PAUSED') {
+        json(res, 200, { ok: false, action: 'no-paused-task', sessionId: sid });
+        return;
+      }
+
+      // 创建新的 AbortController 并注册为运行中任务
+      const ctrl = new AbortController();
+      runningTasks.set(sid, { controller: ctrl, session, task: pausedTask });
+
+      // 异步恢复（不阻塞当前 HTTP 响应）
+      (async () => {
+        try {
+          const cfg = resolveModelConfig({});
+          const registry = createRegistry();
+          const task = await resumeTask({
+            session,
+            task: pausedTask,
+            registry,
+            signal: ctrl.signal,
+            onEvent: (e) => broadcastModelEvent(e),
+            config: {
+              maxSteps: 12,
+              temperature: 0,
+              maxOutputTokens: cfg.maxOutputTokens,
+              contextWindow: cfg.contextWindow,
+              timeoutMs: cfg.timeoutMs || 120000,
+              workspace: createWorkspaceGuard(WORKSPACE),
+              apiKey: cfg.apiKey,
+            },
+          });
+          runningTasks.delete(sid);
+          broadcastModelEvent({ type: 'task.resumed', data: { taskId: task.id, sessionId: sid, finalState: task.state } });
+        } catch (e) {
+          runningTasks.delete(sid);
+          broadcastModelEvent({ type: 'task.resume_failed', data: { taskId: pausedTask.id, sessionId: sid, error: e.message } });
+        }
+      })();
+
+      json(res, 200, { ok: true, action: 'resuming', sessionId: sid, taskId: pausedTask.id });
       return;
     }
 
