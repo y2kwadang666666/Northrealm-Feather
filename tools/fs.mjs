@@ -309,11 +309,79 @@ export function searchFiles(args, ctx) {
 }
 
 /** 回读被截断的工具完整输出（只允许读 artifacts 目录内） */
+/**
+ * §NRF-WO-016 历史工具结果精确召回（按调用ID从事件日志读**原始输出**）。
+ *
+ * 【解决什么真实缺口】此前"召回"只有两条路：①artifact（仅覆盖 >8000 字符的大输出）；
+ * ②重新 read_file 该路径——但那得到的是**当前**文件内容，文件一旦被改过，
+ * 历史读取结果就永久丢失了。这就把"恢复历史证据"降级成了"读现在的文件"，两者语义完全不同。
+ *
+ * 【为什么这能成立】会话事件日志（data/sessions/<id>/events.jsonl）本来就逐条持久化
+ * 每一条 tool 结果消息（含完整 content）。因此**不需要新存储、不需要新索引**，
+ * 只要按 tool_call_id 倒序扫描找到那条 message 事件即可还原当时的原始输出。
+ *
+ * 【明确语义】返回内容首行标注"[历史工具结果 · 非当前文件/当前状态]"，
+ * 让模型能区分"历史版本"与"当前真实状态"（§5.3/§5.5-H）。
+ *
+ * 【安全边界】①只读本会话的事件日志（路径由 ctx.sessionDir 提供，不接受任意路径）；
+ * ②只读 message 事件里的 tool 结果，不返回 assistant 推理或其它会话数据；
+ * ③**绝不重新执行任何命令**（这是纯文件读取，副作用为零）。
+ *
+ * 【分段】支持 offset/limit，默认返回前 4000 字符，避免一次灌满上下文。
+ */
+function readHistoricalToolResult(args, ctx) {
+  const dir = ctx.sessionDir;
+  if (!dir) return { content: '当前环境未提供会话目录，无法按调用ID召回历史结果；请改用 read_file 读取当前文件。' };
+  const file = path.join(dir, 'events.jsonl');
+  if (!fs.existsSync(file)) return { content: '本会话事件日志不存在，无法召回历史结果。' };
+
+  const wantId = String(args.call_id).trim();
+  if (!wantId) return { content: '参数错误：call_id 不能为空。' };
+
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    return { content: `读取会话事件日志失败：${e.message}` };
+  }
+  const lines = raw.split('\n');
+
+ // 倒序扫描：最近的结果最可能被召回，找到即停（避免全量解析）
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line || line.indexOf(wantId) === -1) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    const msg = ev?.type === 'message' ? ev.data?.message : null;
+    if (!msg || msg.role !== 'tool' || msg.tool_call_id !== wantId) continue;
+
+    const content = String(msg.content ?? '');
+    const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
+    const limit = Math.min(Number.isInteger(args.limit) ? args.limit : 4000, 20000);
+    const slice = content.slice(offset, offset + limit);
+    const isFileRead = /^\S.*\s\[\d+-\d+\/\d+\]/.test(content);
+    return {
+      content:
+        `[历史工具结果 · 第${i + 1}条事件 · 非当前文件/当前状态；这是当时那次调用的原始输出，文件此后可能已修改]\n` +
+        `${isFileRead ? '提示：如需当前文件真实内容，请用 read_file 重新读取。\n' : ''}` +
+        `[${offset}-${offset + slice.length}/${content.length}]\n${slice}` +
+        (offset + slice.length < content.length ? `\n…继续读请用 offset=${offset + slice.length}` : ''),
+    };
+  }
+  return {
+    content: `未找到调用ID ${wantId} 的历史工具结果。` +
+      `请确认 call_id 是否正确（它来自你之前调用工具时返回的 tool_call_id），或改用 read_file 读取当前文件。`,
+  };
+}
+
 export function readToolOutput(args, ctx) {
+ // §NRF-WO-016：优先支持按调用ID召回真实历史结果（不得重置为"重读当前文件"）
+  if (args.call_id) return readHistoricalToolResult(args, ctx);
+
   const artifactDir = ctx.artifactDir;
   if (!artifactDir) return { content: '当前环境未启用 artifact 目录。' };
   const name = String(args.artifact ?? '');
-  if (!name) return { content: '参数错误：artifact 不能为空。' };
+  if (!name) return { content: '参数错误：artifact 不能为空（或用 call_id 召回历史工具结果）。' };
 
   const file = path.resolve(artifactDir, path.basename(name));
   if (!file.startsWith(path.resolve(artifactDir))) {
@@ -515,15 +583,19 @@ export function registerFsTools(registry) {
 
   registry.register({
     name: 'read_tool_output',
-    description: '回读此前被截断的工具完整输出。artifact 传文件名，offset/limit 可选。',
+ // 【两种用法必须说清】call_id 是"召回那次调用的原始历史输出"（文件后来变了也照样拿到当时内容）；
+ // artifact 是"回读被截断的大输出全文"。前者回答"当时是什么"，后者回答"完整是什么"。
+ // 这两个都不能替代"读当前文件真实状态"——那要用 read_file。
+    description: '回读历史工具输出。call_id=召回某次调用的原始输出（历史版本，非当前状态）；artifact=回读被截断的完整大输出。读当前文件请用 read_file。offset/limit 可选。',
     parameters: {
       type: 'object',
       properties: {
-        artifact: { type: 'string', description: 'artifact 文件名' },
+        call_id: { type: 'string', description: '要召回的那次工具调用的 tool_call_id（历史原始输出）' },
+        artifact: { type: 'string', description: 'artifact 文件名（被截断的大输出全文）' },
         offset: { type: 'integer', description: '起始字符偏移' },
         limit: { type: 'integer', description: '读取字符数' },
       },
-      required: ['artifact'],
+      required: [],
     },
     sideEffect: false,
     timeoutMs: 15000,
