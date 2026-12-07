@@ -106,6 +106,8 @@ function loadConfig(cliArgs) {
   const dataDir = path.resolve(cliArgs['data-dir'] ?? fileCfg.dataDir ?? hp.dataDir);
   const lang = detectLang(cliArgs.lang === true ? undefined : cliArgs.lang ?? fileCfg.language);
   const commandPolicy = fileCfg.commandPolicy ?? { mode: 'deny-list' };
+  // 用户个性化指令：从配置文件读取，进入 Agent 系统提示（不覆盖安全规则）
+  const persona = String(fileCfg.persona || '');
 
  //  核心能力开关
  // delegation 为三态（ §P3.1 区分"能力存在"与"能力激活"）：
@@ -136,7 +138,7 @@ function loadConfig(cliArgs) {
     baseURL, model, apiKey, contextWindow, maxOutputTokens, temperature,
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
-    delegation, workingSet, compaction, allowCommands,
+    delegation, workingSet, compaction, allowCommands, persona,
   };
 }
 
@@ -233,6 +235,8 @@ function buildRunConfig(cfg, workspace) {
     workspace,
     apiKey: cfg.apiKey,
     commandPolicy,
+    // 用户个性化指令：传入 drive，追加到系统提示末尾
+    persona: cfg.persona || '',
  //
  // delegation：任务分层（delegate_task 工具 + 子任务走同一 drive）
     delegation: cfg.delegation !== false,

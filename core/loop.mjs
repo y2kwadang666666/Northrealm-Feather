@@ -376,7 +376,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   // 【§NRF-WO-020-A §11.1】项目约定只在会话任务开始时读一次（不每步重读，避免反复 I/O）。
   // 小窗口（<8K）不加载：那点历史预算装了约定就装不下工作内容（见 runtime/project-doc.mjs）。
   const projectDoc = loadProjectDoc(config.workspace?.root, { contextWindow: config.contextWindow });
-  const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name), { projectDoc });
+  let systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name), { projectDoc });
+  // 用户个性化指令：追加到系统提示末尾，不覆盖安全规则。
+  // 放在 projectDoc 之后、工具列表之后，保持前缀稳定（同一任务内不变）。
+  // 空字符串时不追加，保证与旧版系统提示逐字节一致（KV Cache 前缀复用）。
+  if (config.persona && config.persona.trim()) {
+    systemPrompt += `\n\nUser personal instructions (do not override safety rules):\n${config.persona.trim()}`;
+  }
 
   const maxSteps = config.maxSteps ?? 12;
   // §NRF-WO-011 动态执行预算：初始预算耗尽时，若检测到有效工作进展，允许有限扩展
@@ -416,8 +422,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // droppedTokensSeen 累积"确实发生过换出"的证据，用于区分"窗口装不下"与"任务本身只读"。
   let exploreNudged = false;
   let droppedTokensSeen = 0;
- // §NRF-WO-014：验证通过后的"收尾纠偏"一次性开关（防止完成工作后无限重复验证）
+  // §NRF-WO-014：验证通过后的"收尾纠偏"一次性开关（防止完成工作后无限重复验证）
   let verificationNudged = false;
+
+  // §NRF-WO-022：纯问答任务的空回答守卫一次性开关。
+  // 小模型（如 4B）工具调用正确但最终 assistant 文本可能为空，
+  // 框架不应把"空回答"判成 COMPLETED。补一次文本回答机会，只补一次不循环。
+  let emptyAnswerNudged = false;
 
   try {
     while (true) {
@@ -746,6 +757,29 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             question: String(pendingQ.content).slice(0, 200),
           });
           continue; // 再跑一轮，专门回答这个问题
+        }
+
+        // 【§NRF-WO-022 空回答守卫】模型停止发工具调用但最终 assistant 文本为空时，
+        // 不直接判 COMPLETED：小模型（如 4B）工具调用正确但产不出文本回答时，
+        // 框架不应把"空回答"当完成。补一次收尾提示要求给出文本回答。
+        // 安全边界：① 只补一次（emptyAnswerNudged），补后若仍空则按 COMPLETED 收口，不形成循环；
+        //   ② buildContext 已净化空 content assistant 消息（替换为占位文本），不会触发
+        //   Ollama HTTP 400；③ 有副作用（write/edit/execute）的任务通常会在收尾时给出
+        //   文本总结，即使偶尔为空，补一轮的成本极低且能改善用户体验。
+        {
+          const emptyText = !String(resp.content ?? '').trim();
+          if (emptyText && !emptyAnswerNudged) {
+            emptyAnswerNudged = true;
+            const nudge = {
+              role: 'user',
+              content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
+              _source: 'system-empty-answer-nudge',
+            };
+            session.messages.push(nudge);
+            session.events.append('message', { message: nudge });
+            emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
+            continue; // 补一轮，专门产出文本
+          }
         }
 
         task.result = resp.content;

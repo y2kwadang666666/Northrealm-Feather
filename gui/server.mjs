@@ -409,7 +409,7 @@ const server = http.createServer(async (req, res) => {
         const { apiKey, ...rest } = m;
         return { ...rest, hasKey: Boolean(apiKey) };
       });
-      // NRF-WO-021：GET 返回全局设置（maxSteps 默认 20、language），供设置中心回填。
+      // NRF-WO-021：GET 返回全局设置（maxSteps 默认 20、language、persona），供设置中心回填。
       json(res, 200, {
         models,
         activeModel: cfg.activeModel || (models[0]?.name),
@@ -418,6 +418,7 @@ const server = http.createServer(async (req, res) => {
         maxSteps: cfg.maxSteps || 20,
         language: cfg.language || '',
         port: Number(cfg.port || 3000),
+        persona: cfg.persona || '',
       });
       return;
     }
@@ -459,7 +460,17 @@ const server = http.createServer(async (req, res) => {
         cfg.language = body.language;
       }
 
- // 4) 服务端口（整数 1–65535；改动需重启服务生效）
+ // 4) 用户个性化指令 persona（字符串，可为空表示清空）
+      if (body.persona != null) {
+        const p = String(body.persona);
+        if (p.length > 4000) {
+          json(res, 400, { error: 'persona must be within 4000 characters' });
+          return;
+        }
+        cfg.persona = p;
+      }
+
+ // 5) 服务端口（整数 1–65535；改动需重启服务生效）
       if (body.port != null) {
         const n = Number(body.port);
         if (!Number.isInteger(n) || n < 1 || n > 65535) {
@@ -469,7 +480,7 @@ const server = http.createServer(async (req, res) => {
         cfg.port = n;
       }
 
-      if (modelChanged || body.maxSteps != null || body.language != null || body.port != null) {
+      if (modelChanged || body.maxSteps != null || body.language != null || body.port != null || body.persona != null) {
         fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       }
  // 刷新进程内 config（maxSteps/language/活动模型 全部从同一来源重新解析）
@@ -770,6 +781,7 @@ const server = http.createServer(async (req, res) => {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            persona: config.persona || '',
           },
           onEvent: (e) => {
             sseSend(res, e.type, e.data);
@@ -865,6 +877,7 @@ const server = http.createServer(async (req, res) => {
               timeoutMs: cfg.timeoutMs || 120000,
               workspace: createWorkspaceGuard(WORKSPACE),
               apiKey: cfg.apiKey,
+              persona: cfg.persona || '',
             },
           });
           runningTasks.delete(sid);
@@ -1387,6 +1400,7 @@ async function autoResumeWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            persona: config.persona || '',
           },
         onEvent: (e) => broadcastModelEvent(e),
       });
@@ -1449,6 +1463,7 @@ async function startupRecoverWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            persona: config.persona || '',
           },
           onEvent: (e) => broadcastModelEvent(e),
         });

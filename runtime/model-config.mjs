@@ -222,6 +222,10 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     // 服务端口（顶层）：GUI 启动端口。优先级 env FEATHER_GUI_PORT > config.port > 3000。
     // 供 GUI 设置页读写；改动需重启服务生效（监听端口无法热切换）。
     port: Number(cfg.port || 3000),
+    // 用户个性化指令（顶层）：由设置中心保存，进入 Agent 系统提示。
+    // 空字符串表示未设置；非空时 core/loop 会追加到系统提示末尾，
+    // 不覆盖安全规则、不扩大工具权限、不改变上下文预算约束。
+    persona: cfg.persona || '',
     source,
     configPath: cfgPath,
     // §NRF-WO-010-B 能力适配
