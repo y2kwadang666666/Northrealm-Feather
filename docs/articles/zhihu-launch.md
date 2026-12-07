@@ -149,4 +149,12 @@ KV 占用（带进度条）、当前步数/上限、耗时、累计 token；点�
 
 ---
 
+### 项目地址
+
+**GitHub**　→　https://github.com/y2kwadang666666/Northrealm-Feather
+
+**直接下载**　→　https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest
+
+---
+
 *文中体积、延迟、复用率均来自本机实测与项目内 A/B 记录，测量方法与原始数字在仓库文档中，可自行复现。*
