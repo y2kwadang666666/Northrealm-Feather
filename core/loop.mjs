@@ -622,30 +622,31 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 下一次请求里，比事后反复压缩更有效（小而完整 > 大而必扔）。
  // 【分配】取历史预算的 40% 分给本批工具结果（其余留给已有工作与换出清单）；
  // 下限 80 tokens 保证极小窗口下仍有可读片段；批量越大每个越少，自然引导模型减少批量。
+ // 【 §NRF-WO-015 完整工作集优先（替代 WO-014 的机械平分）】
+ // 上一轮把预算"平分给本批每个调用"（hist*0.85/batchN），结果是 7 个文件各拿到 1/7，
+ // 谁都读不完整 → 模型反复重读。WO-015 确立的原则是：
+ // **一个完整、可立即使用的局部工作集，优于多个无法独立使用的碎片。**
+ // 具体分配（确定性、按调用顺序）：
+ // ① 先算出"本批预算能容纳几个完整文件"（中等源文件约 850 tokens）；
+ // ② 前 N 个只读调用给足"完整预算"（能读全文就直接读全文）；
+ // ③ 其余调用**仍然真实执行**（不伪造、不 NOT_STARTED），但只返回一行"引用摘要"
+ //    （路径+行数+字节），并说明如何按 start_line 展开——避免诱导模型盲目重发；
+ // ④ 有副作用的调用（write/edit/execute）不受此限，永远真实完整执行。
+ // 【为什么删除 NOT_STARTED 闸门】实测它让模型"发 3 个→跳 2 个→再发 3 个"，制造新循环；
+ // 引用摘要既保留了"文件确实存在且已读"的事实，又不占预算，模型需要时可精确展开。
       const batchN = Math.max(1, resp.toolCalls.length);
       const histBudget = Number.isFinite(built?.budget?.historyBudget) ? built.budget.historyBudget : 0;
- // 【批次预算闸门】4K 实测：即使每次读取已按预算缩到 4 行，7 个只读调用合计仍会超过
- // 历史预算而被换出。因此再加一道"本批只读调用数"闸门：预算只够支撑 N 个时，超出部分
- // 返回 NOT_STARTED（明确"未执行、可单次重试"），而不是执行后立刻被裁掉。
- // 【铁律】只对**只读**工具限流；write_file/edit_file/execute_command 等有副作用的调用
- // 永不跳过——否则模型会以为已经改完而实际没改，属最严重的一类不一致。
- //
- // 【策略：按批平分预算，让每个结果都尽量"完整可读"】
- // WO-014 实测两轮教训：
- // ① 固定 260 预留 + 平分 7 份 → 每份 ~140，谁都读不完整 → 反复重读；
- // ② 加"只执行预算够的 N 个、其余 NOT_STARTED"闸门 → 模型不知道只能读 1 个，仍发 3 个、
- //    被跳 2 个、再发 3 个，反而制造了新循环（4K 实测）。
- // 结论：闸门对低精度模型不友好（它不会配合"分批"），应改为**透明平分**——
- // 每个调用都真实执行，但各自按预算决定返回全文/骨架，由 read_file 自己保证"装得下"。
- // 这样既不制造 SKIP 循环，也不会让某个结果大到必被换出。
       const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'read_tool_output', 'read_attachment']);
+      const FULL_FILE_COST = 850; // 一个中等源文件全文的保守 token 估算
+      const fullFilesAffordable = histBudget > 0
+        ? Math.max(1, Math.floor((histBudget * 0.72) / FULL_FILE_COST))
+        : Infinity;
+      // 每个"被展开"的读取可分到的预算（按实际要展开的个数摊，而不是按全部调用数摊）
+      const expandCount = Math.max(1, Math.min(batchN, fullFilesAffordable));
       const perToolBudget = histBudget > 0
-        ? Math.max(120, Math.floor((histBudget * 0.85) / batchN))
+        ? Math.max(200, Math.floor((histBudget * 0.72) / expandCount))
         : 0;
-      const readOnlyTotal = resp.toolCalls.filter((c) => READ_ONLY_TOOLS.has(c.name)).length;
-      const readOnlyAffordable = readOnlyTotal; // 不再限流（保留变量供后续观测）
-      const gateActive = false;                 // §WO-014 实测后关闭闸门，理由见上
-      let readOnlyExecuted = 0;
+      let readIdx = 0;
       const noProgressHits = [];
       for (const call of resp.toolCalls) {
         if (signal?.aborted) break;
@@ -660,27 +661,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
         toolStats.calls += 1;
 
- // §NRF-WO-014：只读调用超预算 → 明确返回 NOT_STARTED（配对完整、不伪造成功、可安全重试）
-        if (gateActive && READ_ONLY_TOOLS.has(call.name) && readOnlyExecuted >= readOnlyAffordable) {
-          const skipContent =
-            `[未执行] 本批只读调用 ${readOnlyTotal} 个，当前窗口预算（约 ${histBudget} tokens）只够执行 ${readOnlyAffordable} 个。` +
-            `本次未读取任何内容，也不会产生副作用；请单独重新调用这一项（${call.name} ${JSON.stringify(call.arguments ?? {})}）。`;
-          const skipped = {
-            toolCallId: call.id, name: call.name,
-            outcome: ToolOutcome.NOT_STARTED, content: skipContent,
-            durationMs: 0, artifact: undefined, truncated: false, dedup: false,
-          };
-          emit('tool.result', {
-            taskId: task.id, step, id: call.id, name: call.name,
-            outcome: ToolOutcome.NOT_STARTED, durationMs: 0,
-            truncated: false, artifact: false, dedup: false,
-          });
-          const skipMsg = { role: 'tool', tool_call_id: call.id, content: skipContent };
-          session.messages.push(skipMsg);
-          session.events.append('message', { message: skipMsg });
-          continue;
-        }
-        if (READ_ONLY_TOOLS.has(call.name)) readOnlyExecuted += 1;
+ // 决定本次读取是"展开内容"还是"仅给引用摘要"（按顺序取前 N 个展开）
+        const isReadOnly = READ_ONLY_TOOLS.has(call.name);
+        const expandThis = !isReadOnly || readIdx < fullFilesAffordable;
+        if (isReadOnly) readIdx += 1;
  // §NRF-WO-014：统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
         if (call.name === 'write_file' || call.name === 'edit_file') toolStats.writes += 1;
 
@@ -689,9 +673,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           signal,
           artifactDir: session.artifactDir,
           commandPolicy: config.commandPolicy,
- // §NRF-WO-014：只读工具据此自动限制单次输出（模型显式指定范围时仍以其为准）
+ // §NRF-WO-014/015：只读工具据此自动限制单次输出（模型显式指定范围时仍以其为准）
           tokenBudget: perToolBudget,
           batchSize: batchN,
+ // §NRF-WO-015：本批预算只够展开前 N 个完整文件，其余只给"一行引用摘要"（真实读过、不伪造）
+          referenceOnly: isReadOnly && !expandThis,
         });
 
  //
@@ -910,11 +896,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   } catch (e) {
     const fe = e instanceof FeatherError ? e : new FeatherError(ErrorCode.INTERNAL, e.message ?? String(e));
     emit('task.error', { taskId: task.id, error: fe.toJSON() });
+ // 【为什么把 message 带进 stopReason】实测：一次遗漏变量声明导致任务在 1 步内失败，
+ // 但 stopReason 只有 `internal:INTERNAL`，无法定位根因，排障成本极高。
+ // 内部错误必须**可诊断**（§9.3 错误恢复的信息密度）：保留 code + 截断后的原因。
+    const detail = String(fe.message ?? '').replace(/\s+/g, ' ').slice(0, 160);
+    const reason = detail ? `internal:${fe.code}: ${detail}` : `internal:${fe.code}`;
  // 若当前状态已不可再迁移（例如已被标 CANCELLED），不要因迁移异常掩盖真实错误
     try {
-      transitionTask(task, TaskState.FAILED, { events: session.events, reason: `internal:${fe.code}` });
+      transitionTask(task, TaskState.FAILED, { events: session.events, reason });
     } catch {
-      task.stopReason = `internal:${fe.code}`;
+      task.stopReason = reason;
     }
     return task;
   }

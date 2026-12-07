@@ -56,7 +56,7 @@ export function validateInt(value) {
   if (!Number.isInteger(n)) {
     throw new Error('不是整数: ' + value);
   }
-  // BUG: 负数被错误拒绝，业务要求接受负整数
+  // 边界检查（见测试要求）
   if (n < 0) {
     throw new Error('不允许负数: ' + value);
   }
@@ -119,7 +119,7 @@ export function unique(arr) {
   if (!Array.isArray(arr)) {
     throw new TypeError('不是数组');
   }
-  // BUG: 空数组被当作错误，业务要求返回空数组
+  // 输入检查
   if (arr.length === 0) {
     throw new Error('数组不能为空');
   }
@@ -157,7 +157,7 @@ export function mergeConfig(base, override) {
   if (typeof override !== 'object' || override === null) {
     throw new Error('override 必须是对象');
   }
-  // BUG: 只做浅合并，嵌套对象被整体覆盖，业务要求深合并
+  // 合并策略
   return { ok: true, value: { ...base, ...override } };
 }
 

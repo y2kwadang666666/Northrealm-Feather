@@ -108,6 +108,20 @@ export function readFile(args, ctx) {
   const raw = fs.readFileSync(target, 'utf8');
   const all = raw.split('\n');
   const start = Math.max(1, Number.isInteger(args.start_line) ? args.start_line : 1);
+  const relPath0 = ctx.workspace.relative(target);
+
+ // §NRF-WO-015 引用摘要模式（真实读过、只不展开内容）
+ // 【为什么】一批读 7 个文件时预算只够"完整展开"1~2 个。把其余文件的**全文塞成碎片**既读不懂
+ // 也占预算；直接返回"未执行"又会诱导模型重发同一批（实测新循环）。折中是：文件真实读取，
+ // 但只回一行"路径+行数+字节"，并说明如何展开。模型知道"文件存在、多大"，需要时按 start_line 精确进入。
+ // 【不伪造】这不是"未执行"，而是"已读取、内容因预算未展开"，与 NOT_STARTED 语义完全不同。
+ // 【不越权】模型显式给了 start_line/max_lines 时一律按显式意图读取，不降级为引用。
+  if (ctx.referenceOnly === true && !Number.isInteger(args.start_line) && !Number.isInteger(args.max_lines)) {
+ // 【极简文案】实测 4K：6 条引用若各带一句"如何展开"的说明（约 40 tokens/条），
+ // 合计就吃掉 240 tokens，使"1 个完整文件 + 引用"仍超预算。只留"路径+行数"，
+ // 展开方法由换出清单统一说一次，把每条压到约 15 tokens。
+    return { content: `${relPath0} [${all.length}行,未展开]` };
+  }
 
  // §NRF-WO-014：模型显式指定 max_lines → 尊重；否则若上下文有预算信息 → 按预算决定视图；
  // 都没有 → 退回旧默认 200 行（大窗口/无预算信息时行为与旧版一致）。
