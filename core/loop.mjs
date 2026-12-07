@@ -258,7 +258,7 @@ function makeCompactor(session, config) {
  * @param {object} o.task 已存在的 task（状态必须是可运行态）
  * @param {boolean} o.isResume 是否续作（影响事件与首条 user 消息处理）
  */
-async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false }) {
+async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled }) {
   const emit = makeEmit(session, onEvent);
   const toolDefs = registry.list();
   const apiTools = toOpenAITools(toolDefs);
@@ -391,6 +391,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             timeoutMs: config.timeoutMs ?? 120000,
             signal,
             onDelta: (d) => onEvent?.({ type: 'model.delta', data: d }),
+            visionEnabled: !!visionEnabled,
           },
           {
             maxRetries: 1,
@@ -742,9 +743,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  * @param {object} o.config { contextWindow, maxOutputTokens, temperature, maxSteps, timeoutMs, maxSameCallRepeats }
  * @param {AbortSignal} [o.signal]
  * @param {(e:object)=>void} [o.onEvent] 实时事件（CLI 渲染用）
+ * @param {Array} [o.attachments] 附件元数据（含 base64 图片），用于多模态请求
+ * @param {boolean} [o.visionEnabled] 当前模型是否支持图片
  * @returns {Promise<object>} task
  */
-export async function runTask({ session, goal, registry, config, signal, onEvent }) {
+export async function runTask({ session, goal, registry, config, signal, onEvent, attachments, visionEnabled }) {
   const task = createTask({ sessionId: session.id, goal });
   session.events.append('task.created', { task: { ...task } });
   onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
@@ -756,12 +759,16 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
  // 修复：每次 runTask 调用都添加一条新的 user 消息（当前 goal），模型看到最新的用户指令。
  // 第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
   const userMsg = { role: 'user', content: goal };
+  // 多模态：把附件元数据挂到消息上，drive 中构建 API 消息时展开为 content 数组
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    userMsg.attachments = attachments;
+  }
   session.messages.push(userMsg);
   session.events.append('message', { message: userMsg });
 
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
 
-  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false });
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false, attachments, visionEnabled });
 }
 
 /**
