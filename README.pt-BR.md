@@ -39,15 +39,15 @@ O Feather carrega seu próprio runtime Node.js com versão fixa, tem zero depend
 
 ## Início rápido
 
-O Feather é distribuído como um programa portátil. Baixe o arquivo de release, descompacte-o e execute `Start.cmd` (Windows) ou `node app/cli/main.mjs` (se você já tem Node.js 22+):
+O Feather é distribuído como um programa portátil. Baixe o arquivo de release, descompacte-o e execute `Start-GUI.cmd` (Windows) ou `node app/cli/main.mjs` (se você já tem Node.js 22+):
 
 ```
-Start.cmd doctor                       # reporta o runtime, a configuração e os modelos disponíveis
-Start.cmd run "Leia a pasta src/ e resuma o que este projeto faz"
-Start.cmd run "Escreva fizzbuzz.mjs, execute-o e confirme as primeiras 15 saídas"
-Start.cmd chat                         # sessão interativa
-Start.cmd resume <id-da-tarefa>        # retoma uma tarefa interrompida
-Start.cmd log <id-da-sessão>           # inspeciona o log de eventos de uma sessão
+node app/cli/main.mjs doctor                       # reporta o runtime, a configuração e os modelos disponíveis
+node app/cli/main.mjs run "Leia a pasta src/ e resuma o que este projeto faz"
+node app/cli/main.mjs run "Escreva fizzbuzz.mjs, execute-o e confirme as primeiras 15 saídas"
+node app/cli/main.mjs chat                         # sessão interativa
+node app/cli/main.mjs resume <id-da-tarefa>        # retoma uma tarefa interrompida
+node app/cli/main.mjs log <id-da-sessão>           # inspeciona o log de eventos de uma sessão
 ```
 
 ### Configuração

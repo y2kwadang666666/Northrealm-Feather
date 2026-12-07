@@ -39,15 +39,15 @@
 
 ## クイックスタート
 
-霊羽はポータブルプログラムとして配布されます。リリースアーカイブをダウンロードして解凍し、`Start.cmd`（Windows）または `node app/cli/main.mjs`（Node.js 22+ がインストール済みであれば）を実行します：
+霊羽はポータブルプログラムとして配布されます。リリースアーカイブをダウンロードして解凍し、`Start-GUI.cmd`（Windows）または `node app/cli/main.mjs`（Node.js 22+ がインストール済みであれば）を実行します：
 
 ```
-Start.cmd doctor                       # ランタイム、設定、利用可能なモデルを報告
-Start.cmd run "src/ ディレクトリを読み取り、このプロジェクトが何をするものかを要約して"
-Start.cmd run "fizzbuzz.mjs を作成して実行し、最初の 15 件の出力を確認して"
-Start.cmd chat                         # 対話型セッション
-Start.cmd resume <タスクID>            # 中断されたタスクを再開
-Start.cmd log <セッションID>           # セッションのイベントログを確認
+node app/cli/main.mjs doctor                       # ランタイム、設定、利用可能なモデルを報告
+node app/cli/main.mjs run "src/ ディレクトリを読み取り、このプロジェクトが何をするものかを要約して"
+node app/cli/main.mjs run "fizzbuzz.mjs を作成して実行し、最初の 15 件の出力を確認して"
+node app/cli/main.mjs chat                         # 対話型セッション
+node app/cli/main.mjs resume <タスクID>            # 中断されたタスクを再開
+node app/cli/main.mjs log <セッションID>           # セッションのイベントログを確認
 ```
 
 ### 設定

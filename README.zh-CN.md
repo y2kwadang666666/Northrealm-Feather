@@ -27,9 +27,35 @@
 
 ---
 
-北境灵羽是一个独立研发、轻量、资源高效的通用 **Agent Harness**，针对本地模型与受限计算环境优化——有限显存、量化权重、小 KV Cache、8K–32K 上下文窗口。同时它完全模型无关：对接任何 OpenAI 兼容端点，无论是本地推理服务还是云端 API。
+<div align="center">
 
-灵羽自带固定版本的 Node.js 运行时，零第三方应用依赖，以单个便携文件夹形式运行。
+### 如果你想找到一款，小而干净的，纯净又快的绿色 agent，那就来试试灵羽吧。
+
+</div>
+
+## 截图
+
+| 干净的新对话 | 愉快的对话 |
+|---|---|
+| ![新对话](docs/screenshots/01-new-chat.png) | ![对话](docs/screenshots/02-conversation.png) |
+
+| 设置中心 | 模型切换 |
+|---|---|
+| ![设置](docs/screenshots/03-settings.png) | ![模型切换](docs/screenshots/04-model-menu.png) |
+
+---
+
+**为家庭消费级显卡而设计。** 北境灵羽是一个通用的 **Agent Harness**，目标机器不是机房，
+而是你家里那台普通台式机：**8–12 GB 显存**、**低精度量化模型**（Q4/Q5/Q8）、
+**低精度 KV Cache**、**小型 KV Cache**（真正在用的 4K–8K 上下文，而不是标称 128K）。
+一切都在这个前提下优化，只追求一件事：**快**。它依然完全模型无关——任何 OpenAI 兼容
+端点，本地或云端都可以——但"小显存跑本地模型"是首要设计目标，不是事后补丁。
+
+**纯净是构造出来的。** 零应用依赖、零 `npm install`、无 Web 框架、无 Electron、
+无数据库守护进程、无容器、无安装程序、不写注册表、不改 PATH。整个产品就是一个文件夹，
+启动即用：一个固定版本的内置 Node.js 运行时，加上纯净的 JavaScript 本体。包里没有别的
+东西——没有插件、没有遥测、没有后台服务。
+
 
 ## 核心特性
 
@@ -46,16 +72,18 @@
 
 ## 快速开始
 
-灵羽以便携程序形式发行。下载发行包、解压，然后运行 `Start-GUI.cmd` 打开网页聊天界面（浏览器 `http://127.0.0.1:3000`），或运行 `Start.cmd` 使用命令行（Windows）；已装 Node.js 22+ 时也可直接运行 `node app/cli/main.mjs`：
+灵羽以便携程序形式发行。下载发行包、解压，双击 `Start-GUI.cmd` —— 它会显示地址与端口，并在约 2 秒后自动用浏览器打开网页聊天界面。`Stop-GUI.cmd` 可在任意位置停止服务。已装 Node.js 22+ 时也可直接用命令行驱动：
 
 ```
-Start-GUI.cmd                      # 在浏览器中打开网页聊天界面
-Start.cmd doctor                   # 报告运行时、配置与可用模型
-Start.cmd run "读一下 src 目录，告诉我这个项目是干什么的"
-Start.cmd run "写一个 fizzbuzz.mjs 并运行它，确认输出前 15 项"
-Start.cmd chat                     # 交互会话
-Start.cmd resume <任务号>           # 恢复被中断的任务
-Start.cmd log <会话号>              # 查看会话事件日志
+Start-GUI.cmd                       # 启动网页界面（自动打开浏览器；加 /nobrowser 可跳过）
+Stop-GUI.cmd                        # 停止服务（读取配置端口，兼容默认 3000）
+Doctor.cmd                          # 报告运行时 / 配置 / 模型服务状态
+
+runtime\node\node.exe app\cli\main.mjs doctor
+runtime\node\node.exe app\cli\main.mjs run "读一下 src 目录，告诉我这个项目是干什么的"
+runtime\node\node.exe app\cli\main.mjs chat
+runtime\node\node.exe app\cli\main.mjs resume <任务号>
+runtime\node\node.exe app\cli\main.mjs log <会话号>
 ```
 
 ### 配置

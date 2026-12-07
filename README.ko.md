@@ -39,15 +39,15 @@ Feather는 고정 버전의 Node.js 런타임을 자체 포함하고, 제3자 �
 
 ## 빠른 시작
 
-Feather는 휴대용 프로그램으로 제공됩니다. 릴리스 아카이브를 다운로드하고 압축을 푼 뒤 `Start.cmd`(Windows) 또는 `node app/cli/main.mjs`(Node.js 22+가 이미 설치된 경우)를 실행하세요:
+Feather는 휴대용 프로그램으로 제공됩니다. 릴리스 아카이브를 다운로드하고 압축을 푼 뒤 `Start-GUI.cmd`(Windows) 또는 `node app/cli/main.mjs`(Node.js 22+가 이미 설치된 경우)를 실행하세요:
 
 ```
-Start.cmd doctor                       # 런타임, 구성, 사용 가능한 모델 보고
-Start.cmd run "src/ 디렉터리를 읽고 이 프로젝트가 무엇을 하는지 요약해 줘"
-Start.cmd run "fizzbuzz.mjs를 작성하고 실행한 뒤, 출력의 앞 15개를 확인해 줘"
-Start.cmd chat                         # 대화형 세션
-Start.cmd resume <task-id>             # 중단된 작업을 재개
-Start.cmd log <session-id>             # 세션의 이벤트 로그 검사
+node app/cli/main.mjs doctor                       # 런타임, 구성, 사용 가능한 모델 보고
+node app/cli/main.mjs run "src/ 디렉터리를 읽고 이 프로젝트가 무엇을 하는지 요약해 줘"
+node app/cli/main.mjs run "fizzbuzz.mjs를 작성하고 실행한 뒤, 출력의 앞 15개를 확인해 줘"
+node app/cli/main.mjs chat                         # 대화형 세션
+node app/cli/main.mjs resume <task-id>             # 중단된 작업을 재개
+node app/cli/main.mjs log <session-id>             # 세션의 이벤트 로그 검사
 ```
 
 ### 설정

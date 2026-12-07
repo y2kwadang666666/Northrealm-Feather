@@ -39,15 +39,15 @@ Feather несёт с собой собственный закреплённый
 
 ## Быстрый старт
 
-Feather поставляется как переносимая программа. Скачайте архив релиза, распакуйте его и запустите `Start.cmd` (Windows) либо `node app/cli/main.mjs` (если у вас уже есть Node.js 22+):
+Feather поставляется как переносимая программа. Скачайте архив релиза, распакуйте его и запустите `Start-GUI.cmd` (Windows) либо `node app/cli/main.mjs` (если у вас уже есть Node.js 22+):
 
 ```
-Start.cmd doctor                       # отчёт о рантайме, конфигурации и доступных моделях
-Start.cmd run "Прочитай каталог src/ и опиши, что делает этот проект"
-Start.cmd run "Напиши fizzbuzz.mjs, запусти его и проверь первые 15 выходов"
-Start.cmd chat                         # интерактивная сессия
-Start.cmd resume <task-id>             # возобновить прерванную задачу
-Start.cmd log <session-id>             # просмотреть журнал событий сессии
+node app/cli/main.mjs doctor                       # отчёт о рантайме, конфигурации и доступных моделях
+node app/cli/main.mjs run "Прочитай каталог src/ и опиши, что делает этот проект"
+node app/cli/main.mjs run "Напиши fizzbuzz.mjs, запусти его и проверь первые 15 выходов"
+node app/cli/main.mjs chat                         # интерактивная сессия
+node app/cli/main.mjs resume <task-id>             # возобновить прерванную задачу
+node app/cli/main.mjs log <session-id>             # просмотреть журнал событий сессии
 ```
 
 ### Конфигурация

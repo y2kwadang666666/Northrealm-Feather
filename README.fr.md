@@ -39,15 +39,15 @@ Plume embarque son propre runtime Node.js fixé à une version précise, compte 
 
 ## Démarrage rapide
 
-Plume est fourni sous forme de programme portable. Téléchargez l'archive de publication, décompressez-la, puis exécutez `Start.cmd` (Windows) ou `node app/cli/main.mjs` (si vous disposez déjà de Node.js 22+) :
+Plume est fourni sous forme de programme portable. Téléchargez l'archive de publication, décompressez-la, puis exécutez `Start-GUI.cmd` (Windows) ou `node app/cli/main.mjs` (si vous disposez déjà de Node.js 22+) :
 
 ```
-Start.cmd doctor                       # signale le runtime, la configuration et les modèles disponibles
-Start.cmd run "Lis le dossier src/ et résume ce que fait ce projet"
-Start.cmd run "Écris fizzbuzz.mjs, exécute-le et confirme les 15 premiers résultats"
-Start.cmd chat                         # session interactive
-Start.cmd resume <id-tâche>            # reprendre une tâche interrompue
-Start.cmd log <id-session>             # consulter le journal d'événements d'une session
+node app/cli/main.mjs doctor                       # signale le runtime, la configuration et les modèles disponibles
+node app/cli/main.mjs run "Lis le dossier src/ et résume ce que fait ce projet"
+node app/cli/main.mjs run "Écris fizzbuzz.mjs, exécute-le et confirme les 15 premiers résultats"
+node app/cli/main.mjs chat                         # session interactive
+node app/cli/main.mjs resume <id-tâche>            # reprendre une tâche interrompue
+node app/cli/main.mjs log <id-session>             # consulter le journal d'événements d'une session
 ```
 
 ### Configuration

@@ -39,15 +39,15 @@ Feather trägt eine eigene, an eine Version pinnte Node.js-Runtime, hat null dri
 
 ## Schnellstart
 
-Feather wird als portables Programm ausgeliefert. Lade das Release-Archiv herunter, entpacke es und führe `Start.cmd` (Windows) oder `node app/cli/main.mjs` aus (falls du bereits Node.js 22+ hast):
+Feather wird als portables Programm ausgeliefert. Lade das Release-Archiv herunter, entpacke es und führe `Start-GUI.cmd` (Windows) oder `node app/cli/main.mjs` aus (falls du bereits Node.js 22+ hast):
 
 ```
-Start.cmd doctor                       # Runtime, Konfiguration und verfügbare Modelle berichten
-Start.cmd run "Lies das src/-Verzeichnis und fasse zusammen, was dieses Projekt tut"
-Start.cmd run "Schreibe fizzbuzz.mjs, führe es aus und bestätige die ersten 15 Ausgaben"
-Start.cmd chat                         # interaktive Sitzung
-Start.cmd resume <task-id>             # eine unterbrochene Aufgabe fortsetzen
-Start.cmd log <session-id>             # das Ereignislog einer Sitzung prüfen
+node app/cli/main.mjs doctor                       # Runtime, Konfiguration und verfügbare Modelle berichten
+node app/cli/main.mjs run "Lies das src/-Verzeichnis und fasse zusammen, was dieses Projekt tut"
+node app/cli/main.mjs run "Schreibe fizzbuzz.mjs, führe es aus und bestätige die ersten 15 Ausgaben"
+node app/cli/main.mjs chat                         # interaktive Sitzung
+node app/cli/main.mjs resume <task-id>             # eine unterbrochene Aufgabe fortsetzen
+node app/cli/main.mjs log <session-id>             # das Ereignislog einer Sitzung prüfen
 ```
 
 ### Konfiguration
