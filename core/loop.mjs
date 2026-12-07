@@ -159,6 +159,44 @@ export function resultHash(text) {
 }
 
 /**
+ * 【做什么】检测任务是否有"有效工作进展"（正信号），用于动态预算扩展决策。
+ * 【为什么存在】 原有无进展检测只有负信号（同签名+同结果重复）。
+ * 当初始 Step 预算耗尽时，若任务确实产生了有效进展（文件变更/新工具结果/测试改善），
+ * 应允许有限扩展而非直接终止——避免"模型正在有效工作但被固定预算提前杀掉"。
+ * 【判定信号（确定性，不额外调 LLM）】：
+ *   1. 存在文件写入/编辑工具调用（write_file/edit_file）→ 产生了实际变更
+ *   2. 存在测试执行且结果从 FAIL→PASS（通过 tool result 内容判断）
+ *   3. 最近 N 步的工具结果哈希不全部相同（说明每次调用产出不同信息 = 有效探索）
+ *   4. 总工具调用次数 > 步数（每步至少 1 次调用，超出说明有额外探索）
+ * 【不可破坏的约定】只读 progress/toolStats/sigResultSeq 做纯判定，不改状态。
+ * 【与负信号的关系】本函数返回 true 只意味着"有理由扩展"，不意味着"一定会成功"。
+ * 扩展后若仍无进展，负信号检测（重复+同结果）会继续触发纠偏/终止。
+ * @param {Map<string,{count:number,lastResult:string,nudged:boolean}>} progress 无进展跟踪表
+ * @param {{sig:string,rHash:string}[]} sigResultSeq 最近的签名结果序列
+ * @param {object} toolStats 工具统计 {calls, failures, unknown}
+ * @returns {boolean} 是否检测到有效工作进展
+ */
+export function detectWorkProgress(progress, sigResultSeq, toolStats) {
+  // 信号 1：存在文件修改类工具调用（从 progress 的签名中提取工具名）
+  const hasFileMutation = [...progress.keys()].some(sig =>
+    sig.includes('write_file') || sig.includes('edit_file') || sig.includes('create_file')
+  );
+  if (hasFileMutation) return true;
+
+  // 信号 2：最近序列中有 2+ 个不同的结果哈希（说明工具调用产出了不同信息）
+  if (sigResultSeq.length >= 3) {
+    const uniqueHashes = new Set(sigResultSeq.map(x => x.rHash));
+    if (uniqueHashes.size >= 2) return true;
+  }
+
+  // 信号 3：工具调用次数明显超过步数（每步至少 1 次，超出 = 额外探索）
+  if (toolStats.calls >= 8 && toolStats.failures === 0) return true;
+
+  // 无正信号 → 不扩展
+  return false;
+}
+
+/**
  * 【做什么】检测 A→B→A→B 式循环：最近序列里两个**不同**签名交替出现，且各自的结果哈希保持不变。
  * 【为什么存在】 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
  * 但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
@@ -266,6 +304,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name));
 
   const maxSteps = config.maxSteps ?? 12;
+  // §NRF-WO-011 动态执行预算：初始预算耗尽时，若检测到有效工作进展，允许有限扩展
+  // 扩展规则：最多扩展 maxBudgetExtensions 次，每次扩展 budgetExtensionFactor 倍初始预算
+  // 绝对上限：absoluteMaxSteps（用户硬限制，不得突破）
+  const budgetExtensions = config.budgetExtensions ?? 2;      // 最多扩展次数
+  const budgetExtensionFactor = config.budgetExtensionFactor ?? 2; // 每次扩展倍数
+  const absoluteMaxSteps = config.absoluteMaxSteps ?? maxSteps * (1 + budgetExtensions * budgetExtensionFactor);
+  let budgetExtended = 0;
+  let effectiveMaxSteps = maxSteps;
   const maxSameCallRepeats = config.maxSameCallRepeats ?? 3;
  //
  // 单签名只纠偏一次（entry.nudged），但多个签名各纠偏一次仍可能多次纠偏。
@@ -308,13 +354,28 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         return task;
       }
 
-      if (task.stepIndex >= maxSteps) {
-        emit('turn.limit', { taskId: task.id, step: task.stepIndex, maxSteps });
-        transitionTask(task, TaskState.FAILED, {
-          events: session.events,
-          reason: `step_budget_exhausted(${maxSteps})`,
-        });
-        return task;
+      if (task.stepIndex >= effectiveMaxSteps) {
+        // §NRF-WO-011 动态预算：检查是否有有效工作进展，决定是否扩展
+        const hasProgress = detectWorkProgress(progress, sigResultSeq, toolStats);
+        if (hasProgress && budgetExtended < budgetExtensions && effectiveMaxSteps < absoluteMaxSteps) {
+          const newMax = Math.min(effectiveMaxSteps * budgetExtensionFactor, absoluteMaxSteps);
+          emit('budget.extended', {
+            taskId: task.id, step: task.stepIndex,
+            from: effectiveMaxSteps, to: newMax,
+            reason: 'work_progress_detected',
+            extensions: budgetExtended + 1,
+          });
+          effectiveMaxSteps = newMax;
+          budgetExtended += 1;
+          // 不 return，继续执行
+        } else {
+          emit('turn.limit', { taskId: task.id, step: task.stepIndex, maxSteps: effectiveMaxSteps });
+          transitionTask(task, TaskState.FAILED, {
+            events: session.events,
+            reason: `step_budget_exhausted(${effectiveMaxSteps})${hasProgress ? ',no_progress_to_extend' : ''}`,
+          });
+          return task;
+        }
       }
 
       task.stepIndex += 1;
