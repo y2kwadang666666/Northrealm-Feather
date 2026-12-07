@@ -16,10 +16,28 @@
          报告内置运行时版本、程序根位置、数据目录，
          以及本机模型服务上当前可用的模型。
 
-第 2 步  用记事本打开  config\feather.json
-         把 "model" 填成 Doctor 列出的模型名，例如：
+第 2 步  用记事本打开  config\feather.json，填入模型配置。
+
+         推荐写法（与文件自带模板一致，支持多模型切换）：
+             "activeModel": "qwen3-8b",
+             "models": [
+               {
+                 "name": "qwen3-8b",
+                 "baseURL": "http://127.0.0.1:11434/v1",
+                 "modelId": "qwen3-8b",
+                 "apiKey": ""
+               }
+             ]
+
+         也支持简写（单模型，旧格式，向后兼容）：
+             "baseURL": "http://127.0.0.1:11434/v1",
              "model": "qwen3-8b"
-         使用 Ollama 时，baseURL 保持默认 http://127.0.0.1:11434/v1。
+
+         模型名请填 Doctor.cmd 列出的名字。Ollama 默认端点
+         http://127.0.0.1:11434/v1；llama.cpp 等兼容服务按实际端口填写。
+         填好后再次运行 Doctor.cmd，应显示
+             "模型服务: HTTP 200 · 可用模型 N 个"
+         若显示"不可达"，先确认模型服务已启动、端口与 baseURL 一致。
 
 第 3 步  双击 Start.cmd 进入交互模式，或用命令行：
              Start.cmd run "<任务>"        执行一次任务
