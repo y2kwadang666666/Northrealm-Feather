@@ -258,10 +258,11 @@ function makeCompactor(session, config) {
  * @param {object} o.task 已存在的 task（状态必须是可运行态）
  * @param {boolean} o.isResume 是否续作（影响事件与首条 user 消息处理）
  */
-async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort }) {
+async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
   const toolDefs = registry.list();
-  const apiTools = toOpenAITools(toolDefs);
+  // §NRF-WO-010-C 能力适配：tools 能力关闭时不发送工具定义
+  const apiTools = (capabilities?.tools === false) ? [] : toOpenAITools(toolDefs);
   const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name));
 
   const maxSteps = config.maxSteps ?? 12;
@@ -401,6 +402,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             onDelta: (d) => onEvent?.({ type: 'model.delta', data: d }),
             visionEnabled: !!visionEnabled,
             reasoningEffort,
+            streaming: capabilities?.streaming !== false,
           },
           {
             maxRetries: 1,
@@ -755,9 +757,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  * @param {Array} [o.attachments] 附件元数据（含 base64 图片），用于多模态请求
  * @param {boolean} [o.visionEnabled] 当前模型是否支持图片
  * @param {string} [o.reasoningEffort] 推理强度（low/medium/high/xhigh），仅 reasoning 模型生效
+ * @param {object} [o.capabilities] 模型能力声明 { vision, reasoning, tools, streaming }
  * @returns {Promise<object>} task
  */
-export async function runTask({ session, goal, registry, config, signal, onEvent, attachments, visionEnabled, reasoningEffort }) {
+export async function runTask({ session, goal, registry, config, signal, onEvent, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const task = createTask({ sessionId: session.id, goal });
   session.events.append('task.created', { task: { ...task } });
   onEvent?.({ type: 'task.state', data: { taskId: task.id, from: TaskState.READY, to: TaskState.READY, reason: 'created' } });
@@ -778,16 +781,19 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
 
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'start' });
 
-  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false, attachments, visionEnabled, reasoningEffort });
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: false, attachments, visionEnabled, reasoningEffort, capabilities });
 }
 
 /**
  * 续作一个被中断的任务。
  * 【拒绝条件】事件日志里存在"有 tool.call 但没有对应 tool.result"的悬挂调用 → 副作用未知 → 拒绝。
  * 【为什么拒绝而不是重试】一条可能已改过文件的命令，重放一次就是第二次改；宁可交给人看。
+ * @param {object} [o.capabilities] 模型能力声明（恢复时保持原任务模型配置）
+ * @param {boolean} [o.visionEnabled] 原任务模型是否支持图片
+ * @param {string} [o.reasoningEffort] 原任务推理强度
  * @returns {Promise<object>} task（拒绝时状态仍为 INTERRUPTED，stopReason 说明原因）
  */
-export async function resumeTask({ session, task, registry, config, signal, onEvent }) {
+export async function resumeTask({ session, task, registry, config, signal, onEvent, capabilities, visionEnabled, reasoningEffort }) {
   const emit = makeEmit(session, onEvent);
  // §P2：除 INTERRUPTED 外，也接受 WAITING（模型服务不可用等待）状态
   const isWaitingModelUnavailable =
@@ -828,5 +834,5 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
   emit('resume.started', { taskId: task.id, fromStep: task.stepIndex, events: all.length });
   transitionTask(task, TaskState.RUNNING, { events: session.events, reason: 'resume' });
 
-  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: true });
+  return drive({ task, session, registry, config, signal, onEvent, goal, isResume: true, visionEnabled, reasoningEffort, capabilities });
 }

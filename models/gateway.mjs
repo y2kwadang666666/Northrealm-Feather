@@ -96,6 +96,7 @@ export async function chatStream({
   onDelta,
   visionEnabled = false,
   reasoningEffort,
+  streaming = true,
 }) {
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
@@ -109,10 +110,10 @@ export async function chatStream({
     model,
     messages: apiMessages,
     temperature,
-    stream: true,
-    stream_options: { include_usage: true },
+    ...(streaming ? { stream: true, stream_options: { include_usage: true } } : { stream: false }),
     ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
-    ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+    // §NRF-WO-010-C：tools 能力关闭时不发送工具定义
+    ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
     // 推理强度：仅当模型声明 reasoning 能力且用户选择了非默认值时发送
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
   };
