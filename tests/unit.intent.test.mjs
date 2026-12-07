@@ -134,9 +134,15 @@ describe('停止链路已真实接通（源码断言）', () => {
     assert.match(src, /action: 'cancelling'/);
   });
 
-  test('暂停如实拒绝，不静默降级', () => {
+  test('暂停：安全边界暂停（PAUSED 状态机）', () => {
     const src = read('gui/server.mjs');
-    assert.match(src, /action: 'pause-unsupported'/);
+    assert.match(src, /pauseRequested/);
+    assert.match(src, /action: 'pausing'/);
+    const loopSrc = read('core/loop.mjs');
+    assert.match(loopSrc, /TaskState\.PAUSED/);
+    const contractsSrc = read('core/contracts.mjs');
+    assert.match(contractsSrc, /PAUSED: 'PAUSED'/);
+    assert.match(contractsSrc, /PAUSED: \['RUNNING', 'CANCELLED'\]/);
   });
 });
 

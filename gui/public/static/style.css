@@ -586,6 +586,7 @@ body {
 .cap-checkboxes { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 .cap-check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
 .cap-check input[type="checkbox"] { accent-color: var(--blue); }
+.btn-pause { color: var(--warn, #f59e0b); }
 
 /* Task status strip */
 .task-status {

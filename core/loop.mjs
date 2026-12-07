@@ -299,6 +299,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         return task;
       }
 
+      // §NRF-WO-010-B 暂停安全边界：仅在 step 之间（无工具执行中）检查暂停标志
+      if (session.pauseRequested === true && task.state === TaskState.RUNNING) {
+        session.pauseRequested = false;
+        emit('task.paused', { taskId: task.id, step: task.stepIndex, reason: 'user-pause' });
+        transitionTask(task, TaskState.PAUSED, { events: session.events, reason: 'user-pause' });
+        return task;
+      }
+
       if (task.stepIndex >= maxSteps) {
         emit('turn.limit', { taskId: task.id, step: task.stepIndex, maxSteps });
         transitionTask(task, TaskState.FAILED, {
@@ -785,10 +793,11 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
   const isWaitingModelUnavailable =
     task.state === TaskState.WAITING &&
     task.stopReason?.startsWith('model_unavailable');
-  if (task.state !== TaskState.INTERRUPTED && !isWaitingModelUnavailable) {
+  const isPaused = task.state === TaskState.PAUSED;
+  if (task.state !== TaskState.INTERRUPTED && !isWaitingModelUnavailable && !isPaused) {
     throw new FeatherError(
       ErrorCode.INTERNAL,
-      `只能续作 INTERRUPTED 或 WAITING(model_unavailable) 状态的任务，当前为 ${task.state}（终态任务不允许回到 RUNNING）`,
+      `只能续作 INTERRUPTED / WAITING(model_unavailable) / PAUSED 状态的任务，当前为 ${task.state}（终态任务不允许回到 RUNNING）`,
       { taskId: task.id, state: task.state },
     );
   }

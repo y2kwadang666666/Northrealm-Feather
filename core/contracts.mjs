@@ -14,6 +14,7 @@ export const TaskState = Object.freeze({
   READY: 'READY',
   RUNNING: 'RUNNING',
   WAITING: 'WAITING',
+  PAUSED: 'PAUSED',
   COMPLETED: 'COMPLETED',
   FAILED: 'FAILED',
   CANCELLED: 'CANCELLED',
@@ -23,8 +24,9 @@ export const TaskState = Object.freeze({
 /** 允许的迁移：from → 可去的集合 */
 export const CORE_TRANSITIONS = Object.freeze({
   READY: ['RUNNING', 'CANCELLED'],
-  RUNNING: ['WAITING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
-  WAITING: ['RUNNING', 'CANCELLED', 'INTERRUPTED'],
+  RUNNING: ['WAITING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED'],
+  WAITING: ['RUNNING', 'PAUSED', 'CANCELLED', 'INTERRUPTED'],
+  PAUSED: ['RUNNING', 'CANCELLED'],
   COMPLETED: [],   // 终态
   FAILED: [],      // 终态
   CANCELLED: [],   // 终态
