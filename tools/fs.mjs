@@ -346,31 +346,56 @@ function readHistoricalToolResult(args, ctx) {
   }
   const lines = raw.split('\n');
 
- // 倒序扫描：最近的结果最可能被召回，找到即停（避免全量解析）
+ // §NRF-WO-017 支持"完整 call_id"或"短ID(末 12 位)"两种写法：
+ // 换出清单里为了省 token 只写末 12 位（见 core/context.mjs 的 shortId），
+ // 召回端必须能认。匹配规则：完全相同 或 以给定后缀结尾（且后缀 ≥8 位，避免过短误匹配）。
+  const matches = (id) => {
+    const s = String(id ?? '');
+    if (!s) return false;
+    if (s === wantId) return true;
+    return wantId.length >= 8 && s.endsWith(wantId);
+  };
+
+  // 倒序扫描：从最近的事件往前找（最近的更可能被召回）
+  const hits = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (!line || line.indexOf(wantId) === -1) continue;
+    if (!line) continue;
     let ev;
     try { ev = JSON.parse(line); } catch { continue; }
     const msg = ev?.type === 'message' ? ev.data?.message : null;
-    if (!msg || msg.role !== 'tool' || msg.tool_call_id !== wantId) continue;
+    if (!msg || msg.role !== 'tool' || !matches(msg.tool_call_id)) continue;
+    hits.push({ idx: i, content: String(msg.content ?? ''), id: String(msg.tool_call_id) });
+    if (hits.length >= 2) break; // 只需知道是否歧义
+  }
 
-    const content = String(msg.content ?? '');
-    const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
-    const limit = Math.min(Number.isInteger(args.limit) ? args.limit : 4000, 20000);
-    const slice = content.slice(offset, offset + limit);
-    const isFileRead = /^\S.*\s\[\d+-\d+\/\d+\]/.test(content);
+  if (hits.length === 0) {
     return {
-      content:
-        `[历史工具结果 · 第${i + 1}条事件 · 非当前文件/当前状态；这是当时那次调用的原始输出，文件此后可能已修改]\n` +
-        `${isFileRead ? '提示：如需当前文件真实内容，请用 read_file 重新读取。\n' : ''}` +
-        `[${offset}-${offset + slice.length}/${content.length}]\n${slice}` +
-        (offset + slice.length < content.length ? `\n…继续读请用 offset=${offset + slice.length}` : ''),
+      content: `未找到调用ID ${wantId} 的历史工具结果。` +
+        `请确认 call_id 是否正确（它来自你之前调用工具时返回的 tool_call_id，或换出清单里的 #短ID），或改用 read_file 读取当前文件。`,
     };
   }
+
+  const hit = hits[0];
+  const content = hit.content;
+  const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
+  const limit = Math.min(Number.isInteger(args.limit) ? args.limit : 4000, 20000);
+  const slice = content.slice(offset, offset + limit);
+  const isFileRead = /^\S.*\s\[\d+-\d+\/\d+\]/.test(content);
+  const ambiguous = hits.length >= 2
+    ? `\n注意：存在多条第 ${wantId} 结尾的调用记录，已返回最近一条(${hit.id})；如需精确请用完整 call_id。`
+    : '';
   return {
-    content: `未找到调用ID ${wantId} 的历史工具结果。` +
-      `请确认 call_id 是否正确（它来自你之前调用工具时返回的 tool_call_id），或改用 read_file 读取当前文件。`,
+    content:
+      `[历史工具结果 · 第${hit.idx + 1}条事件 · 非当前文件/当前状态；文件此后可能已修改]\n` +
+ // §NRF-WO-017 §3.4 诚实标注保存范围：这里返回的是**事件日志里当时保存的那份**内容。
+ // 若当时工具输出被截断（大输出只落了 head + artifact 引用），这里同样是截断版——
+ // 不能把它描述成"原始完整文件"。完整版要按内容里的 artifact 标记另行读取。
+      `[保存范围] 这是当时那次调用写入事件日志的内容；如当时被截断，此处也是截断版（完整版见其 artifact 标记）。\n` +
+      `${isFileRead ? '提示：如需当前文件真实内容，请用 read_file 重新读取。\n' : ''}` +
+      `[${offset}-${offset + slice.length}/${content.length}]\n${slice}` +
+      (offset + slice.length < content.length ? `\n…继续读请用 offset=${offset + slice.length}` : '') +
+      ambiguous,
   };
 }
 

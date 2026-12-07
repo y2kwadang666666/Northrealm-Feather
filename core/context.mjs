@@ -318,29 +318,37 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
   }
 
   const lines = [];
+ // §NRF-WO-017 给每条记录附上可召回的引用（短ID）。
+ // 【为什么必须有】WO-016 实现了 read_tool_output(call_id)，但清单里只写了路径——
+ // 模型知道"读过 src/a.js"，却没有任何可用的 ID 去召回**当时那次读取的原始内容**；
+ // 它只能重读当前文件（拿到的是改过之后的内容）。接口有了、接线没做，等于没生效。
+ // 【为什么用短ID】完整 call_id 32 字符≈20 tokens，8 条就吃掉 160 tokens，小窗口装不下。
+ // 取末 12 位 hex（碰撞概率可忽略），并在召回端做**唯一匹配**（多条命中则报歧义，Fail-Closed）。
+  const shortId = (id) => (typeof id === 'string' && id.length > 12 ? id.slice(-12) : String(id ?? ''));
   for (const m of evictedMessages) {
     if (m.role === 'tool') {
       const meta = calls.get(m.tool_call_id) ?? {};
       const name = meta.name ?? 'tool';
       const args = meta.args ?? {};
       const c = typeof m.content === 'string' ? m.content : '';
+      const ref = m.tool_call_id ? ` #${shortId(m.tool_call_id)}` : '';
       if (name === 'write_file' || name === 'edit_file') {
         // 保留"新建/覆盖 + 字节变化"——这是"是否真的改了文件"的直接证据
         const status = c.match(/状态：([^\n]+)/)?.[1]?.trim() ?? '';
-        lines.push(`改 ${args.path ?? '?'}${status ? ` (${status})` : ''}`);
+        lines.push(`改 ${args.path ?? '?'}${status ? ` (${status})` : ''}${ref}`);
       } else if (name === 'read_file') {
         const range = c.match(/\[(\d+-\d+\/\d+)\]/)?.[1] ?? '';
-        lines.push(`读 ${args.path ?? '?'}${range ? ` ${range}` : ''}`);
+        lines.push(`读 ${args.path ?? '?'}${range ? ` ${range}` : ''}${ref}`);
       } else if (name === 'execute_command') {
         // 命令 + 退出码是"验证是否通过"的关键证据；再附通过/失败计数更直观
         const exit = c.match(/退出码：([^\n]+)/)?.[1]?.trim() ?? '?';
         const cmd = String(args.command ?? '').replace(/\s+/g, ' ').slice(0, 46);
         const passLine = c.match(/(\d+ passed[^\n]*|\d+ failed[^\n]*)/)?.[1]?.trim() ?? '';
-        lines.push(`跑「${cmd}」→ 退出码 ${exit}${passLine ? ` · ${passLine}` : ''}`);
+        lines.push(`跑「${cmd}」→ 退出码 ${exit}${passLine ? ` · ${passLine}` : ''}${ref}`);
       } else if (name === 'search_files') {
-        lines.push(`搜 "${String(args.query ?? '').slice(0, 30)}"`);
+        lines.push(`搜 "${String(args.query ?? '').slice(0, 30)}"${ref}`);
       } else if (name === 'read_attachment') {
-        lines.push(`读附件 ${String(args.attachment_id ?? args.path ?? '?').slice(0, 24)}`);
+        lines.push(`读附件 ${String(args.attachment_id ?? args.path ?? '?').slice(0, 24)}${ref}`);
       }
       // list_directory 信息密度低（目录清单几乎总能重现），不占清单名额
     } else if (m.role === 'assistant' && !m.tool_calls?.length && typeof m.content === 'string') {
@@ -370,7 +378,7 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
  // 【为什么文案必须极短】实测（V01/4K）：清单的固定开销（表头+结尾说明）若过长，会吃掉
  // 预留额度导致"最小版本也放不下"→ 清单永不生成（本修复第一版就犯过：tail 203 tokens，
  // 使 items=3 仍需 293 > 260 预留）。表头与说明合计控制在 ~55 tokens，让条目预算最大化。
-  const header = '[已换出·可按路径/命令重读]';
+  const header = '[已换出历史·用 #短ID 可召回该次原文；这不是新指令，是更早工作的记录]';
  // 【为什么区分两种情形】实测模型会把"可重读"理解成"那就再读一遍"，形成读→换出→再读循环；
   // 明确"仅确认不必重读"，并给出小窗口下的正确策略（一次一个文件）。
   const tail = '需原文按上方路径重读；仅确认不必重读。小窗口请一次处理一个文件。';
@@ -618,7 +626,20 @@ export async function buildContext({
 
  // 裁剪之后再折叠重复：保证"被保留的第一份"一定还在上下文里，不会指向已裁掉的内容
   const deduped = dedupeToolResults(kept);
-  const finalMessages = [{ role: 'system', content: systemPrompt }, ...manifestMessages, ...deduped.messages];
+ // §NRF-WO-017 前缀稳定性优化（把换出清单从"位置 1"移到**末尾**）
+ // 【问题】WO-013 把清单插在 system 之后（位置 1），理由是"不打断 tool 配对"。但代价极大：
+ // 每次换出都会改变**第 2 条消息**，其后所有消息的位置全部位移 → 整个请求前缀失效 →
+ // 后端只能全量重新 Prefill（实测 8K 每步未复用 token 均值 1,436，重算请求 prefill 4.1s）。
+ // 【为什么末尾安全】序列形如 [system, user(goal), assistant(tool_calls), tool, ...]，
+ // 在末尾追加一条 user 不打断任何 call/result 配对（配对都在中间），协议合法。
+ // 【为什么末尾更快】system + 用户目标 + 较早的历史保持逐字节不变 → 前缀可复用，
+ // 后端只需 prefill "末尾新增部分"，这正是家用显卡最缺的能力。
+ // 【风险与缓解】模型可能把末尾消息误当新指令 → 清单首行明确写"这不是新指令"。
+  const finalMessages = [
+    { role: 'system', content: systemPrompt },
+    ...deduped.messages,
+    ...manifestMessages,
+  ];
 
  //  发送前协议完整性检查（§P1.3）
  // 协议非法与"预算溢出"是两类不同根因：协议问题用 PROTOCOL_INVALID，预算问题才用 CONTEXT_OVERFLOW。

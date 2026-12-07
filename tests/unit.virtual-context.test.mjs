@@ -48,10 +48,11 @@ test('K01 换出清单在 4K 预算内真实生成', async () => {
   assert.equal(r.budget.evictionManifest, true, '发生淘汰时必须生成换出清单（曾因额度不足而静默消失）');
   assert.ok(r.budget.manifestItems >= 1, '清单至少 1 条');
   assert.ok(r.budget.manifestTokens <= 260, `清单必须受额度约束，实际 ${r.budget.manifestTokens}`);
-  // 清单必须在最终请求里（作为紧接 system 的辅助 user 消息）
-  const m = r.messages[1];
+  // 清单必须在最终请求里（§WO-017 起位于**末尾**，以保持前部前缀稳定）
+  const m = r.messages[r.messages.length - 1];
   assert.equal(m.role, 'user');
   assert.match(m.content, /已换出/);
+  assert.match(m.content, /不是新指令/, '必须声明这不是新指令（避免模型误当新命令）');
 });
 
 // ── K02：清单过长时保留最小有效引用，且总请求不超窗 ──
@@ -63,7 +64,7 @@ test('K02 超长历史时清单缩减但保留引用，请求不超窗', async (
   });
   assert.ok(r.budget.manifestTokens > 0 && r.budget.manifestTokens <= 260);
   assert.ok(r.budget.finalTotal <= 4096, `最终请求必须不超窗，实际 ${r.budget.finalTotal}`);
-  const txt = r.messages[1].content;
+  const txt = r.messages[r.messages.length - 1].content;
   assert.match(txt, /省略|读 |跑 |改 /, '清单应有条目或省略标记');
 });
 
