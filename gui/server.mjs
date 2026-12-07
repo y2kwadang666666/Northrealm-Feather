@@ -563,6 +563,7 @@ const server = http.createServer(async (req, res) => {
           attachments,
           visionEnabled,
           reasoningEffort,
+          capabilities: activeModelObj?.capabilities,
           config: {
             maxSteps: 12,
             temperature: 0,
@@ -631,16 +632,31 @@ const server = http.createServer(async (req, res) => {
       runningTasks.set(sid, { controller: ctrl, session, task: pausedTask });
 
       // 异步恢复（不阻塞当前 HTTP 响应）
+      // §NRF-WO-010-C 跨进程恢复：重建 session.meta.model + 能力声明
       (async () => {
         try {
           const cfg = resolveModelConfig({});
           const registry = createRegistry();
+          // 重建 model meta（跨进程时 session.meta 可能不完整）
+          if (!session.meta?.model) {
+            session.meta = { model: { baseURL: cfg.baseURL, model: cfg.modelId || cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens } };
+          }
+          // 从配置读取能力声明（保持原任务模型能力）
+          const activeModelObj = (Array.isArray(cfg.models) &&
+            cfg.models.find((m) => m.name === cfg.name)) || null;
+          const caps = activeModelObj?.capabilities;
+          const visionEn = !!(caps?.vision === true || activeModelObj?.vision === true);
+          const rEffort = (caps?.reasoning === true && activeModelObj?.reasoningEffort) ? activeModelObj.reasoningEffort : undefined;
+
           const task = await resumeTask({
             session,
             task: pausedTask,
             registry,
             signal: ctrl.signal,
             onEvent: (e) => broadcastModelEvent(e),
+            capabilities: caps,
+            visionEnabled: visionEn,
+            reasoningEffort: rEffort,
             config: {
               maxSteps: 12,
               temperature: 0,
