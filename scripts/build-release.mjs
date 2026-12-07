@@ -54,8 +54,27 @@ function sha256File(file) {
 }
 
 function gitHead() {
-  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : 'unknown';
+  // 优先直读 .git 元数据：spawnSync('git') 在受限 PATH 下可能不可用，
+  // 曾导致清单里 gitHead=unknown，发行包失去可溯源提交号。
+  try {
+    const gitDir = path.join(repoRoot, '.git');
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    if (head.startsWith('ref:')) {
+      const ref = head.slice(4).trim();
+      const refFile = path.join(gitDir, ref);
+      if (fs.existsSync(refFile)) return fs.readFileSync(refFile, 'utf8').trim();
+      const packed = path.join(gitDir, 'packed-refs');
+      if (fs.existsSync(packed)) {
+        const hit = fs.readFileSync(packed, 'utf8').split('\n')
+          .find((l) => l.endsWith(' ' + ref));
+        if (hit) return hit.split(' ')[0].trim();
+      }
+      return 'unknown';
+    }
+    return head; // detached HEAD 时 HEAD 本身就是提交号
+  } catch {
+    return 'unknown';
+  }
 }
 
 //  0. 预检
@@ -122,9 +141,11 @@ fs.writeFileSync(
 );
 
 step('复制启动脚本与提示');
-// 运行支持组件：启动 / 停止 / 诊断。新增脚本必须同时加入 release/ 与这里，
-// 否则发行包里缺少该组件（Stop-GUI 曾因未登记而未随包发布）。
-for (const f of ['Start.cmd', 'Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
+// 运行支持组件：启动 GUI / 停止 / 诊断。
+// 已移除 Start.cmd（交互式 CLI）：普通用户双击会进入终端 REPL，易困惑；
+// CLI 仍可用内置运行时直接调用 app/cli/main.mjs（见 README 进阶说明）。
+// 新增脚本必须同时加入 release/ 与这里，否则发行包里缺少该组件。
+for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
   const src = path.join(repoRoot, 'release', f);
   if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
   fs.copyFileSync(src, path.join(outDir, f));
@@ -231,11 +252,15 @@ await check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
   return 'source=portable-marker（未设 FEATHER_HOME，从 cwd=C:\\Windows 启动）';
 });
 
-await check('Start.cmd 经 cmd.exe 真实启动', () => {
-  const r = spawnSync('cmd', ['/c', path.join(outDir, 'Start.cmd'), '--version'], {
+await check('cmd.exe 下内置运行时真实启动且中文正常', () => {
+  // 原用例通过 Start.cmd 验证；Start.cmd 已移除（交互式 CLI 对普通用户无意义）。
+  // 改为经 cmd.exe 调用内置运行时，验证同一链路：批处理 + 代码页 65001 + 中文不乱码。
+  // 注意：命令串必须全 ASCII（用相对路径 + cwd），否则中文绝对路径会被 cmd 按
+  // ANSI 代码页解析成乱码，报"不是内部或外部命令"。
+  const r = spawnSync('cmd', ['/c', 'chcp 65001 >nul && runtime\\node\\node.exe app\\cli\\main.mjs --version'], {
     encoding: 'utf8',
     env: cleanEnv,
-    cwd: 'C:\\Windows',
+    cwd: outDir,
   });
   if (r.status !== 0) throw new Error(`退出码 ${r.status}: ${(r.stderr || r.stdout || '').slice(0, 200)}`);
   const text = `${r.stdout || ''}`;
@@ -252,7 +277,8 @@ await check('数据目录跟随程序而非 cwd', () => {
   });
   const expect = path.join(outDir, 'data');
   if (!r.stdout.includes(expect)) throw new Error(`数据目录不是 ${expect}`);
-  return expect;
+  // 清单里只记录相对路径（data/），不写入构建机盘符，保证清单可移植。
+  return 'data/（跟随程序根，非 cwd）';
 });
 
 //
@@ -300,11 +326,12 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
     runtime: {
       kind: 'bundled-node',
       version: nodeVer,
-      source: nodeBin,
+      // 只记录包内相对位置与校验和，不写构建机绝对路径（清单需可移植、不泄露机器信息）。
+      source: 'runtime/node/node.exe',
       sha256: nodeSha,
       license: 'MIT',
     },
-    entry: { start: 'Start.cmd', gui: 'Start-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
+    entry: { gui: 'Start-GUI.cmd', stop: 'Stop-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
     homeMarker: 'Northrealm-Feather.portable',
     files: stats.files,
     bytes: stats.bytes,
