@@ -1,7 +1,7 @@
 /**
  * 【做什么】执行可靠性与续作的自动化测试：取消杀进程树、取消不误报成功、续作拒绝未知副作用、i18n 完整性。
- * 【为什么存在】WO-002 的 P2 / P3 要求"取消端到端"和"未知副作用禁止自动续作"必须有证据，
- *   而不是靠"代码看起来对"。这里用真实子进程 PID 存活检测来证明进程树真的被回收。
+ * 【为什么存在】 的 P2 / P3 要求"取消端到端"和"未知副作用禁止自动续作"必须有证据，
+ * 而不是靠"代码看起来对"。这里用真实子进程 PID 存活检测来证明进程树真的被回收。
  * 【如何实现】真实 spawn 一个会写自身 PID 的长驻 node 进程 → 取消 → 断言 OUTCOME_UNKNOWN 且 PID 已消失。
  * 【与谁关联】tools/registry、tools/terminal、runtime/paths、storage/session、core/loop、core/i18n。
  * 【重要声明】这是真实进程测试（不是模拟），但它不替代真实模型任务验收。
@@ -54,7 +54,7 @@ test('取消 execute_command 会真的回收进程树（不是只标记状态）
   registerTerminalTools(registry);
 
   const ac = new AbortController();
-  // 子进程先把自己的 PID 写盘，然后长驻 —— 这样我们能证明它真的活着、也真的死了
+ // 子进程先把自己的 PID 写盘，然后长驻 —— 这样我们能证明它真的活着、也真的死了
   const script = "node -e \"require('fs').writeFileSync('pid.txt',String(process.pid));setInterval(()=>{},1000)\"";
   const call = {
     id: 'call_cancel_1',
@@ -65,7 +65,7 @@ test('取消 execute_command 会真的回收进程树（不是只标记状态）
 
   const promise = registry.execute(call, { workspace: guard, signal: ac.signal });
 
-  // 等子进程启动并把 PID 写出来
+ // 等子进程启动并把 PID 写出来
   const pidFile = path.join(ws, 'pid.txt');
   const started = await waitFor(() => fs.existsSync(pidFile), { timeoutMs: 8000 });
   assert.equal(started, true, '子进程应已启动并写出 pid.txt');
@@ -73,15 +73,15 @@ test('取消 execute_command 会真的回收进程树（不是只标记状态）
   assert.ok(childPid > 0, 'pid 应为正整数');
   assert.equal(pidAlive(childPid), true, '取消前子进程必须存活（否则测试无意义）');
 
-  // 真正的取消
+ // 真正的取消
   ac.abort();
   const r = await promise;
 
-  // 1) 语义：副作用工具被取消 → OUTCOME_UNKNOWN，绝不能是 COMPLETED
+ // 1) 语义：副作用工具被取消 → OUTCOME_UNKNOWN，绝不能是 COMPLETED
   assert.equal(r.outcome, 'OUTCOME_UNKNOWN', `取消后应为 OUTCOME_UNKNOWN，实际 ${r.outcome}`);
   assert.match(r.content, /取消|未知/, '结果里必须说明可能已产生部分副作用');
 
-  // 2) 事实：进程真的没了（这才是 D1 修复的证据）
+ // 2) 事实：进程真的没了（这才是 D1 修复的证据）
   const died = await waitFor(() => !pidAlive(childPid), { timeoutMs: 6000 });
   assert.equal(died, true, `进程 ${childPid} 在取消后仍然存活 —— 进程树未被回收`);
 
@@ -113,7 +113,7 @@ test('续作：存在悬挂工具调用（有 call 无 result）时拒绝，状�
   const store = createSessionStore(dataDir);
   const session = store.create({ workspace: ws, model: { baseURL: 'http://127.0.0.1:1/v1', model: 'm', contextWindow: 8192 } });
 
-  // 手工构造一个"已经发出 tool.call 但结果没落盘"的现场（模拟进程在结算前被杀）
+ // 手工构造一个"已经发出 tool.call 但结果没落盘"的现场（模拟进程在结算前被杀）
   session.events.append('task.created', {
     task: {
       id: 'task_dangling', sessionId: session.id, goal: '删掉一个重要文件',
@@ -150,7 +150,7 @@ test('续作：存在悬挂工具调用（有 call 无 result）时拒绝，状�
 
   const { events } = reopened.events.readAll();
   assert.ok(events.some((e) => e.type === 'resume.refused'), '必须落下 resume.refused 事件');
-  // 关键：绝不能出现第二次同样的工具调用
+ // 关键：绝不能出现第二次同样的工具调用
   const calls = events.filter((e) => e.type === 'tool.call');
   assert.equal(calls.length, 1, '拒绝续作时不得重放任何工具调用');
 
@@ -186,7 +186,7 @@ test('i18n：中英双语键集合一致，缺键不得抛异常', () => {
   const zh = createI18n('zh');
   const en = createI18n('en');
 
-  // 抽样关键键必须两种语言都有且不同（证明真的翻译了，不是复制）
+ // 抽样关键键必须两种语言都有且不同（证明真的翻译了，不是复制）
   for (const k of ['help.usage', 'state.COMPLETED', 'doctor.home', 'run.summary', 'resume.notFound']) {
     assert.notEqual(zh.t(k), k, `zh 缺键: ${k}`);
     assert.notEqual(en.t(k), k, `en 缺键: ${k}`);
@@ -194,22 +194,22 @@ test('i18n：中英双语键集合一致，缺键不得抛异常', () => {
   assert.equal(zh.t('state.COMPLETED'), '已完成');
   assert.equal(en.t('state.COMPLETED'), 'completed');
 
-  // 占位符插值
+ // 占位符插值
   assert.equal(zh.t('run.step', { n: 3 }), '第 3 步');
   assert.equal(en.t('run.step', { n: 3 }), 'step 3');
 
-  // 未知键回退为键名本身，绝不抛
+ // 未知键回退为键名本身，绝不抛
   assert.equal(zh.t('no.such.key'), 'no.such.key');
 
-  // 语言判定不得返回未支持的值
+ // 语言判定不得返回未支持的值
   assert.ok(LANGS.includes(detectLang('en')));
   assert.ok(LANGS.includes(detectLang('zh')));
   assert.ok(LANGS.includes(detectLang()));
 });
 
-// ─────────────────────────────────────────────────────────────
+//
 // 命令权限策略 + 超时进程树回收
-// ─────────────────────────────────────────────────────────────
+//
 
 test('权限策略：危险命令被拒绝，且绝不 spawn（Fail-Closed）', async () => {
   const ws = tmpWs('policy');

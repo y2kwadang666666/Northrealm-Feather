@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * 【做什么】把被 gitignore 的内部研发资料（能力台账/军规/审计/工作令）复制到本地备份目录，
- *   防止"未纳入公开仓库 = 研发约束可能丢失"。
- * 【为什么存在】NRF-WO-004 §P0.3 要求：检查被 gitignore 的内部军规、能力台账和审计文档
- *   是否具有可靠的本地保存及备份机制。此前这些资料只有单份、且 gitignore 后不在版本控制内，
- *   一旦误删即永久丢失。
+ * 【做什么】把被 gitignore 的内部研发资料（能力台账/军规/审计/设计决策）复制到本地备份目录，
+ * 防止"未纳入公开仓库 = 研发约束可能丢失"。
+ * 【为什么存在】 §P0.3 要求：检查被 gitignore 的内部军规、能力台账和审计文档
+ * 是否具有可靠的本地保存及备份机制。此前这些资料只有单份、且 gitignore 后不在版本控制内，
+ * 一旦误删即永久丢失。
  * 【如何实现】纯 Node 内置 fs 递归复制（不用 fs.cpSync：本机会让它静默杀进程，见 scripts/lib/fsx.mjs）。
- *   源 = docs/FEATURES.md + docs/internal/ + docs/audits/ + 工作用/；
- *   目标 = 工作用/内部资料备份/<YYYY-MM-DD-HHmmss>/（保留多份快照，只增不删）。
+ * 源 = docs/FEATURES.md + docs/internal/ + docs/audits/ + 工作用/；
+ * 目标 = 工作用/内部资料备份/<YYYY-MM-DD-HHmmss>/（保留多份快照，只增不删）。
  * 【与谁关联】scripts/lib/fsx.mjs（copyDir）。备份目录位于"工作用/"下，该目录本身 gitignore，
- *   绝不进入公开仓库；也不做任何远程/网盘同步（那会违反"研发方法不公开"边界）。
+ * 绝不进入公开仓库；也不做任何远程/网盘同步（那会违反"研发方法不公开"边界）。
  * 【不可破坏的约定】只做只读复制，从不修改源文件；备份失败必须报错而非静默跳过。
  *
  * 用法：node scripts/backup-internal.mjs
@@ -27,8 +27,8 @@ const dest = path.join(backupRoot, stamp);
 
 /**
  * 要备份的相对路径（文件 + 目录），与 .gitignore 中标注"内部资料"的项一致。
- * 【注意】"工作用/"是发起人自行管理的目录，可能含大文件（模型/素材/二进制），
- *   只递归其中的文本资料（.txt/.md/.json），且必须排除"内部资料备份"自身（避免自引用膨胀）。
+ * 【注意】"工作用/"是项目负责人自行管理的目录，可能含大文件（模型/素材/二进制），
+ * 只递归其中的文本资料（.txt/.md/.json），且必须排除"内部资料备份"自身（避免自引用膨胀）。
  */
 const TEXT_EXTS = new Set(['.txt', '.md', '.json']);
 const BACKUP_DIR = path.join('工作用', '内部资料备份');
@@ -77,7 +77,7 @@ for (const d of ['internal', 'audits']) {
   copiedFiles += listFiles(src).length;
 }
 
-// 3) 发起人工作用目录：仅文本资料
+// 3) 项目负责人工作用目录：仅文本资料
 const workSrc = path.join(repoRoot, '工作用');
 if (fs.existsSync(workSrc)) {
   copiedFiles += copyTextTree(workSrc, path.join(dest, '工作用'));

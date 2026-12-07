@@ -4,8 +4,8 @@
  * 【如何实现】同步追加写（单进程场景，简单可靠）；读取时跳过损坏行并在结果中报告坏行数。
  * 【与谁关联】storage/session 创建它；core/loop 与 tools 往里写；CLI 的 log/replay 读它。
  * 【不可破坏的约定】
- *   - 只追加，绝不改写历史行（恢复的正确性依赖此不变量）。
- *   - 单行必须自包含合法 JSON；写失败必须抛错，不得静默丢弃事件。
+ * - 只追加，绝不改写历史行（恢复的正确性依赖此不变量）。
+ * - 单行必须自包含合法 JSON；写失败必须抛错，不得静默丢弃事件。
  */
 
 import fs from 'node:fs';
@@ -17,14 +17,14 @@ export function createEventStore(filePath) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
 
   let seq = 0;
-  // 续写时从已有行恢复 seq，避免重启后序号重复
+ // 续写时从已有行恢复 seq，避免重启后序号重复
   if (fs.existsSync(file)) {
     const txt = fs.readFileSync(file, 'utf8');
     const lines = txt.split('\n').filter(Boolean);
     seq = lines.length;
   }
 
-  /** 追加一个事件 */
+ /** 追加一个事件 */
   function append(type, data = {}) {
     seq += 1;
     const event = { seq, ts: new Date().toISOString(), type, data };
@@ -42,7 +42,7 @@ export function createEventStore(filePath) {
     return event;
   }
 
-  /** 读取全部事件（坏行计入 badLines，不阻断） */
+ /** 读取全部事件（坏行计入 badLines，不阻断） */
   function readAll() {
     if (!fs.existsSync(file)) return { events: [], badLines: 0 };
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);

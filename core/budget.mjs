@@ -3,22 +3,22 @@
  * 【为什么存在】注意力控制的地基。没有预算就无法判断"能不能发这个请求"，没有裁剪就会撞上下文溢出。
  * 【如何实现】全部纯函数、无 I/O、无随机。
  *
- * 【NRF-WO-006 §P9.1 估算校准】
- *   旧实现一律 chars/4，文档自称"保守"，但实测（qwen38-27b-vllm-8093 后端）证明它对
- *   中文/JSON/长数字/文件路径**系统性低估 45%~78%**：
- *     中文段落 chars/4=23 vs 实测61（-62%）；JSON 30 vs 65（-54%）；
- *     长数字 23 vs 103（-78%）；文件路径 27 vs 52（-48%）。
- *   低估是**安全反方向**的：预算闸门以为放得下，真实后端可能溢出 → 小窗口场景撞墙。
- *   现改为**分内容类型的保守估算**：CJK/数字/标点等"token 密度高"的内容用更低
- *   chars/token 比（即估算出更多 token），英文等"密度低"的用 chars/4，整体**偏保守（宁多勿少）**，
- *   保证预算闸门只在"估算都放得下"时才放行 → 真实后端几乎不会溢出。
- *   仍标注 TokenSource.ESTIMATED（是估算不是实测），绝不把估算当测量。
+ * 【 §P9.1 估算校准】
+ * 旧实现一律 chars/4，文档自称"保守"，但实测（qwen38-27b-vllm-8093 后端）证明它对
+ * 中文/JSON/长数字/文件路径**系统性低估 45%~78%**：
+ * 中文段落 chars/4=23 vs 实测61（-62%）；JSON 30 vs 65（-54%）；
+ * 长数字 23 vs 103（-78%）；文件路径 27 vs 52（-48%）。
+ * 低估是**安全反方向**的：预算闸门以为放得下，真实后端可能溢出 → 小窗口场景撞墙。
+ * 现改为**分内容类型的保守估算**：CJK/数字/标点等"token 密度高"的内容用更低
+ * chars/token 比（即估算出更多 token），英文等"密度低"的用 chars/4，整体**偏保守（宁多勿少）**，
+ * 保证预算闸门只在"估算都放得下"时才放行 → 真实后端几乎不会溢出。
+ * 仍标注 TokenSource.ESTIMATED（是估算不是实测），绝不把估算当测量。
  *
  * 【与谁关联】core/context 调用 computeBudget/planTrim/planValueTrim；core/loop 用其判断是否可发请求。
  * 【不可破坏的约定】
- *   - 估算必须**偏保守（over-estimate）**，不得为"看起来够"而低估（§P9.1 安全方向）。
- *   - 输出预留与安全余量必须随窗口缩放（禁止只适合大窗口的固定预留）。
- *   - 裁剪不得破坏 tool_call / tool_result 配对，不得删除用户原始目标。
+ * - 估算必须**偏保守（over-estimate）**，不得为"看起来够"而低估（§P9.1 安全方向）。
+ * - 输出预留与安全余量必须随窗口缩放（禁止只适合大窗口的固定预留）。
+ * - 裁剪不得破坏 tool_call / tool_result 配对，不得删除用户原始目标。
  */
 
 import { FeatherError, ErrorCode, TokenSource } from './contracts.mjs';
@@ -28,10 +28,10 @@ export const CHARS_PER_TOKEN = 4;
 
 // 分内容类型的 chars/token 比（**偏小 = 估算出更多 token = 保守**）。
 // 依据 §P9.1 实测（qwen38 tokenizer 比通用 BPE 对 CJK/数字/路径更"碎"）：
-//   - CJK（中日韩汉字/全角标点）：实测约 1.5~2 chars/token → 用 1.5（保守偏多）
-//   - 连续数字/长数字串：实测可达 ~1 char/token → 用 1.5（保守偏多）
-//   - 路径/JSON/符号密集：用 2（保守偏多）
-//   - 其余（英文为主）：用 4（实测略低估，但英文是少数且方向安全）
+// - CJK（中日韩汉字/全角标点）：实测约 1.5~2 chars/token → 用 1.5（保守偏多）
+// - 连续数字/长数字串：实测可达 ~1 char/token → 用 1.5（保守偏多）
+// - 路径/JSON/符号密集：用 2（保守偏多）
+// - 其余（英文为主）：用 4（实测略低估，但英文是少数且方向安全）
 const CJK_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 const NUM_RUN_RE = /\d+/g;
 
@@ -41,22 +41,22 @@ export function estimateText(text) {
     return { tokens: 0, source: TokenSource.ESTIMATED };
   }
   const s = text;
-  // 统计各类字符数
+ // 统计各类字符数
   let cjk = 0;
   for (let i = 0; i < s.length; i++) {
     if (CJK_RE.test(s[i])) cjk += 1;
   }
-  // 连续数字串长度（长数字 token 密度高）
+ // 连续数字串长度（长数字 token 密度高）
   let digits = 0;
   const runs = s.match(NUM_RUN_RE) ?? [];
   for (const r of runs) digits += r.length;
 
   const rest = s.length - cjk - digits; // 英文/空格/一般符号
-  // 保守加权（§P9.1 实测校准 + 安全方向）：
-  //   CJK 1.0 chars/token、数字 1.0 chars/token、JSON/路径/符号密集（rest 里的非字母）1.5、纯英文 4。
-  // 实测：中文≈1.7/char→token 密度高；JSON/路径/长数字 token 数远超 chars/4。
-  // 为"宁多勿少"，这里对 CJK/数字用 1.0（即每个字符估 1 token），对 rest 再细分：
-  //   rest 中的标点/符号/花括号/引号等"结构字符"用 1.5，字母数字外的空白用 4。
+ // 保守加权（§P9.1 实测校准 + 安全方向）：
+ // CJK 1.0 chars/token、数字 1.0 chars/token、JSON/路径/符号密集（rest 里的非字母）1.5、纯英文 4。
+ // 实测：中文≈1.7/char→token 密度高；JSON/路径/长数字 token 数远超 chars/4。
+ // 为"宁多勿少"，这里对 CJK/数字用 1.0（即每个字符估 1 token），对 rest 再细分：
+ // rest 中的标点/符号/花括号/引号等"结构字符"用 1.5，字母数字外的空白用 4。
   let struct = 0;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
@@ -70,7 +70,7 @@ export function estimateText(text) {
     Math.ceil(digits / 1.0) +       // 数字：每字符 1 token（保守，长数字极碎）
     Math.ceil(struct / 1.5) +       // 结构符号：1.5 chars/token
     Math.ceil(letters / CHARS_PER_TOKEN); // 英文/空白：4 chars/token
-  // 全局安全系数 1.15：保证"估算 ≥ 实测"的偏保守方向，小窗口安全余量
+ // 全局安全系数 1.15：保证"估算 ≥ 实测"的偏保守方向，小窗口安全余量
   return { tokens: Math.ceil(tokens * 1.15), source: TokenSource.ESTIMATED };
 }
 
@@ -81,7 +81,7 @@ export function estimateMessage(msg) {
   else if (msg.content) est += estimateText(JSON.stringify(msg.content)).tokens;
   if (Array.isArray(msg.tool_calls)) {
     for (const tc of msg.tool_calls) {
-      // 工具调用结构本身有额外开销（name + JSON arguments + 协议标记），保守用 JSON 序列化
+ // 工具调用结构本身有额外开销（name + JSON arguments + 协议标记），保守用 JSON 序列化
       est += estimateText(JSON.stringify({ name: tc?.function?.name, args: tc?.function?.arguments })).tokens;
     }
   }
@@ -108,10 +108,10 @@ export function estimateTools(tools) {
 /**
  * 动态预算（V1.0 §4.3.5：W >= S + T + G + H + A + R + M）
  * @param {object} o
- * @param {number} o.window        模型实际可用窗口
- * @param {number} o.systemTokens  S
- * @param {number} o.toolsTokens   T
- * @param {number} o.goalTokens    G
+ * @param {number} o.window 模型实际可用窗口
+ * @param {number} o.systemTokens S
+ * @param {number} o.toolsTokens T
+ * @param {number} o.goalTokens G
  * @param {number} o.historyTokens H（历史+活跃工作，未裁剪时）
  * @param {number} [o.maxOutputTokens] 期望输出上限
  * @param {number} [o.outputRatio=0.10] 输出预留占窗口比例
@@ -153,7 +153,7 @@ export function computeBudget({
     safety,
     available,
     fits: available >= 0,
-    // 历史可用额度（不再裁剪时能容纳的历史上限）
+ // 历史可用额度（不再裁剪时能容纳的历史上限）
     historyBudget: Math.max(0, window - fixed),
   };
 }
@@ -196,11 +196,11 @@ export function planTrim({ messages, historyBudget }) {
   const units = groupUnits(messages);
   const protectedIdx = new Set();
 
-  // 保护 system 与**所有 user 消息**（NRF-WO-005 §P5.1/§P6.2 正确性修复）。
-  // 【为什么保护所有 user】用户在任务中追加/修改的约束是必须保留的受保护信息。
-  //   此前只保护第一条 user，trim 兜底会删掉后续约束 → 长任务中丢失用户真实意图（P5.1 缺口）。
-  //   保护所有 user 后，若约束很多导致"删光工具轮仍超预算"，则触发语义压缩（§P6.2），
-  //   而不是删除用户约束。
+ // 保护 system 与**所有 user 消息**（ §P5.1/§P6.2 正确性修复）。
+ // 【为什么保护所有 user】用户在任务中追加/修改的约束是必须保留的受保护信息。
+ // 此前只保护第一条 user，trim 兜底会删掉后续约束 → 长任务中丢失用户真实意图（P5.1 缺口）。
+ // 保护所有 user 后，若约束很多导致"删光工具轮仍超预算"，则触发语义压缩（§P6.2），
+ // 而不是删除用户约束。
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     const head = u.messages[0];
@@ -214,7 +214,7 @@ export function planTrim({ messages, historyBudget }) {
     return { messages, dropped: 0, droppedTokens: 0, overflow: false };
   }
 
-  // 从"最旧的、非保护"单元开始淘汰
+ // 从"最旧的、非保护"单元开始淘汰
   const droppedIdx = new Set();
   for (let i = 0; i < units.length && total > historyBudget; i++) {
     if (protectedIdx.has(i)) continue;
@@ -235,22 +235,22 @@ export function planTrim({ messages, historyBudget }) {
     messages: kept,
     dropped: droppedIdx.size,
     droppedTokens,
-    // 即使淘汰掉全部非保护单元仍超预算 → 无法安全构建
+ // 即使淘汰掉全部非保护单元仍超预算 → 无法安全构建
     overflow: total > historyBudget,
   };
 }
 
 /**
- * 【NRF-WO-006 §P6 信息价值裁剪】与 planTrim 不同：不盲目从"最旧"删，
+ * 【 §P6 信息价值裁剪】与 planTrim 不同：不盲目从"最旧"删，
  * 而是按调用方给定的 evictOrder（可退出单元的索引序列，低价值在前）优先淘汰低价值信息。
  * 保护单元（system/user）永不淘汰，且不在 evictOrder 中出现。
  *
  * 预算恒等式不变：只删可退出单元，token 总量与 planTrim 相同，仅"删哪些"按价值重排。
  *
  * @param {object} o
- * @param {Array} o.messages        全部消息
+ * @param {Array} o.messages 全部消息
  * @param {number} o.historyBudget 历史可用 token 预算
- * @param {Array<number>} o.evictOrder  可退出单元索引，按"应淘汰优先级"排序（先删的在前）
+ * @param {Array<number>} o.evictOrder 可退出单元索引，按"应淘汰优先级"排序（先删的在前）
  * @returns {{ messages: Array, dropped: number, droppedTokens: number, overflow: boolean }}
  */
 export function planValueTrim({ messages, historyBudget, evictOrder }) {
@@ -268,7 +268,7 @@ export function planValueTrim({ messages, historyBudget, evictOrder }) {
     return { messages, dropped: 0, droppedTokens: 0, overflow: false };
   }
 
-  // 按 evictOrder 顺序淘汰（跳过保护单元与已在 keep 的——这里 evictOrder 已是可退出单元）
+ // 按 evictOrder 顺序淘汰（跳过保护单元与已在 keep 的——这里 evictOrder 已是可退出单元）
   const droppedIdx = new Set();
   for (const i of evictOrder) {
     if (total <= historyBudget) break;
@@ -276,7 +276,7 @@ export function planValueTrim({ messages, historyBudget, evictOrder }) {
     droppedIdx.add(i);
     total -= unitTokens[i];
   }
-  // 若按价值序删光仍不够（P+K>B 极端），回退：从最旧非保护继续删（与 planTrim 一致的安全兜底）
+ // 若按价值序删光仍不够（P+K>B 极端），回退：从最旧非保护继续删（与 planTrim 一致的安全兜底）
   if (total > historyBudget) {
     for (let i = 0; i < n && total > historyBudget; i++) {
       if (protectedIdx.has(i) || droppedIdx.has(i)) continue;

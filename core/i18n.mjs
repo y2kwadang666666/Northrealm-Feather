@@ -1,20 +1,20 @@
 /**
  * 【做什么】中英文双语 UI 文案层：CLI 所有面向用户的文字都从这里取，不散落在代码里。
- * 【为什么存在】总工要求"支持中英文 UI 版本"。若文案硬编码在 CLI 各处，加语言就等于重写 CLI；
- *   集中成字典后，新增语言只是加一份表，不改任何逻辑。
+ * 【为什么存在】项目负责人要求"支持中英文 UI 版本"。若文案硬编码在 CLI 各处，加语言就等于重写 CLI；
+ * 集中成字典后，新增语言只是加一份表，不改任何逻辑。
  * 【如何实现】
- *   - 语言判定优先级：FEATHER_LANG 环境变量 > 配置文件 language > 系统区域自动判定 > zh
- *   - 字典是纯数据（zh / en 两份），键名扁平化，值支持 {name} 占位符插值。
- *   - 零依赖：系统语言判定用内置 Intl，不引第三方包。
+ * - 语言判定优先级：FEATHER_LANG 环境变量 > 配置文件 language > 系统区域自动判定 > zh
+ * - 字典是纯数据（zh / en 两份），键名扁平化，值支持 {name} 占位符插值。
+ * - 零依赖：系统语言判定用内置 Intl，不引第三方包。
  * 【与谁关联】被 cli/main.mjs 全面使用；被 runtime/appRoot 无关；不参与模型请求（模型侧文案是英文/中文工具描述，另有约定）。
  * 【不可破坏的约定】
- *   - 缺键必须回退到 zh，再回退到键名本身，绝不抛异常（UI 文案缺失不得让程序崩）。
- *   - 新增语言不得改变任何控制流；语言只影响展示。
- *   - 不得在字典里放任何密钥、本机路径或个人信息。
+ * - 缺键必须回退到 zh，再回退到键名本身，绝不抛异常（UI 文案缺失不得让程序崩）。
+ * - 新增语言不得改变任何控制流；语言只影响展示。
+ * - 不得在字典里放任何密钥、本机路径或个人信息。
  */
 
 const ZH = {
-  // ── 通用
+ //  通用
   'app.name': '北境灵羽 · Feather Agent',
   'common.yes': '是',
   'common.no': '否',
@@ -23,7 +23,7 @@ const ZH = {
   'common.configured': '已配置（不显示）',
   'common.dash': '—',
 
-  // ── 帮助
+ //  帮助
   'help.usage': '用法:',
   'help.run': '  feather run "<任务>" [--max-steps 12] [--workspace DIR] [--session ID]',
   'help.resume': '  feather resume <taskId>      续作被中断的任务（副作用未知时拒绝）',
@@ -37,7 +37,7 @@ const ZH = {
   'help.lang': '  界面语言: --lang zh|en（或 FEATHER_LANG，默认跟随系统）',
   'help.config': '配置: config/feather.json 或 FEATHER_BASE / FEATHER_MODEL / FEATHER_KEY',
 
-  // ── 配置与错误
+ //  配置与错误
   'err.configParse': '配置解析失败 {path}: {msg}',
   'err.noModel': '缺少模型名。请在 config/feather.json 设置 "model"，或用 --model / FEATHER_MODEL 指定。',
   'err.configPath': '配置文件位置: {path}{suffix}',
@@ -51,7 +51,7 @@ const ZH = {
   'fatal.title': '致命错误',
   'fatal.logged': '诊断日志已写入: {path}',
 
-  // ── 任务状态
+ //  任务状态
   'state.READY': '待执行',
   'state.RUNNING': '执行中',
   'state.WAITING': '等待',
@@ -60,7 +60,7 @@ const ZH = {
   'state.CANCELLED': '已取消',
   'state.INTERRUPTED': '已中断',
 
-  // ── 运行渲染
+ //  运行渲染
   'run.header': '会话={session}  模型={model}  窗口={window}  步数上限={maxSteps}',
   'run.step': '第 {n} 步',
   'run.toolCall': '调用 {name}',
@@ -76,7 +76,7 @@ const ZH = {
   'run.logLine': '日志: feather log {id}',
   'run.interruptedHint': '该任务被中断，可执行 feather resume {taskId} 续作',
 
-  // ── 交互模式
+ //  交互模式
   'chat.header': '北境灵羽 {version} · 会话={session}',
   'chat.modelLine': '模型={model}  窗口={window}',
   'chat.tips': '直接输入任务；/exit 退出；/session 查看会话；/lang 切换中英文',
@@ -85,7 +85,7 @@ const ZH = {
   'chat.saved': '会话已保存: {id}',
   'chat.langSwitched': '界面语言已切换为中文',
 
-  // ── 会话列表与日志
+ //  会话列表与日志
   'sessions.empty': '暂无会话',
   'sessions.header': '共 {n} 个会话（最新在前）',
   'log.badLines': '有 {n} 行损坏（已跳过）',
@@ -93,7 +93,7 @@ const ZH = {
   'log.recovered': '（曾为 {from}，已标记中断）',
   'log.empty': '该会话没有事件',
 
-  // ── 诊断
+ //  诊断
   'doctor.home': '程序根: {path}  (来源: {source})',
   'doctor.config': '配置: {path}{suffix}',
   'doctor.configMissing': '（不存在，使用默认/环境变量）',
@@ -113,7 +113,7 @@ const ZH = {
   'doctor.modelOfflineHint': '  → 灵羽本体仍可正常使用：历史会话、配置、日志均不依赖模型服务。',
   'doctor.modelEmptyHint': '  提示: config/feather.json 里还没有设置 model；把它改成 "model": "{model}" 即可开始使用。',
 
-  // ── 续作
+ //  续作
   'resume.notFound': '找不到任务: {id}',
   'resume.needVerify': '该任务存在副作用未知的工具调用（{tool}），为防止重复执行，已拒绝自动续作。',
   'resume.needVerifyHint': '请先人工核验该工具的真实结果，再决定是否继续。',
@@ -239,7 +239,7 @@ export function detectLang(fromConfig) {
     if (loc.startsWith('zh')) return 'zh';
     if (loc) return 'en';
   } catch {
-    /* Intl 不可用 → 落回 zh */
+ /* Intl 不可用 → 落回 zh */
   }
   return 'zh';
 }
@@ -247,7 +247,7 @@ export function detectLang(fromConfig) {
 /**
  * 创建翻译器。
  * 【返回可调用函数】既支持 t('key') 直接调用，也保留 t.t('key') 与 t.lang 两种访问方式。
- *   这样 CLI 里可以写 t('x')，测试里可以写 i18n.t('x')，不会因为风格不同而崩。
+ * 这样 CLI 里可以写 t('x')，测试里可以写 i18n.t('x')，不会因为风格不同而崩。
  * @param {'zh'|'en'} lang
  */
 export function createI18n(lang) {

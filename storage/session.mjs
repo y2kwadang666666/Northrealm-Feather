@@ -2,14 +2,14 @@
  * 【做什么】会话持久化：目录结构、meta、事件流、消息重建、任务状态恢复。
  * 【为什么存在】P7 要求状态与上下文分离。进程退出后，任务真实状态必须还能从磁盘读回来。
  * 【如何实现】
- *   - 每个会话一个目录：<dataDir>/sessions/<id>/{meta.json, events.jsonl}；artifact 在 <dataDir>/artifacts/<id>/。
- *   - 消息与任务状态全部由 events.jsonl 派生（事件是唯一真相）。
- *   - openSession 时重放事件，得到 messages 与最近任务状态；若有未结束的 RUNNING 任务则标记 INTERRUPTED。
+ * - 每个会话一个目录：<dataDir>/sessions/<id>/{meta.json, events.jsonl}；artifact 在 <dataDir>/artifacts/<id>/。
+ * - 消息与任务状态全部由 events.jsonl 派生（事件是唯一真相）。
+ * - openSession 时重放事件，得到 messages 与最近任务状态；若有未结束的 RUNNING 任务则标记 INTERRUPTED。
  * 【与谁关联】被 core/loop 与 cli 调用；依赖 core/events。
  * 【不可破坏的约定】
- *   - 不写入任何凭据到 meta。
- *   - 崩溃后不得把"上次 RUNNING"当成还在运行（必须标 INTERRUPTED）。
- *   - 消息顺序必须与事件顺序一致。
+ * - 不写入任何凭据到 meta。
+ * - 崩溃后不得把"上次 RUNNING"当成还在运行（必须标 INTERRUPTED）。
+ * - 消息顺序必须与事件顺序一致。
  */
 
 import fs from 'node:fs';
@@ -34,9 +34,9 @@ export function createSessionStore(dataDir) {
   fs.mkdirSync(sessionsDir, { recursive: true });
   fs.mkdirSync(artifactsRoot, { recursive: true });
 
-  // NRF-WO-009-C：会话标题缓存（按 events.jsonl 的 mtime+size 失效）
+ // ：会话标题缓存（按 events.jsonl 的 mtime+size 失效）
   const titleCache = new Map();
-  // NRF-WO-009-C：状态快照缓存（避免状态面板轮询时反复全量重放事件）
+ // ：状态快照缓存（避免状态面板轮询时反复全量重放事件）
   const statusCache = new Map();
 
   function dirOf(id) { return path.join(sessionsDir, id); }
@@ -46,7 +46,7 @@ export function createSessionStore(dataDir) {
     return d;
   }
 
-  /** 新建会话 */
+ /** 新建会话 */
   function create({ workspace, model }) {
     const id = `${nowStamp()}-${rand()}`;
     const dir = dirOf(id);
@@ -56,7 +56,7 @@ export function createSessionStore(dataDir) {
       id,
       createdAt: new Date().toISOString(),
       workspace,
-      // 注意：不得写入 apiKey
+ // 注意：不得写入 apiKey
       model: {
         baseURL: model.baseURL,
         provider: model.provider ?? 'openai-compatible',
@@ -73,7 +73,7 @@ export function createSessionStore(dataDir) {
     return { id, dir, meta, events, messages: [], artifactDir: artifactDirOf(id) };
   }
 
-  /** 打开已有会话（重放事件） */
+ /** 打开已有会话（重放事件） */
   function open(id) {
     const dir = dirOf(id);
     const metaFile = path.join(dir, 'meta.json');
@@ -96,12 +96,12 @@ export function createSessionStore(dataDir) {
       }
     }
 
-    // 崩溃恢复（NRF-WO-009 P1 修复）：
-    //   RUNNING  → INTERRUPTED（进程退出时正在跑的任务）
-    //   WAITING  → 保持 WAITING（等待模型服务恢复的任务，不应被强转 INTERRUPTED；
-    //              重启后由 GUI 启动恢复逻辑检查模型状态并决定是否自动恢复）
-    //   READY    → 不处理
-    //   终态     → 不处理
+ // 崩溃恢复（ P1 修复）：
+ // RUNNING → INTERRUPTED（进程退出时正在跑的任务）
+ // WAITING → 保持 WAITING（等待模型服务恢复的任务，不应被强转 INTERRUPTED；
+ // 重启后由 GUI 启动恢复逻辑检查模型状态并决定是否自动恢复）
+ // READY → 不处理
+ // 终态 → 不处理
     let recoveredFrom = null;
     if (lastTask && !isTerminal(lastTask.state) && lastTask.state !== TaskState.READY && lastTask.state !== TaskState.WAITING) {
       recoveredFrom = lastTask.state;
@@ -129,7 +129,7 @@ export function createSessionStore(dataDir) {
     };
   }
 
-  /** 会话列表（最新优先） */
+ /** 会话列表（最新优先） */
   function list(limit = 30) {
     if (!fs.existsSync(sessionsDir)) return [];
     const ids = fs.readdirSync(sessionsDir).filter((n) => fs.statSync(path.join(sessionsDir, n)).isDirectory());
@@ -143,7 +143,7 @@ export function createSessionStore(dataDir) {
             createdAt: meta.createdAt,
             model: meta.model?.model,
             workspace: meta.workspace,
-            // NRF-WO-009-C：会话标题来自首条用户消息（供左侧导航辨识），不改变既有字段
+ // ：会话标题来自首条用户消息（供左侧导航辨识），不改变既有字段
             title: t.title,
             messageCount: t.messageCount,
           };
@@ -155,14 +155,14 @@ export function createSessionStore(dataDir) {
       .slice(0, limit);
   }
 
-  /**
-   * NRF-WO-009-C：从事件日志提取会话标题（首条 role=user 消息的截断）与消息数。
-   * 【为什么需要】左侧导航此前只能显示时间戳，多条会话无法辨识。
-   * 【如何实现】只读取 events.jsonl 前 32KB（首条消息必在其中）；按 mtime+size 缓存，
-   *   避免列表刷新时对每个会话反复读盘。截断发生在字符层面，不破坏 UTF-8。
-   * 【与谁关联】被 list() 调用；只读事件日志，不写入、不改变事件格式。
-   * @returns {{title: string|null, messageCount: number}}
-   */
+ /**
+ * ：从事件日志提取会话标题（首条 role=user 消息的截断）与消息数。
+ * 【为什么需要】左侧导航此前只能显示时间戳，多条会话无法辨识。
+ * 【如何实现】只读取 events.jsonl 前 32KB（首条消息必在其中）；按 mtime+size 缓存，
+ * 避免列表刷新时对每个会话反复读盘。截断发生在字符层面，不破坏 UTF-8。
+ * 【与谁关联】被 list 调用；只读事件日志，不写入、不改变事件格式。
+ * @returns {{title: string|null, messageCount: number}}
+ */
   function sessionTitle(id) {
     const file = path.join(dirOf(id), 'events.jsonl');
     if (!fs.existsSync(file)) return { title: null, messageCount: 0 };
@@ -197,23 +197,23 @@ export function createSessionStore(dataDir) {
         }
       }
     } catch {
-      /* 读失败不影响列表 */
+ /* 读失败不影响列表 */
     } finally {
       if (fd !== null) fs.closeSync(fd);
     }
 
-    // 消息数被 32KB 截断时不准，标记为 -1 交由调用方按"未知"处理
+ // 消息数被 32KB 截断时不准，标记为 -1 交由调用方按"未知"处理
     const truncated = st.size > HEAD_BYTES;
     titleCache.set(id, { mtimeMs: st.mtimeMs, size: st.size, title, messageCount: truncated ? -1 : messageCount });
     return { title, messageCount: truncated ? -1 : messageCount };
   }
 
-  /**
-   * 在所有会话里查找某个任务（续作入口用）。
-   * 【为什么不在 open() 里返回全部任务】会话只保留"最近任务"，续作需要按 ID 精确查找历史任务。
-   * 【副作用】命中会话会调用 open()，从而触发"上次 RUNNING → INTERRUPTED"的恢复标记，这是正确的。
-   * @returns {{session:object, task:object}|null}
-   */
+ /**
+ * 在所有会话里查找某个任务（续作入口用）。
+ * 【为什么不在 open 里返回全部任务】会话只保留"最近任务"，续作需要按 ID 精确查找历史任务。
+ * 【副作用】命中会话会调用 open，从而触发"上次 RUNNING → INTERRUPTED"的恢复标记，这是正确的。
+ * @returns {{session:object, task:object}|null}
+ */
   function findTask(taskId) {
     if (!fs.existsSync(sessionsDir)) return null;
     const ids = fs.readdirSync(sessionsDir).filter((n) => fs.statSync(path.join(sessionsDir, n)).isDirectory());
@@ -227,8 +227,8 @@ export function createSessionStore(dataDir) {
       const session = open(id);
       if (!session) continue;
 
-      // 必须用 open() 之后的事件重放：open() 可能刚追加了"RUNNING → INTERRUPTED"的恢复事件，
-      // 用调用前的旧数组会拿到 RUNNING，导致续作被"只能续作 INTERRUPTED"错误拒绝。
+ // 必须用 open 之后的事件重放：open 可能刚追加了"RUNNING → INTERRUPTED"的恢复事件，
+ // 用调用前的旧数组会拿到 RUNNING，导致续作被"只能续作 INTERRUPTED"错误拒绝。
       const { events: fresh } = session.events.readAll();
 
       const task = { ...created.data.task };
@@ -247,17 +247,17 @@ export function createSessionStore(dataDir) {
     return null;
   }
 
-  /**
-   * NRF-WO-009-C：会话实时状态快照（右侧状态面板数据源）。
-   * 【做什么】把事件日志重放成"当前任务 / 上下文 / 运行时"三组真实指标。
-   * 【为什么存在】右侧状态面板必须展示真实数据；没有数据源就必须显示空状态，
-   *   绝不允许前端编造模型性能或进度。
-   * 【如何实现】单次遍历 events.jsonl，只保留每类事件的"最后一条"，按 mtime+size 缓存。
-   * 【与谁关联】被 gui/server.mjs 的 GET /api/sessions/:id/status 调用；
-   *   只读事件日志，不写入、不改变事件格式与任务状态。
-   * 【不可破坏的约定】所有字段要么是事件里真实出现的值，要么为 null（表示"未知"）。
-   * @returns {object|null} 会话不存在时返回 null
-   */
+ /**
+ * ：会话实时状态快照（右侧状态面板数据源）。
+ * 【做什么】把事件日志重放成"当前任务 / 上下文 / 运行时"三组真实指标。
+ * 【为什么存在】右侧状态面板必须展示真实数据；没有数据源就必须显示空状态，
+ * 绝不允许前端编造模型性能或进度。
+ * 【如何实现】单次遍历 events.jsonl，只保留每类事件的"最后一条"，按 mtime+size 缓存。
+ * 【与谁关联】被 gui/server.mjs 的 GET /api/sessions/:id/status 调用；
+ * 只读事件日志，不写入、不改变事件格式与任务状态。
+ * 【不可破坏的约定】所有字段要么是事件里真实出现的值，要么为 null（表示"未知"）。
+ * @returns {object|null} 会话不存在时返回 null
+ */
   function statusOf(id) {
     const dir = dirOf(id);
     if (!fs.existsSync(path.join(dir, 'meta.json'))) return null;
@@ -368,7 +368,7 @@ export function createSessionStore(dataDir) {
   }
 
 
-  /** 追加一条消息（写事件 + 内存同步） */
+ /** 追加一条消息（写事件 + 内存同步） */
   function addMessage(session, message) {
     session.messages.push(message);
     session.events.append('message', { message });

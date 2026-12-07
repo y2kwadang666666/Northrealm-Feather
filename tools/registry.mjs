@@ -2,17 +2,17 @@
  * 【做什么】Tool Registry + Runtime：注册、参数校验、带超时/取消的执行、输出预算控制、完整输出按内容哈希归档。
  * 【为什么存在】P4 要求工具层独立且可校验。模型给出的参数不可信，必须有程序侧 schema 校验与失败语义。
  * 【如何实现】
- *   - 参数校验用 JSON Schema 子集（type/required/enum/properties），不引入依赖。
- *   - 执行用 Promise.race 三方竞速：handler / 超时 / 取消信号。取消必须能让 for-await 的调用方立刻返回，
- *     同时由 handler 自己负责回收子进程（terminal 已实现）。
- *   - 副作用工具超时或被取消 → OUTCOME_UNKNOWN（禁止自动重试）。
- *   - 输出超预算 → 截断 + 全文按 sha256 落 artifacts（同内容只落一次，缺陷 D3 修复）+ 标记可回读。
+ * - 参数校验用 JSON Schema 子集（type/required/enum/properties），不引入依赖。
+ * - 执行用 Promise.race 三方竞速：handler / 超时 / 取消信号。取消必须能让 for-await 的调用方立刻返回，
+ * 同时由 handler 自己负责回收子进程（terminal 已实现）。
+ * - 副作用工具超时或被取消 → OUTCOME_UNKNOWN（禁止自动重试）。
+ * - 输出超预算 → 截断 + 全文按 sha256 落 artifacts（同内容只落一次，缺陷 D3 修复）+ 标记可回读。
  * 【与谁关联】被 core/loop 调用；具体工具由 tools/fs.mjs、tools/terminal.mjs 注册进来。
  * 【不可破坏的约定】
- *   - 任何失败都返回结构化结果，不抛裸异常给循环层。
- *   - 不完整工具调用（参数 JSON 未收全）一律拒执行。
- *   - 截断不得导致原始输出永久丢失；同内容重复输出不得反复占用磁盘。
- *   - 取消后不得继续把"成功"当成结果返回（必须如实标记 CANCELLED / OUTCOME_UNKNOWN）。
+ * - 任何失败都返回结构化结果，不抛裸异常给循环层。
+ * - 不完整工具调用（参数 JSON 未收全）一律拒执行。
+ * - 截断不得导致原始输出永久丢失；同内容重复输出不得反复占用磁盘。
+ * - 取消后不得继续把"成功"当成结果返回（必须如实标记 CANCELLED / OUTCOME_UNKNOWN）。
  */
 
 import fs from 'node:fs';
@@ -53,7 +53,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
   function list() { return [...tools.values()]; }
   function get(name) { return tools.get(name); }
 
-  /** JSON Schema 子集校验 */
+ /** JSON Schema 子集校验 */
   function validateArgs(def, args) {
     const errs = [];
     const schema = def.parameters ?? {};
@@ -82,10 +82,10 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     return errs;
   }
 
-  /**
-   * 输出预算：超限截断 + 全文按内容哈希落盘。
-   * 【去重】同一内容只写一次文件，第二次直接复用 → 同一个大文件反复读不会撑爆磁盘。
-   */
+ /**
+ * 输出预算：超限截断 + 全文按内容哈希落盘。
+ * 【去重】同一内容只写一次文件，第二次直接复用 → 同一个大文件反复读不会撑爆磁盘。
+ */
   function applyOutputBudget(text, toolName) {
     const s = typeof text === 'string' ? text : String(text ?? '');
     if (s.length <= maxOutputChars) {
@@ -108,13 +108,13 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       artifact = undefined;
     }
 
-    // ── NRF-WO-006 §P10.2 截断标记计入预算 ──
-    // 旧实现：head 取满 maxOutputChars 后再"追加"截断标记 → 实际回灌 =
-    //   maxOutputChars + 标记长度(~80-120 字符)，WO-005 实测 2000 预算实际 2105。
-    //   标记本身是发给模型的真实 token 成本，却不在预算内 → 预算语义是"正文上限"
-    //   而非"最终发送上限"，Context Builder 预算会低估真实发送量。
-    // 修复：预算视为"最终发送上限"——先算标记长度，head 只取
-    //   maxOutputChars - 标记长度，使 head + 标记 ≤ maxOutputChars（真正的最终上限）。
+ //
+ // 旧实现：head 取满 maxOutputChars 后再"追加"截断标记 → 实际回灌 =
+ // maxOutputChars + 标记长度(~80-120 字符)， 实测 2000 预算实际 2105。
+ // 标记本身是发给模型的真实 token 成本，却不在预算内 → 预算语义是"正文上限"
+ // 而非"最终发送上限"，Context Builder 预算会低估真实发送量。
+ // 修复：预算视为"最终发送上限"——先算标记长度，head 只取
+ // maxOutputChars - 标记长度，使 head + 标记 ≤ maxOutputChars（真正的最终上限）。
     const marker = `\n…[已截断：共 ${s.length} 字符，仅显示前 ` +
       `${artifact ? `${path.basename(artifact)}，可用 read_tool_output 按 range 回读` : '（完整输出保存失败）'}]`;
     const headLen = Math.max(0, maxOutputChars - marker.length);
@@ -122,18 +122,18 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     return { content: head + marker, truncated: true, artifact, dedup };
   }
 
-  /**
-   * 执行一次工具调用。
-   * @param {{id:string,name:string,arguments:object,complete?:boolean,rawArguments?:string}} call
-   * @param {{ workspace:object, signal?:AbortSignal, log?:Function }} ctx
-   * @returns {Promise<{toolCallId:string,name:string,outcome:string,content:string,artifact?:string,truncated?:boolean,dedup?:boolean,error?:object,durationMs:number}>}
-   */
+ /**
+ * 执行一次工具调用。
+ * @param {{id:string,name:string,arguments:object,complete?:boolean,rawArguments?:string}} call
+ * @param {{ workspace:object, signal?:AbortSignal, log?:Function }} ctx
+ * @returns {Promise<{toolCallId:string,name:string,outcome:string,content:string,artifact?:string,truncated?:boolean,dedup?:boolean,error?:object,durationMs:number}>}
+ */
   async function execute(call, ctx = {}) {
     const started = performance.now();
-    // 【为什么 __subtaskUsage 必须透传】NRF-WO-005 §P4.3：delegate_task 的 handler 返回
-    //   { content, __subtaskUsage }，core/loop 在工具执行后读取 result.__subtaskUsage 累加进
-    //   父任务总成本。若 done() 不把这个内部字段带出去，子任务 token 就永远到不了父 usageTotal，
-    //   "子任务 token 计入整个任务总成本"（§P3.6/G25）成为空话。done() 只映射固定字段，必须显式保留。
+ // 【为什么 __subtaskUsage 必须透传】 §P4.3：delegate_task 的 handler 返回
+ // { content, __subtaskUsage }，core/loop 在工具执行后读取 result.__subtaskUsage 累加进
+ // 父任务总成本。若 done 不把这个内部字段带出去，子任务 token 就永远到不了父 usageTotal，
+ // "子任务 token 计入整个任务总成本"（§P3.6/G25）成为空话。done 只映射固定字段，必须显式保留。
     const done = (outcome, extra = {}) => ({
       toolCallId: call.id,
       name: call.name,
@@ -147,7 +147,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       durationMs: Math.round(performance.now() - started),
     });
 
-    // 1) 参数未收全 → 拒执行
+ // 1) 参数未收全 → 拒执行
     if (call.complete === false) {
       return done(ToolOutcome.FAILED, {
         content: '工具未被调用：函数参数不是完整合法 JSON，请重新给出完整参数。',
@@ -155,7 +155,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       });
     }
 
-    // 2) 未知工具
+ // 2) 未知工具
     const def = tools.get(call.name);
     if (!def) {
       return done(ToolOutcome.FAILED, {
@@ -164,7 +164,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       });
     }
 
-    // 3) 参数校验
+ // 3) 参数校验
     const errs = validateArgs(def, call.arguments);
     if (errs.length) {
       return done(ToolOutcome.FAILED, {
@@ -173,7 +173,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       });
     }
 
-    // 4) 执行前已被取消 → 不要启动任何副作用
+ // 4) 执行前已被取消 → 不要启动任何副作用
     if (ctx.signal?.aborted) {
       return done(ToolOutcome.NOT_STARTED, {
         content: '工具未执行：调用已被取消。',
@@ -187,7 +187,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error('TOOL_TIMEOUT'), { __timeout: true })), timeoutMs);
     });
-    // 取消竞速：handler 可能长时间不返回（如命令仍在跑），必须让调用方立刻拿到结果
+ // 取消竞速：handler 可能长时间不返回（如命令仍在跑），必须让调用方立刻拿到结果
     const abortPromise = new Promise((_, reject) => {
       if (!ctx.signal) return; // 无信号则永不定局
       onAbort = () => reject(Object.assign(new Error('TOOL_ABORTED'), { __aborted: true }));
@@ -200,14 +200,14 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         timeoutPromise,
         abortPromise,
       ]);
-      // handler 主动拒绝（权限策略）→ FAILED + TOOL_DENIED，且必须保证没有产生副作用
+ // handler 主动拒绝（权限策略）→ FAILED + TOOL_DENIED，且必须保证没有产生副作用
       if (result?.denied) {
         return done(ToolOutcome.FAILED, {
           content: result.content ?? '工具被权限策略拒绝。',
           error: { code: ErrorCode.TOOL_DENIED, message: '被权限策略拒绝，未执行' },
         });
       }
-      // handler 自己也可能标记取消（命令被终止）→ 不能当成功
+ // handler 自己也可能标记取消（命令被终止）→ 不能当成功
       if (result?.cancelled || result?.timedOut) {
         const outcome = def.sideEffect ? ToolOutcome.OUTCOME_UNKNOWN : ToolOutcome.CANCELLED;
         const budgeted = applyOutputBudget(result?.content ?? '', def.name);
@@ -225,12 +225,12 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         content: budgeted.content,
         artifact: result?.artifact ?? budgeted.artifact,
         truncated: budgeted.truncated || Boolean(result?.artifact),
-        // ── NRF-WO-005 §P4.3：透传子任务 usage，使父 drive 能累加进总成本 ──
+ //
         __subtaskUsage: result?.__subtaskUsage,
         dedup: budgeted.dedup,
       });
     } catch (e) {
-      // 副作用工具超时/取消：可能已部分生效 → OUTCOME_UNKNOWN，禁止自动重试
+ // 副作用工具超时/取消：可能已部分生效 → OUTCOME_UNKNOWN，禁止自动重试
       if (e?.__timeout) {
         const outcome = def.sideEffect ? ToolOutcome.OUTCOME_UNKNOWN : ToolOutcome.FAILED;
         return done(outcome, {

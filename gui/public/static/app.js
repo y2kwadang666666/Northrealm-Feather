@@ -1,21 +1,21 @@
 /**
  * 【做什么】Feather GUI 前端逻辑：三栏工作台（会话导航 / 对话 / 状态面板）+
- *   SSE 流式对话 + 模型状态与健康监测展示 + 模型 CRUD + 中英双语 + 深浅主题。
- * 【为什么存在】NRF-WO-009-C Premium Glass UI：把 GUI 做成可长期使用的 Agent 工作台，
- *   不重写 Agent 核心，不改后端契约。
+ * SSE 流式对话 + 模型状态与健康监测展示 + 模型 CRUD + 中英双语 + 深浅主题。
+ * 【为什么存在】 Premium Glass UI：把 GUI 做成可长期使用的 Agent 工作台，
+ * 不重写 Agent 核心，不改后端契约。
  * 【如何实现】纯原生 JavaScript，零第三方依赖。所有数据来自 /api/*。
- *   右侧状态面板每 2.5s 轮询 GET /api/sessions/:id/status，只渲染后端返回的真实字段；
- *   字段为 null 时显示占位符，绝不编造数值。
+ * 右侧状态面板每 2.5s 轮询 GET /api/sessions/:id/status，只渲染后端返回的真实字段；
+ * 字段为 null 时显示占位符，绝不编造数值。
  * 【与谁关联】gui/server.mjs（HTTP/SSE）、storage/session.mjs（statusOf/list）、
- *   core/loop.mjs（runTask 产生的 SSE 事件）。
+ * core/loop.mjs（runTask 产生的 SSE 事件）。
  * 【不可破坏的约定】
- *   - 不引入任何第三方 JS 库或 CDN。
- *   - 不破坏 SSE 通信、任务状态机语义、模型配置契约。
- *   - API Key 永不回显明文。
- *   - 状态面板不推断、不伪造任何指标。
+ * - 不引入任何第三方 JS 库或 CDN。
+ * - 不破坏 SSE 通信、任务状态机语义、模型配置契约。
+ * - API Key 永不回显明文。
+ * - 状态面板不推断、不伪造任何指标。
  */
 
-// ── State ──
+//  State
 let currentSessionId = null;
 let isRunning = false;
 let lang = 'zh';
@@ -25,7 +25,7 @@ let currentAbort = null;
 let modelsCache = [];
 let panelExpanded = false; // 用户手动展开状态面板（窄屏默认收起）
 
-// ── I18N ──
+//  I18N
 const I18N = {
   zh: {
     newChat: '新建对话', search: '搜索会话…', settings: '设置', theme: '切换主题',
@@ -48,7 +48,7 @@ const I18N = {
     confirmDelete: '确定删除此模型？',
     save: '保存', cancel: '取消', delete: '删除',
     emptyTitle: '北境灵羽', emptySub: '输入消息开始对话。Enter 发送，Shift+Enter 换行。',
-    // 状态面板（NRF-WO-009-C）
+ // 状态面板
     panelStatus: '状态', panelModel: '模型', panelTask: '任务', panelContext: '上下文', panelRuntime: '运行',
     stModel: '当前模型', stConn: '连接', stBase: 'Base URL', stWindow: '上下文窗口',
     stState: '状态', stStep: '步骤', stTool: '当前工具', stDuration: '耗时', stWaiting: '等待原因', stGoal: '目标',
@@ -92,7 +92,7 @@ const I18N = {
     confirmDelete: 'Delete this model?',
     save: 'Save', cancel: 'Cancel', delete: 'Delete',
     emptyTitle: 'Northrealm Feather', emptySub: 'Type a message to start. Enter to send, Shift+Enter for newline.',
-    // Status panel (NRF-WO-009-C)
+ // Status panel
     panelStatus: 'Status', panelModel: 'Model', panelTask: 'Task', panelContext: 'Context', panelRuntime: 'Runtime',
     stModel: 'Model', stConn: 'Link', stBase: 'Base URL', stWindow: 'Window',
     stState: 'State', stStep: 'Step', stTool: 'Tool', stDuration: 'Elapsed', stWaiting: 'Waiting on', stGoal: 'Goal',
@@ -117,7 +117,7 @@ const I18N = {
   },
 };
 
-// ── DOM ──
+//  DOM
 const $ = (sel) => document.querySelector(sel);
 const sessionList = $('#session-list');
 const chatMessages = $('#chat-messages');
@@ -133,7 +133,7 @@ const sessionTitle = $('#session-title');
 const modelIndicator = $('#model-indicator');
 const statusPanel = $('#status-panel');
 
-// ── i18n ──
+//  i18n
 function t(key) { return I18N[lang]?.[key] ?? I18N.zh[key] ?? key; }
 
 /** 设置连接状态（结构为 .led + .conn-text，不能直接覆盖 textContent，否则 LED 被删除） */
@@ -163,15 +163,15 @@ function applyI18n() {
   $('#pref-steps-label').textContent = t('maxSteps');
   $('#btn-save-model').textContent = t('save');
   $('#btn-cancel-model').textContent = t('cancel');
-  // 品牌名（中文=北境灵羽，英文=NORTHREALM FEATHER）
+ // 品牌名（中文=北境灵羽，英文=NORTHREALM FEATHER）
   const bn = $('#brand-name'); if (bn) bn.textContent = t('brandName');
   const bs = $('#brand-sub'); if (bs) bs.textContent = t('brandSub');
-  // Section titles（设置抽屉 3 段：模型 / 外观 / 运行）
+ // Section titles（设置抽屉 3 段：模型 / 外观 / 运行）
   const secTitles = [t('models'), t('themeLabel') === '主题' ? '外观' : 'Appearance', t('panelRuntime')];
   document.querySelectorAll('.settings-section-title').forEach((el, i) => {
     if (secTitles[i]) el.textContent = secTitles[i];
   });
-  // 状态面板标签
+ // 状态面板标签
   const panelLabelMap = {
     '.panel-title': 'panelStatus',
     '#st-model': null, // 值区域，不设标签
@@ -179,7 +179,7 @@ function applyI18n() {
   const pt = document.querySelector('.panel-title');
   if (pt) pt.textContent = t('panelStatus');
   document.querySelector('#session-group-label') && ($('#session-group-label').textContent = t('recent'));
-  // 状态卡标题与行标签（按出现顺序对应）
+ // 状态卡标题与行标签（按出现顺序对应）
   const cardTitles = [t('panelModel'), t('panelTask'), t('panelContext'), t('panelRuntime')];
   document.querySelectorAll('.status-card-title').forEach((el, i) => {
     if (cardTitles[i]) el.textContent = cardTitles[i];
@@ -200,18 +200,18 @@ function applyI18n() {
   }
   const goalK = document.querySelector('.stat-goal .stat-k');
   if (goalK) goalK.textContent = t('stGoal');
-  // Empty state
+ // Empty state
   const et = $('#empty-state .empty-title');
   const es = $('#empty-state .empty-sub');
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
-  // 标签栏对话标签（NRF-WO-009-D）
+ // 标签栏对话标签
   const chatTab = tabList?.querySelector('[data-tab="chat"] .tab-label');
   if (chatTab) chatTab.textContent = t('tabChat');
-  // 文档工具栏刷新按钮标题
+ // 文档工具栏刷新按钮标题
   const btnRefresh = $('#btn-doc-refresh');
   if (btnRefresh) btnRefresh.title = t('docReload');
-  // 附件按钮（占位：禁用 + i18n 标题）
+ // 附件按钮（占位：禁用 + i18n 标题）
   const btnAttach = $('#btn-attach');
   if (btnAttach) {
     btnAttach.title = t('attach');
@@ -221,24 +221,24 @@ function applyI18n() {
   }
   const attachHint = $('#attachment-hint .attach-text');
   if (attachHint) attachHint.textContent = t('attach');
-  // Re-render sessions with i18n
+ // Re-render sessions with i18n
   loadSessions();
 }
 
-// ── Init ──
+//  Init
 async function init() {
-  // Restore theme from URL param (debug/verification) or localStorage
+ // Restore theme from URL param (debug/verification) or localStorage
   const urlTheme = new URLSearchParams(location.search).get('theme');
   const savedTheme = urlTheme || localStorage.getItem('feather-theme') || 'light';
   document.documentElement.dataset.theme = savedTheme;
   $('#pref-theme').value = savedTheme === 'dark' ? 'dark' : 'light';
 
-  // 面板默认开合按视口决定（宽屏展开 / 窄屏收起）
+ // 面板默认开合按视口决定（宽屏展开 / 窄屏收起）
   initPanelDefault();
-  // 窄屏默认把侧栏收成抽屉
+ // 窄屏默认把侧栏收成抽屉
   initSidebarDefault();
 
-  // Apply i18n to static markup BEFORE first paint of dynamic content
+ // Apply i18n to static markup BEFORE first paint of dynamic content
   applyI18n();
   updateSendState(); // 初始无内容 → 发送按钮禁用
 
@@ -248,7 +248,7 @@ async function init() {
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
 
-  // Create first session, or restore one from `?session=<id>` (shareable link / verification)
+ // Create first session, or restore one from `?session=<id>` (shareable link / verification)
   const urlSession = new URLSearchParams(location.search).get('session');
   if (urlSession) {
     await selectSession(urlSession);
@@ -257,32 +257,32 @@ async function init() {
     await newSession();
   }
 
-  // Verification helper: `?open=settings` opens the settings drawer.
-  // Used by automated visual checks (headless screenshots cannot click).
-  // Has no effect on normal usage.
+ // Verification helper: `?open=settings` opens the settings drawer.
+ // Used by automated visual checks (headless screenshots cannot click).
+ // Has no effect on normal usage.
   if (new URLSearchParams(location.search).get('open') === 'settings') {
     openSettings();
   }
-  // Verification helper: `?panel=open` forces the status panel open (narrow viewports).
+ // Verification helper: `?panel=open` forces the status panel open (narrow viewports).
   if (new URLSearchParams(location.search).get('panel') === 'open') {
     panelExpanded = true;
   }
-  // Verification helper: `?file=<path>` opens a file in the workspace tab (headless screenshots).
+ // Verification helper: `?file=<path>` opens a file in the workspace tab (headless screenshots).
   const urlFile = new URLSearchParams(location.search).get('file');
   if (urlFile) {
     openFileTab(urlFile);
   }
 
-  // 状态面板轮询（NRF-WO-009-C）
+ // 状态面板轮询
   applyPanelState();
   startStatusPolling();
 }
 
 /**
- * 状态面板展开/收起（NRF-WO-009-C）。
+ * 状态面板展开/收起。
  * 宽屏 >1400px：默认常驻展开，收起用 .collapsed。
  * 窄屏 ≤1400px：默认收起，展开为右侧浮层（.expanded）。
- * 初值由 initPanelDefault() 按视口设定。
+ * 初值由 initPanelDefault 按视口设定。
  */
 function applyPanelState() {
   if (!statusPanel) return;
@@ -297,7 +297,7 @@ function applyPanelState() {
     open = panelExpanded !== false;
     statusPanel.classList.toggle('collapsed', !open);
   }
-  // 按钮箭头方向指示"当前可执行的动作"：展开时朝右（可收起）
+ // 按钮箭头方向指示"当前可执行的动作"：展开时朝右（可收起）
   const btn = $('#btn-toggle-panel');
   if (btn) btn.style.transform = open ? 'rotate(180deg)' : '';
 }
@@ -336,7 +336,7 @@ function toggleSidebarDrawer() {
   sb.classList.toggle('collapsed');
 }
 
-// ── Config ──
+//  Config
 async function loadConfig() {
   try {
     const r = await fetch('/api/config');
@@ -349,11 +349,11 @@ async function loadConfig() {
     renderModelList(data);
     $('#pref-steps').value = data.maxSteps || 12;
     $('#pref-lang').value = lang;
-    // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
+ // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
     setStat('#st-model', data.activeModel || null);
     setStat('#st-window',
       typeof data.contextWindow === 'number' ? `${fmtTokens(data.contextWindow)} tok` : null);
-    // 能力标识（来自配置字段，不靠模型名猜测）
+ // 能力标识（来自配置字段，不靠模型名猜测）
     renderCapabilityBadges(data);
   } catch (e) {
     console.error('loadConfig:', e);
@@ -407,7 +407,7 @@ function renderModelCards(data) {
       </div>`;
     list.appendChild(card);
   });
-  // Wire up edit/delete
+ // Wire up edit/delete
   list.querySelectorAll('.btn-edit-model').forEach((btn) => {
     btn.onclick = () => openModelEdit(parseInt(btn.dataset.idx));
   });
@@ -428,7 +428,7 @@ function renderModelCards(data) {
   });
 }
 
-// ── Sessions ──
+//  Sessions
 async function loadSessions() {
   try {
     const r = await fetch('/api/sessions');
@@ -436,8 +436,8 @@ async function loadSessions() {
     const search = ($('#session-search')?.value || '').toLowerCase();
     sessionList.innerHTML = '';
     (data.sessions || []).forEach((s) => {
-      // NRF-WO-009-C：优先用后端提供的第一条用户消息标题（有辨识度）。
-      // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
+ // ：优先用后端提供的第一条用户消息标题（有辨识度）。
+ // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
       const time = formatSessionLabel(s);
       const title = s.title || time;
       const meta = s.title ? time : '';
@@ -512,7 +512,7 @@ async function selectSession(id) {
       else if (s === 'WAITING') setTaskStatus(t('waitingState'), 'waiting');
       else if (s === 'COMPLETED') setTaskStatus(t('completed'), 'done');
     }
-    // NRF-WO-009-C：切换会话后立即刷新状态面板（不等 2.5s 轮询）
+ // ：切换会话后立即刷新状态面板（不等 2.5s 轮询）
     refreshStatusPanel();
   } catch (e) {
     console.error('loadHistory:', e);
@@ -541,9 +541,9 @@ function highlightSession(id) {
 }
 
 function showEmptyState(show) {
-  // NRF-WO-009-B P1 修复：chatMessages.innerHTML = '' 会把 #empty-state 一起删除，
-  // 导致 emptyState 引用脱离 DOM，后续 show 无效（页面中间空白）。
-  // 改为每次按需重建，保证元素始终存在。
+ // P1 修复：chatMessages.innerHTML = '' 会把 #empty-state 一起删除，
+ // 导致 emptyState 引用脱离 DOM，后续 show 无效（页面中间空白）。
+ // 改为每次按需重建，保证元素始终存在。
   let el = $('#empty-state');
   if (!el) {
     el = document.createElement('div');
@@ -558,9 +558,9 @@ function showEmptyState(show) {
   el.style.display = show ? 'flex' : 'none';
 }
 
-// ── Model Status ──
-// NRF-WO-009-C：conn-status 结构改为 .led + .conn-text，统一走 setConnState()
-//   写状态，避免旧的 textContent 赋值把 LED 节点一并删掉。
+//  Model Status
+// ：conn-status 结构改为 .led + .conn-text，统一走 setConnState
+// 写状态，避免旧的 textContent 赋值把 LED 节点一并删掉。
 function updateModelStatus() {
   fetch('/api/model-status')
     .then((r) => r.json())
@@ -578,7 +578,7 @@ function updateModelStatus() {
       }
       setConnState(connStatus, text, cls);
       setConnState(connStatusMain, text, cls);
-      // 状态面板的模型区（连接 + Base URL）
+ // 状态面板的模型区（连接 + Base URL）
       const stConn = $('#st-conn');
       if (stConn) {
         stConn.textContent = text;
@@ -602,9 +602,9 @@ function updateModelStatus() {
 let modelStateSnapshot = null;
 
 // ══════════════════════════════════════════════════════════════════════
-// Status Panel（NRF-WO-009-C）
+// Status Panel
 // 【规则】所有数值来自 GET /api/sessions/:id/status；
-//   字段为 null 一律渲染 "—"，绝不推算、绝不编造。
+// 字段为 null 一律渲染 "—"，绝不推算、绝不编造。
 // ══════════════════════════════════════════════════════════════════════
 const DASH = '—';
 
@@ -676,14 +676,14 @@ async function refreshStatusPanel() {
 }
 
 function renderStatusPanel(s) {
-  // ── 更新时刻 ──
+ //  更新时刻
   const upd = $('#panel-updated');
   if (upd) upd.textContent = s.updatedAt ? fmtAgo(s.updatedAt) : '';
 
-  // ── 模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口） ──
-  // st-model / st-window 的静态值在 loadConfig() 里设置
+ //  模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口）
+ // st-model / st-window 的静态值在 loadConfig 里设置
 
-  // ── 任务区 ──
+ //  任务区
   const task = s.task;
   setStat('#st-task-state', task?.state ?? null,
     task?.state === 'COMPLETED' ? 'ok'
@@ -713,7 +713,7 @@ function renderStatusPanel(s) {
   const goalEl = $('#st-goal');
   if (goalEl) goalEl.textContent = task?.goal || (lang === 'zh' ? '暂无任务' : 'No task');
 
-  // ── 上下文区 ──
+ //  上下文区
   const ctx = s.context;
   const used = ctx?.estimatedTokens;
   const windowSize = ctx?.budget?.window;
@@ -731,7 +731,7 @@ function renderStatusPanel(s) {
       : ctx?.trimmed === false ? t('notTruncated') : null,
     ctx?.trimmed === true ? 'warn' : ctx?.trimmed === false ? 'ok' : 'muted');
 
-  // ── 运行时区 ──
+ //  运行时区
   const rt = s.runtime;
   setStat('#st-req', rt?.lastRequestAt ? fmtAgo(rt.lastRequestAt) : null);
   setStat('#st-ttft', typeof rt?.ttftMs === 'number' ? fmtMs(rt.ttftMs) : null);
@@ -743,23 +743,23 @@ function renderStatusPanel(s) {
 function startStatusPolling() {
   if (statusPanelTimer) clearInterval(statusPanelTimer);
   refreshStatusPanel();
-  // 2.5s 轮询：只读快照，服务端有 mtime 缓存，开销极低
+ // 2.5s 轮询：只读快照，服务端有 mtime 缓存，开销极低
   statusPanelTimer = setInterval(() => {
     if (document.visibilityState === 'visible') refreshStatusPanel();
   }, 2500);
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// 文件工作区（NRF-WO-009-D）
+// 文件工作区
 // 【做什么】中央工作区标签页：对话 + 多文件 Markdown 阅读器。
 // 【为什么存在】Agent 执行任务时，用户需要直接打开/阅读/检查 Agent 正在处理的文件。
 // 【如何实现】纯前端标签管理 + 原生 Markdown 渲染（零第三方依赖）。
-//   文件内容从 GET /api/file 获取（经 workspace 守卫），不缓存、每次重新读取。
+// 文件内容从 GET /api/file 获取（经 workspace 守卫），不缓存、每次重新读取。
 // 【与谁关联】gui/server.mjs（/api/file, /api/directory）、index.html（tab-bar, doc-view）。
 // 【不可破坏的约定】
-//   - 切换文件不丢失对话状态（对话视图保持 DOM 不动）。
-//   - Markdown 中的原始 HTML 不执行（全部转义后重建结构）。
-//   - 文件路径必须经后端 workspace 守卫，前端不拼接绝对路径。
+// - 切换文件不丢失对话状态（对话视图保持 DOM 不动）。
+// - Markdown 中的原始 HTML 不执行（全部转义后重建结构）。
+// - 文件路径必须经后端 workspace 守卫，前端不拼接绝对路径。
 // ══════════════════════════════════════════════════════════════════════
 
 /** @type {Map<string, {name: string, path: string}>} 已打开的文件标签 */
@@ -780,17 +780,17 @@ const docPath = $('#doc-path');
  * @param {string} [displayName] - 显示名（默认取 basename）
  */
 async function openFileTab(filePath, displayName) {
-  // 已打开 → 切换到该标签
+ // 已打开 → 切换到该标签
   if (openFiles.has(filePath)) {
     activateTab(filePath);
     return;
   }
-  // 创建标签
+ // 创建标签
   const name = displayName || filePath.split('/').pop() || filePath;
   openFiles.set(filePath, { name, path: filePath });
   renderTabBar();
   activateTab(filePath);
-  // 加载内容
+ // 加载内容
   await loadDocContent(filePath);
 }
 
@@ -799,7 +799,7 @@ function closeFileTab(filePath) {
   if (!openFiles.has(filePath)) return;
   openFiles.delete(filePath);
   renderTabBar();
-  // 如果关闭的是当前标签 → 切回对话或最后一个文件
+ // 如果关闭的是当前标签 → 切回对话或最后一个文件
   if (activeTab === filePath) {
     const remaining = [...openFiles.keys()];
     if (remaining.length > 0) {
@@ -816,19 +816,19 @@ function activateTab(tabId) {
   const isChat = tabId === 'chat';
   chatView.classList.toggle('hidden', !isChat);
   docView.classList.toggle('hidden', isChat);
-  // 高亮
+ // 高亮
   tabList.querySelectorAll('.tab-item').forEach((el) => {
     el.classList.toggle('active', el.dataset.tab === tabId);
   });
   if (!isChat) {
-    // 重新加载内容（文件可能已被 Agent 修改）
+ // 重新加载内容（文件可能已被 Agent 修改）
     loadDocContent(tabId);
   }
 }
 
 /** 渲染标签栏 */
 function renderTabBar() {
-  // 对话标签始终在第一位
+ // 对话标签始终在第一位
   let html = `<div class="tab-item ${activeTab === 'chat' ? 'active' : ''}" data-tab="chat">
     <span class="tab-label">${esc(t('tabChat'))}</span>
   </div>`;
@@ -840,7 +840,7 @@ function renderTabBar() {
     </div>`;
   }
   tabList.innerHTML = html;
-  // 绑定事件
+ // 绑定事件
   tabList.querySelectorAll('.tab-item').forEach((el) => {
     el.addEventListener('click', (e) => {
       if (e.target.classList.contains('tab-close')) return;
@@ -857,7 +857,7 @@ function renderTabBar() {
 
 /** 从后端加载文件内容并渲染 */
 async function loadDocContent(filePath) {
-  // 加载反馈
+ // 加载反馈
   docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
   docContent.className = 'doc-content';
   try {
@@ -877,7 +877,7 @@ async function loadDocContent(filePath) {
     if (data.name.toLowerCase().endsWith('.md') || data.name.toLowerCase().endsWith('.markdown')) {
       docContent.innerHTML = renderMarkdown(data.content);
     } else {
-      // 非 Markdown 文件：纯文本展示
+ // 非 Markdown 文件：纯文本展示
       docContent.innerHTML = `<pre class="doc-plain-text">${esc(data.content)}</pre>`;
     }
     docContent.scrollTop = 0;
@@ -887,14 +887,14 @@ async function loadDocContent(filePath) {
   }
 }
 
-// ── 原生 Markdown 渲染器（零依赖，安全：全部 HTML 转义） ──
+//  原生 Markdown 渲染器（零依赖，安全：全部 HTML 转义）
 
 /**
  * 将 Markdown 文本渲染为安全 HTML。
- * 【安全原则】所有原始文本先 esc()，再按 Markdown 语法重建结构。
- *   原始 HTML 标签不会执行（被转义为 &lt; &gt; 等实体）。
+ * 【安全原则】所有原始文本先 esc，再按 Markdown 语法重建结构。
+ * 原始 HTML 标签不会执行（被转义为 &lt; &gt; 等实体）。
  * 支持：H1-H6 / 段落 / 粗斜体 / 有序无序列表 / 引用 / 表格 / 行内代码 /
- *       代码块 / 分割线 / 链接 / 任务清单。
+ * 代码块 / 分割线 / 链接 / 任务清单。
  */
 function renderMarkdown(md) {
   if (!md) return '';
@@ -922,7 +922,7 @@ function renderMarkdown(md) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // 代码块 ```
+ // 代码块 ```
     if (line.trimStart().startsWith('```')) {
       closeList(); closeTable();
       const lang = line.trim().slice(3).trim();
@@ -936,13 +936,13 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // 表格
+ // 表格
     if (line.includes('|') && line.trim().startsWith('|')) {
-      // 检测分隔行 |---|---|
+ // 检测分隔行 |---|---|
       if (i + 1 < lines.length && /^\|[\s\-:|]+\|/.test(lines[i + 1])) {
         closeList();
         const parseRow = (l) => l.split('|').map((c) => c.trim()).filter((c, idx, arr) => idx > 0 && idx < arr.length - 1 || (arr[0].trim() !== '' && idx === 0));
-        // 更可靠的表格行解析
+ // 更可靠的表格行解析
         const parseRow2 = (l) => {
           let cells = l.split('|').map((c) => c.trim());
           if (cells[0] === '') cells = cells.slice(1);
@@ -961,14 +961,14 @@ function renderMarkdown(md) {
       }
     }
 
-    // 分割线
+ // 分割线
     if (/^(\s*)(---+|\*\*\*+|___+)\s*$/.test(line)) {
       closeList(); closeTable();
       html += '<hr>';
       i++; continue;
     }
 
-    // 标题
+ // 标题
     const hMatch = /^(#{1,6})\s+(.*)$/.exec(line);
     if (hMatch) {
       closeList(); closeTable();
@@ -977,7 +977,7 @@ function renderMarkdown(md) {
       i++; continue;
     }
 
-    // 引用
+ // 引用
     if (line.trimStart().startsWith('>')) {
       closeList(); closeTable();
       const quoteLines = [];
@@ -989,7 +989,7 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // 无序列表（含任务清单）
+ // 无序列表（含任务清单）
     const ulMatch = /^(\s*)([-*+])\s+(.*)$/.exec(line);
     if (ulMatch) {
       closeTable();
@@ -999,7 +999,7 @@ function renderMarkdown(md) {
         html += '<ul>';
       }
       let content = ulMatch[3];
-      // 任务清单
+ // 任务清单
       const taskMatch = /^\[([ xX])\]\s*(.*)$/.exec(content);
       if (taskMatch) {
         const checked = taskMatch[1].toLowerCase() === 'x';
@@ -1010,7 +1010,7 @@ function renderMarkdown(md) {
       i++; continue;
     }
 
-    // 有序列表
+ // 有序列表
     const olMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
     if (olMatch) {
       closeTable();
@@ -1023,13 +1023,13 @@ function renderMarkdown(md) {
       i++; continue;
     }
 
-    // 空行
+ // 空行
     if (line.trim() === '') {
       closeList(); closeTable();
       i++; continue;
     }
 
-    // 普通段落
+ // 普通段落
     closeList(); closeTable();
     const paraLines = [line];
     i++;
@@ -1044,21 +1044,21 @@ function renderMarkdown(md) {
 
 /**
  * 行内 Markdown：粗体 / 斜体 / 行内代码 / 链接。
- * 【安全】先 esc() 整个文本，再在转义后的文本上匹配模式。
+ * 【安全】先 esc 整个文本，再在转义后的文本上匹配模式。
  */
 function inlineMd(text) {
   let s = esc(text);
-  // 行内代码（优先，避免内部被其他规则干扰）
+ // 行内代码（优先，避免内部被其他规则干扰）
   s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-  // 粗体+斜体
+ // 粗体+斜体
   s = s.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-  // 粗体
+ // 粗体
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // 斜体
+ // 斜体
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  // 链接：[text](url)
+ // 链接：[text](url)
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, txt, href) => {
-    // 安全：只允许 http/https/相对路径
+ // 安全：只允许 http/https/相对路径
     if (/^(https?:\/\/|\/|#)/i.test(href)) {
       const safeHref = href.startsWith('http') ? href : href;
       return `<a href="${safeHref}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>`;
@@ -1075,7 +1075,7 @@ function refreshCurrentDoc() {
   }
 }
 
-// ── 工具气泡文件路径检测 ──
+//  工具气泡文件路径检测
 
 /**
  * 从工具调用/结果中提取文件路径，用于"打开文件"按钮。
@@ -1095,7 +1095,7 @@ function extractFilePath(toolName, args) {
 
 // ── End of File Workspace ──
 
-// ── Task Status ──
+//  Task Status
 function setTaskStatus(text, cls) {
   if (!taskStatus) return;
   taskStatus.textContent = text || '';
@@ -1116,7 +1116,7 @@ function flashTaskStatus(text) {
   }, 1800);
 }
 
-// ── Chat ──
+//  Chat
 async function sendMessage() {
   const msg = chatInput.value.trim();
   if (!msg) return;
@@ -1130,11 +1130,11 @@ async function sendMessage() {
   if (!isRunning) {
     await runChatTask(msg);
   } else {
-    // 有任务运行中：交给服务端分类并按其结论调度（NRF-WO-009-C）。
-    //   question → 优先回答（loop 下个 step 的 system 提示会要求先答）
-    //   constraint / redirect / task → 追加进当前任务上下文
-    //   cancel → 立即中止任务（control，不进入模型上下文）
-    //   pause  → 如实告知本期不支持
+ // 有任务运行中：交给服务端分类并按其结论调度。
+ // question → 优先回答（loop 下个 step 的 system 提示会要求先答）
+ // constraint / redirect / task → 追加进当前任务上下文
+ // cancel → 立即中止任务（control，不进入模型上下文）
+ // pause → 如实告知本期不支持
     try {
       const r = await fetch('/api/inject', {
         method: 'POST',
@@ -1158,8 +1158,8 @@ async function sendMessage() {
         return;
       }
       if (d.action === 'no-running-task') {
-        // 任务其实已结束：这条消息不能丢，改为作为新任务发出去
-        // （用户气泡已渲染，runChatTask 只发请求不会重复渲染）
+ // 任务其实已结束：这条消息不能丢，改为作为新任务发出去
+ // （用户气泡已渲染，runChatTask 只发请求不会重复渲染）
         isRunning = false;
         btnStop.disabled = true;
         await runChatTask(msg);
@@ -1187,9 +1187,9 @@ function markLastUserMessage(kind) {
 }
 
 async function runChatTask(message) {
-  // NRF-WO-009-C：运行期间不再禁用发送按钮。
-  //   工作令要求"执行期间仍允许用户追加指令"，sendMessage() 已有 isRunning
-  //   分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
+ // ：运行期间不再禁用发送按钮。
+ // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
+ // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
@@ -1248,14 +1248,14 @@ async function runChatTask(message) {
               break;
             case 'tool.result':
               {
-                // 文件修改操作 → 也提供打开入口（重新读取最新内容）
+ // 文件修改操作 → 也提供打开入口（重新读取最新内容）
                 const fp = extractFilePath(d.name, null);
-                // tool.result 不携带 arguments，但 d.name 可用；
-                // 对于 write_file/edit_file，路径已在 tool.call 里显示过了，
-                // 这里只为 read_file 结果提供入口（路径可从 content 前缀提取）
+ // tool.result 不携带 arguments，但 d.name 可用；
+ // 对于 write_file/edit_file，路径已在 tool.call 里显示过了，
+ // 这里只为 read_file 结果提供入口（路径可从 content 前缀提取）
                 let resultFp = null;
                 if (d.name === 'read_file' && d.content) {
-                  // readFile 返回格式: "path  [start-end/total]\n..."
+ // readFile 返回格式: "path [start-end/total]\n..."
                   const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
                   if (m) resultFp = m[1];
                 }
@@ -1302,7 +1302,7 @@ async function runChatTask(message) {
   updateSendState();
   currentAbort = null;
   updateModelStatus();
-  refreshStatusPanel(); // NRF-WO-009-C：任务结束后刷新状态面板
+  refreshStatusPanel(); // 任务结束后刷新状态面板
   chatInput.focus();
 }
 
@@ -1315,11 +1315,11 @@ function updateSendState() {
 }
 
 /**
- * 停止任务（NRF-WO-009-C）。
+ * 停止任务。
  * 【为什么先调 /api/cancel】此前只 abort 本地 fetch，那只是断开 SSE ——
- *   服务端 runTask 仍在执行、工具照常跑，停止按钮形同虚设。
- *   现在先请求服务端真实中止（它会 abort 传给 runTask 的 AbortController），
- *   再断开本地事件流。
+ * 服务端 runTask 仍在执行、工具照常跑，停止按钮形同虚设。
+ * 现在先请求服务端真实中止（它会 abort 传给 runTask 的 AbortController），
+ * 再断开本地事件流。
  */
 async function stopTask() {
   const sid = currentSessionId;
@@ -1346,7 +1346,7 @@ async function stopTask() {
   refreshStatusPanel();
 }
 
-// ── Messages ──
+//  Messages
 function addMessage(role, text, intent, toolInfo) {
   const div = document.createElement('div');
   div.className = `msg ${role}`;
@@ -1363,19 +1363,19 @@ function addMessage(role, text, intent, toolInfo) {
   div.appendChild(roleSpan);
   div.appendChild(contentSpan);
 
-  // 追加消息的意图徽章（问题/约束/改目标/任务）；历史回放同样显示
+ // 追加消息的意图徽章（问题/约束/改目标/任务）；历史回放同样显示
   if (intent && intent.kind) attachIntentBadge(div, intent.kind);
 
-  // Tool bubbles are collapsible (NRF-WO-009-A §P3.2: 工具调用应能够折叠展开)
+ // Tool bubbles are collapsible ( §P3.2: 工具调用应能够折叠展开)
   if (role === 'tool') {
     div.title = lang === 'zh' ? '点击展开/收起' : 'Click to expand/collapse';
     div.addEventListener('click', (e) => {
-      // 如果点击的是"打开文件"按钮，不触发折叠
+ // 如果点击的是"打开文件"按钮，不触发折叠
       if (e.target.classList.contains('file-open-btn')) return;
       div.classList.toggle('expanded');
     });
 
-    // NRF-WO-009-D：文件相关工具 → 显示"打开文件"按钮
+ // ：文件相关工具 → 显示"打开文件"按钮
     if (toolInfo && toolInfo.filePath) {
       const btn = document.createElement('button');
       btn.className = 'file-open-btn';
@@ -1422,13 +1422,13 @@ function addSystemMessage(text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-// ── Auto-resize textarea ──
+//  Auto-resize textarea
 function autoResize() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight, 200) + 'px';
 }
 
-// ── Settings Panel ──
+//  Settings Panel
 function openSettings() {
   $('#settings-overlay').classList.remove('hidden');
   loadConfig();
@@ -1437,7 +1437,7 @@ function closeSettings() {
   $('#settings-overlay').classList.add('hidden');
 }
 
-// ── Model Edit Modal ──
+//  Model Edit Modal
 function openModelEdit(idx) {
   const overlay = $('#model-edit-overlay');
   overlay.classList.remove('hidden');
@@ -1490,9 +1490,9 @@ async function saveModel() {
   updateModelStatus();
 }
 
-// ── Event Wiring ──
+//  Event Wiring
 function setupEvents() {
-  // Send / Stop
+ // Send / Stop
   btnSend.onclick = sendMessage;
   btnStop.onclick = stopTask;
   chatInput.onkeydown = (e) => {
@@ -1506,39 +1506,39 @@ function setupEvents() {
     updateSendState();
   };
 
-  // New session
+ // New session
   $('#btn-new-session').onclick = newSession;
 
-  // Status panel toggle（NRF-WO-009-C）
+ // Status panel toggle
   const btnPanel = $('#btn-toggle-panel');
   if (btnPanel) btnPanel.onclick = togglePanel;
-  // 窄屏侧栏抽屉（菜单按钮）
+ // 窄屏侧栏抽屉（菜单按钮）
   const btnMenu = $('#btn-menu');
   if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
-  // 视口跨断点时重新应用面板状态
+ // 视口跨断点时重新应用面板状态
   window.addEventListener('resize', () => applyPanelState());
 
-  // 文件工作区（NRF-WO-009-D）
+ // 文件工作区
   renderTabBar(); // 初始只有"对话"标签
   const btnDocRefresh = $('#btn-doc-refresh');
   if (btnDocRefresh) btnDocRefresh.onclick = refreshCurrentDoc;
 
-  // Session search
+ // Session search
   $('#session-search').oninput = loadSessions;
 
-  // Collapse sidebar
+ // Collapse sidebar
   $('#btn-collapse').onclick = () => {
     $('#sidebar').classList.toggle('collapsed');
   };
 
-  // Settings
+ // Settings
   $('#btn-settings').onclick = openSettings;
   $('#btn-close-settings').onclick = closeSettings;
   $('#settings-overlay').onclick = (e) => {
     if (e.target === $('#settings-overlay')) closeSettings();
   };
 
-  // Theme
+ // Theme
   $('#btn-theme').onclick = () => {
     const cur = document.documentElement.dataset.theme;
     const next = cur === 'dark' ? 'light' : 'dark';
@@ -1551,7 +1551,7 @@ function setupEvents() {
     localStorage.setItem('feather-theme', e.target.value);
   };
 
-  // Language
+ // Language
   $('#btn-lang').onclick = () => {
     lang = lang === 'zh' ? 'en' : 'zh';
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
@@ -1567,7 +1567,7 @@ function setupEvents() {
     updateModelStatus();
   };
 
-  // Model switch
+ // Model switch
   $('#select-model').onchange = async (e) => {
     try {
       await fetch('/api/config', {
@@ -1582,7 +1582,7 @@ function setupEvents() {
     }
   };
 
-  // Test connection
+ // Test connection
   $('#btn-test-conn').onclick = async () => {
     const result = $('#test-result');
     result.textContent = t('testing');
@@ -1603,10 +1603,10 @@ function setupEvents() {
     }
   };
 
-  // Add model
+ // Add model
   $('#btn-add-model').onclick = () => openModelEdit(-1);
 
-  // Model edit modal
+ // Model edit modal
   $('#btn-close-model-edit').onclick = closeModelEdit;
   $('#btn-cancel-model').onclick = closeModelEdit;
   $('#btn-save-model').onclick = saveModel;
@@ -1614,7 +1614,7 @@ function setupEvents() {
     if (e.target === $('#model-edit-overlay')) closeModelEdit();
   };
 
-  // Keyboard: Escape closes modals
+ // Keyboard: Escape closes modals
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeSettings();
@@ -1623,7 +1623,7 @@ function setupEvents() {
   });
 }
 
-// ── Utility ──
+//  Utility
 function esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';

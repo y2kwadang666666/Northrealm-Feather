@@ -1,36 +1,36 @@
 /**
  * 【做什么】模型服务可用性管理（Model Service Health）。
- *   独立于 Agent 进程、用户会话、任务生命周期，专门管理"模型服务当前是否可用"这一维度。
- *   消费级本地模型服务间歇性在线/离线是正常场景，灵羽必须适应而非崩溃。
+ * 独立于 Agent 进程、用户会话、任务生命周期，专门管理"模型服务当前是否可用"这一维度。
+ * 消费级本地模型服务间歇性在线/离线是正常场景，灵羽必须适应而非崩溃。
  *
  * 【为什么存在】此前模型服务不可用时，Gateway 重试耗尽后任务直接 FAILED，
- *   用户必须手动重发。本轮将"模型不可用→任务等待→服务恢复→自动继续"
- *   纳入核心研发范围（NRF-WO-008 §P1/§P2）。
+ * 用户必须手动重发。本轮将"模型不可用→任务等待→服务恢复→自动继续"
+ * 纳入核心研发范围（ §P1/§P2）。
  *
  * 【如何实现】
- *   - ModelServiceState：AVAILABLE / UNAVAILABLE / DEGRADED / CHECKING / UNCONFIGURED / CONFIG_ERROR
- *   - ModelHealthMonitor：单例式监测器，按模型 baseURL 分组，低开销持续监测。
- *     可用时复用正常请求结果更新（零额外探测）；不可用时退避重连（3s→30s 上限）。
- *   - probeService：低成本探测 /v1/models（不发生成请求），用于初始探测与恢复确认。
- *   - 同一 baseURL 的所有会话共享同一健康状态，避免探测风暴。
+ * - ModelServiceState：AVAILABLE / UNAVAILABLE / DEGRADED / CHECKING / UNCONFIGURED / CONFIG_ERROR
+ * - ModelHealthMonitor：单例式监测器，按模型 baseURL 分组，低开销持续监测。
+ * 可用时复用正常请求结果更新（零额外探测）；不可用时退避重连（3s→30s 上限）。
+ * - probeService：低成本探测 /v1/models（不发生成请求），用于初始探测与恢复确认。
+ * - 同一 baseURL 的所有会话共享同一健康状态，避免探测风暴。
  *
  * 【与谁关联】
- *   - 被 core/loop.mjs 引用：重试耗尽后查询健康状态决定是否进入 WAITING。
- *   - 被 gui/server.mjs 引用：SSE 推送模型服务状态变化。
- *   - 依赖 models/gateway.mjs 的 chatStream（探测用真实 HTTP 调用）。
- *   - 与 TaskState 分离：模型服务状态≠任务状态，不修改任务状态机。
+ * - 被 core/loop.mjs 引用：重试耗尽后查询健康状态决定是否进入 WAITING。
+ * - 被 gui/server.mjs 引用：SSE 推送模型服务状态变化。
+ * - 依赖 models/gateway.mjs 的 chatStream（探测用真实 HTTP 调用）。
+ * - 与 TaskState 分离：模型服务状态≠任务状态，不修改任务状态机。
  *
  * 【不可破坏的约定】
- *   - 不建设独立的大型服务管理平台。
- *   - 不持续发送无意义生成请求作为心跳。
- *   - 同一 baseURL 共享健康状态，多会话不分别高频探测。
- *   - 模型名称变化时不得静默选择其他模型。
- *   - 零第三方 npm 依赖。
+ * - 不建设独立的大型服务管理平台。
+ * - 不持续发送无意义生成请求作为心跳。
+ * - 同一 baseURL 共享健康状态，多会话不分别高频探测。
+ * - 模型名称变化时不得静默选择其他模型。
+ * - 零第三方 npm 依赖。
  */
 
 import { ErrorCode, FeatherError } from '../core/contracts.mjs';
 
-// ── 模型服务状态（与 TaskState 完全分离）──
+//  模型服务状态（与 TaskState 完全分离）
 export const ModelServiceState = Object.freeze({
   UNCONFIGURED: 'UNCONFIGURED',   // 尚未配置
   CHECKING: 'CHECKING',           // 正在检查
@@ -63,7 +63,7 @@ export async function probeService(baseURL, modelId) {
     });
     const latencyMs = Date.now() - t0;
     if (res.status === 200) {
-      // 尝试解析模型列表，确认 modelId 存在
+ // 尝试解析模型列表，确认 modelId 存在
       let foundModel = false;
       try {
         const j = await res.json();
@@ -75,7 +75,7 @@ export async function probeService(baseURL, modelId) {
       return { ok: false, status: res.status, error: 'CONFIG_ERROR', latencyMs, configError: true };
     }
     if (res.status === 404) {
-      // /v1/models 不存在，服务可能可用但不支持该端点
+ // /v1/models 不存在，服务可能可用但不支持该端点
       return { ok: true, status: res.status, modelId: null, latencyMs, noModelEndpoint: true };
     }
     return { ok: false, status: res.status, error: 'HTTP_' + res.status, latencyMs };
@@ -90,24 +90,24 @@ export async function probeService(baseURL, modelId) {
  * 模型健康监测器：按 baseURL 分组，低开销持续监测。
  *
  * 【生命周期】
- *   - 创建时自动探测初始状态。
- *   - 可用时：复用正常请求结果（markSuccess），空闲 60s 低频检查。
- *   - 不可用时：退避重连（3s→30s），每次探测后更新状态。
- *   - 同一 baseURL 的所有会话共享同一监测器。
+ * - 创建时自动探测初始状态。
+ * - 可用时：复用正常请求结果（markSuccess），空闲 60s 低频检查。
+ * - 不可用时：退避重连（3s→30s），每次探测后更新状态。
+ * - 同一 baseURL 的所有会话共享同一监测器。
  *
  * 【不可破坏的约定】
- *   - 不重复建立监测定时器（baseURL 为 key，幂等）。
- *   - 不产生大量无意义日志（状态变化时才 emit）。
- *   - 避免请求风暴（退避上限 30s）。
+ * - 不重复建立监测定时器（baseURL 为 key，幂等）。
+ * - 不产生大量无意义日志（状态变化时才 emit）。
+ * - 避免请求风暴（退避上限 30s）。
  */
 export class ModelHealthMonitor {
-  /**
-   * @param {object} opts
-   * @param {string} opts.baseURL
-   * @param {string} opts.modelId
-   * @param {(event: {type: string, data: object}) => void} [opts.onStateChange] 状态变化回调
-   * @param {AbortSignal} [opts.signal] 取消信号（停止监测）
-   */
+ /**
+ * @param {object} opts
+ * @param {string} opts.baseURL
+ * @param {string} opts.modelId
+ * @param {(event: {type: string, data: object}) => void} [opts.onStateChange] 状态变化回调
+ * @param {AbortSignal} [opts.signal] 取消信号（停止监测）
+ */
   constructor({ baseURL, modelId, onStateChange, signal } = {}) {
     this.baseURL = baseURL;
     this.modelId = modelId;
@@ -122,11 +122,11 @@ export class ModelHealthMonitor {
     if (signal) {
       signal.addEventListener('abort', () => this.stop(), { once: true });
     }
-    // 初始探测
+ // 初始探测
     this._probe();
   }
 
-  /** 当前状态快照 */
+ /** 当前状态快照 */
   snapshot() {
     return {
       state: this.state,
@@ -136,7 +136,7 @@ export class ModelHealthMonitor {
     };
   }
 
-  /** 正常请求成功时调用（复用已有请求结果，零额外探测） */
+ /** 正常请求成功时调用（复用已有请求结果，零额外探测） */
   markSuccess() {
     const prev = this.state;
     this.state = ModelServiceState.AVAILABLE;
@@ -146,11 +146,11 @@ export class ModelHealthMonitor {
       this.lastChange = Date.now();
       this._emit('recovered', { from: prev, to: this.state });
     }
-    // 可用时安排低频空闲检查
+ // 可用时安排低频空闲检查
     this._scheduleIdleCheck();
   }
 
-  /** 请求失败时调用（标记降级或不可用） */
+ /** 请求失败时调用（标记降级或不可用） */
   markFailure(errorCode, detail) {
     const prev = this.state;
     let newState;
@@ -179,7 +179,7 @@ export class ModelHealthMonitor {
     }
   }
 
-  /** 主动探测（用于恢复确认） */
+ /** 主动探测（用于恢复确认） */
   async _probe() {
     if (this._stopped) return;
     const prev = this.state;
@@ -207,7 +207,7 @@ export class ModelHealthMonitor {
     }
   }
 
-  /** 退避重连调度 */
+ /** 退避重连调度 */
   _scheduleReconnect() {
     this._clearTimer();
     const delay = this.backoffMs;
@@ -215,11 +215,11 @@ export class ModelHealthMonitor {
     this._timer = setTimeout(() => {
       if (!this._stopped) this._probe();
     }, delay);
-    // 防止定时器阻止进程退出
+ // 防止定时器阻止进程退出
     this._timer?.unref?.();
   }
 
-  /** 空闲低频检查 */
+ /** 空闲低频检查 */
   _scheduleIdleCheck() {
     this._clearTimer();
     this._timer = setTimeout(() => {
@@ -239,14 +239,14 @@ export class ModelHealthMonitor {
     this.onStateChange?.({ type: `model.${type}`, data: { ...data, baseURL: this.baseURL, modelId: this.modelId, at: Date.now() } });
   }
 
-  /** 停止监测（清理定时器） */
+ /** 停止监测（清理定时器） */
   stop() {
     this._stopped = true;
     this._clearTimer();
   }
 }
 
-// ── 全局监测器注册表（按 baseURL 共享，避免多会话重复探测）──
+//  全局监测器注册表（按 baseURL 共享，避免多会话重复探测）
 const _monitors = new Map();
 
 /**
@@ -264,7 +264,7 @@ export function getHealthMonitor(baseURL, modelId, onStateChange) {
     monitor = new ModelHealthMonitor({ baseURL: key, modelId, onStateChange });
     _monitors.set(key, monitor);
   } else if (onStateChange) {
-    // 多个调用者共享同一监测器时，追加回调
+ // 多个调用者共享同一监测器时，追加回调
     const prev = monitor.onStateChange;
     monitor.onStateChange = (evt) => { prev?.(evt); onStateChange(evt); };
   }

@@ -1,9 +1,9 @@
 /**
- * NRF-WO-008 §P10: 连续工作与资源稳定性测试
+ * §P10: 连续工作与资源稳定性测试
  * 有实际工作内容的连续运行，纳入模型中断场景。
  * 内容：多步骤开发任务序列 + 一次模型中断（故障注入）+ 等待恢复 + 自动继续 + 后续新任务。
  * 记录：实际工作时长 / 模型等待时长 / 完成任务数 / 业务成功数 / 失败数及原因 / 自动恢复次数 /
- *       恢复成功次数 / 重复工具执行次数 / 模型请求次数 / 总Token / RSS变化 / 活跃连接 / 未完成任务状态。
+ * 恢复成功次数 / 重复工具执行次数 / 模型请求次数 / 总Token / RSS变化 / 活跃连接 / 未完成任务状态。
  * 注意：不能将长时间等待模型上线计为有效工作时间。
  */
 import http from 'node:http';
@@ -24,7 +24,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REAL_BASE = 'http://127.0.0.1:8080/v1';
 const MODEL = 'ALI QWEN4';
 
-// ── 故障注入代理 ──
+//  故障注入代理
 let faultMode = 'none';
 const proxy = http.createServer((req, res) => {
   if (faultMode === 'reset') { res.destroy(); return; }
@@ -78,12 +78,12 @@ async function run(goal, label) {
   stats.totalCached += task.usage?.cached_tokens ?? 0;
 
   if (task.state === 'WAITING') {
-    // 模型中断 → 等待恢复
+ // 模型中断 → 等待恢复
     record(`${label} → WAITING (${task.stopReason}), 等待模型恢复...`);
     const wStart = Date.now();
     faultMode = 'none'; // 恢复服务
     const monitor = getHealthMonitor(PROXY, MODEL);
-    // 轮询等待恢复（最多 30s）
+ // 轮询等待恢复（最多 30s）
     for (let i = 0; i < 15; i++) {
       await sleep(2000);
       if (monitor.state === ModelServiceState.AVAILABLE) break;
@@ -117,7 +117,7 @@ async function run(goal, label) {
   return { ok };
 }
 
-// ── 任务序列（有实际工作内容）──
+//  任务序列（有实际工作内容）
 record('P10 连续工作开始');
 
 // T1: 创建工具库
@@ -137,7 +137,7 @@ await run('创建 app.js 导入 lib/math 的 add，计算 add(100, 23) 并打印
 // T5: 综合
 await run('读取所有文件，确认 math.js 有 add/mul/div 三个函数且都正确导出，确认所有测试通过。总结项目结构。', 'T5 综合验证');
 
-// ── 资源审计 ──
+//  资源审计
 const rssEnd = rssNow();
 const totalDur = Date.now() - tStart;
 record(`P10 完成: 总耗时=${totalDur}ms 工作=${stats.workMs}ms 等待=${stats.modelWaitMs}ms`);
@@ -154,6 +154,6 @@ record(`最终文件验收: files=${finalOk} test=${finalTest}`);
 stopAllMonitors();
 proxy.close();
 const report = { stats, rssStart, rssEnd, totalDur, finalOk, finalTest, log };
-fs.writeFileSync(path.join(__dirname, '..', 'docs', 'audits', 'NRF-WO-008-P10-CONTINUOUS.json'), JSON.stringify(report, null, 2));
+fs.writeFileSync(path.join(__dirname, '..', 'docs', 'audits', 'P10-CONTINUOUS.json'), JSON.stringify(report, null, 2));
 console.log(log.join('\n'));
 console.log(`\n=== P10 业务成功率: ${stats.tasksBusinessOk}/${stats.tasksCompleted} 最终验收: files=${finalOk} test=${finalTest} ===`);

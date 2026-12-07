@@ -1,29 +1,29 @@
 #!/usr/bin/env node
 /**
- * 【做什么】NRF-WO-006 §P3.4 + §P10.5 按需分层（模式 E）对照基准。
+ * 【做什么】 §P3.4 + §P10.5 按需分层（模式 E）对照基准。
  *
- * 【为什么存在】WO-006 不接受"默认全开（D）"作为最终方案：WO-005 基准显示全开在简单任务上
- *   多花 ~7–13% token 而无成功率收益。本轮实现"按需分层"（delegation=auto）：任务启动时按
- *   目标文本做一次确定性判定，简单任务不注册 delegate_task（省常驻 schema token），复杂任务
- *   才注册（保留分层能力）。本脚本用真实模型对比 A（基线）与 E（按需），回答 P3.4 的六个问题：
- *     1. 简单任务是否接近基础模式成本？（E-S vs A-S）
- *     2. 复杂任务是否保留增强能力？（E-L 是否触发 delegate_task 且完成）
- *     3. 激活成本是多少？（E 相对 A 的 token 差）
- *     4. 缓存复用是否受影响？（记录 maxContextTokens / 前缀相关）
- *     5. 任务成功率是否下降？（E vs A 成功率）
- *     6. 总执行时间是否改善？（durations 对比）
+ * 【为什么存在】 不接受"默认全开（D）"作为最终方案： 基准显示全开在简单任务上
+ * 多花 ~7–13% token 而无成功率收益。本轮实现"按需分层"（delegation=auto）：任务启动时按
+ * 目标文本做一次确定性判定，简单任务不注册 delegate_task（省常驻 schema token），复杂任务
+ * 才注册（保留分层能力）。本脚本用真实模型对比 A（基线）与 E（按需），回答 P3.4 的六个问题：
+ * 1. 简单任务是否接近基础模式成本？（E-S vs A-S）
+ * 2. 复杂任务是否保留增强能力？（E-L 是否触发 delegate_task 且完成）
+ * 3. 激活成本是多少？（E 相对 A 的 token 差）
+ * 4. 缓存复用是否受影响？（记录 maxContextTokens / 前缀相关）
+ * 5. 任务成功率是否下降？（E vs A 成功率）
+ * 6. 总执行时间是否改善？（durations 对比）
  *
  * 【对照设计（§P10.5）】A 与 E **各重复 3 次**（不是只对增强模式重复）：相同模型、相同初始
- *   文件、相同任务、相同窗口、相同采样（temperature=0 默认）、相同资源条件。记录全部结果、
- *   中位数、波动范围、成功率、总 Token、总耗时、缓存数据、实际机制触发情况。
+ * 文件、相同任务、相同窗口、相同采样（temperature=0 默认）、相同资源条件。记录全部结果、
+ * 中位数、波动范围、成功率、总 Token、总耗时、缓存数据、实际机制触发情况。
  *
  * 【任务设计】
- *   S = 简单任务（读 2 个文件列 KEY）—— 目标短、无并列多对象 → E 判定为"不分层"
- *   L = 复杂任务（读 8 个文件，目标含"分别…并汇总"多对象信号）→ E 判定为"分层"
- *   用这两档直接对照 E 的"简单省成本 / 复杂保留能力"两个目标。
+ * S = 简单任务（读 2 个文件列 KEY）—— 目标短、无并列多对象 → E 判定为"不分层"
+ * L = 复杂任务（读 8 个文件，目标含"分别…并汇总"多对象信号）→ E 判定为"分层"
+ * 用这两档直接对照 E 的"简单省成本 / 复杂保留能力"两个目标。
  *
- * 【独立性】指标全部从事件日志独立解析（metricsOf，与 WO-005 同口径，含子任务 token / 压缩 /
- *   淘汰 / 无进展）；模型离线 → BLOCKED（不冒充）。
+ * 【独立性】指标全部从事件日志独立解析（metricsOf，与 同口径，含子任务 token / 压缩 /
+ * 淘汰 / 无进展）；模型离线 → BLOCKED（不冒充）。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,7 +51,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
-  // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
+ // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -59,7 +59,7 @@ async function modelAvailable() {
   return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
-/** 从 data-dir 独立解析真实指标（与 WO-005 基准同口径，含子任务 token / 压缩 / 淘汰 / 无进展） */
+/** 从 data-dir 独立解析真实指标（与 基准同口径，含子任务 token / 压缩 / 淘汰 / 无进展） */
 function metricsOf(dataDir) {
   const sdir = path.join(dataDir, 'sessions');
   const out = {
@@ -157,7 +157,7 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length 
 const spread = (a) => (a.length ? Math.max(...a) - Math.min(...a) : 0);
 
 async function main() {
-  log('北境灵羽 · NRF-WO-006 按需分层（E）对照基准 — A 基线 vs E 按需，各重复 3 次');
+  log('北境灵羽 · 按需分层（E）对照基准 — A 基线 vs E 按需，各重复 3 次');
   const ma = await modelAvailable();
   if (!ma.ok) {
     log(`模型服务不可达（${ma.error ?? ma.base}）——全部标记 BLOCKED`);
@@ -193,7 +193,7 @@ async function main() {
     }
   }
 
-  // ── 汇总：A vs E，中位数 + 波动 + 成功率 + 缓存 ──
+ //  汇总：A vs E，中位数 + 波动 + 成功率 + 缓存
   log('\n──────── A 基线 vs E 按需（中位数 token / 请求 / 成功率 / 缓存）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {
@@ -222,7 +222,7 @@ function flush(summary) {
   const tally = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
   log('\n════════════ 汇总 ════════════');
   for (const [k, v] of Object.entries(tally)) log(`${k}: ${v}`);
-  const out = path.join(repoRoot, 'docs', 'audits', 'NRF-WO-006-BENCHMARK-E.json');
+  const out = path.join(repoRoot, 'docs', 'audits', 'BENCHMARK-E.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), summary, results }, null, 2), 'utf8');
   log(`\n机器可读结果: ${out}`);

@@ -4,9 +4,9 @@
  * 【如何实现】迁移前用 contracts.assertTransition 校验；迁移时更新 updatedAt 并 append 'task.state' 事件。
  * 【与谁关联】core/loop 持有 Task；storage/session 负责持久化；CLI 展示状态。
  * 【不可破坏的约定】
- *   - 终态（COMPLETED/FAILED/CANCELLED）不得再迁出。
- *   - 每次迁移必须落事件，否则恢复时状态会丢。
- *   - stopReason 只有失败/中断/预算耗尽时才写，正常完成写 'completed'。
+ * - 终态（COMPLETED/FAILED/CANCELLED）不得再迁出。
+ * - 每次迁移必须落事件，否则恢复时状态会丢。
+ * - stopReason 只有失败/中断/预算耗尽时才写，正常完成写 'completed'。
  */
 
 import { TaskState, assertTransition, isTerminal, FeatherError, ErrorCode } from './contracts.mjs';
@@ -56,8 +56,8 @@ export function transitionTask(task, to, opt = {}) {
     taskId: task.id,
     from,
     to,
-    // 非终态迁移（READY→RUNNING 等）没有 stopReason，必须用调用方给的 reason，
-    // 否则审计链上会留下 reason:undefined 的断点（缺陷 D4）
+ // 非终态迁移（READY→RUNNING 等）没有 stopReason，必须用调用方给的 reason，
+ // 否则审计链上会留下 reason:undefined 的断点（缺陷 D4）
     reason: opt.reason ?? task.stopReason,
     stepIndex: task.stepIndex,
   });

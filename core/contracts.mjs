@@ -4,12 +4,12 @@
  * 【如何实现】纯数据与纯函数，无 I/O。状态迁移表见 CORE_TRANSITIONS。
  * 【与谁关联】被 core/state、core/loop、models/gateway、tools/registry、storage/session 引用。
  * 【不可破坏的约定】
- *   - TaskState 七态不可增减；ToolOutcome 五态不可合并（尤其 OUTCOME_UNKNOWN 必须独立）。
- *   - 任何终态不得回到 RUNNING（除 INTERRUPTED 经显式恢复）。
- *   - 错误必须带 code，禁止抛裸字符串。
+ * - TaskState 七态不可增减；ToolOutcome 五态不可合并（尤其 OUTCOME_UNKNOWN 必须独立）。
+ * - 任何终态不得回到 RUNNING（除 INTERRUPTED 经显式恢复）。
+ * - 错误必须带 code，禁止抛裸字符串。
  */
 
-// ── 任务生命周期（CORE_CONTRACTS §1.1）
+//  任务生命周期（CORE_CONTRACTS §1.1）
 export const TaskState = Object.freeze({
   READY: 'READY',
   RUNNING: 'RUNNING',
@@ -66,7 +66,7 @@ export const ErrorCode = Object.freeze({
   TOOL_FAILED: 'TOOL_FAILED',
   TOOL_DENIED: 'TOOL_DENIED',               // 被权限策略拒绝（未执行）
   CONTEXT_OVERFLOW: 'CONTEXT_OVERFLOW',     // 预算/窗口层面无法容纳（与"结构非法"是两回事）
-  PROTOCOL_INVALID: 'PROTOCOL_INVALID',     // 消息结构非法：孤儿工具结果/悬空未结算调用/非法角色（NRF-WO-005 §P1.3）
+  PROTOCOL_INVALID: 'PROTOCOL_INVALID',     // 消息结构非法：孤儿工具结果/悬空未结算调用/非法角色
   PATH_DENIED: 'PATH_DENIED',
   CANCELLED: 'CANCELLED',
   CONFIG_INVALID: 'CONFIG_INVALID',
@@ -75,11 +75,11 @@ export const ErrorCode = Object.freeze({
 
 /** 结构化错误：所有失败路径统一用这个类型 */
 export class FeatherError extends Error {
-  /**
-   * @param {string} code   ErrorCode 之一
-   * @param {string} message 人类可读说明
-   * @param {object} [detail] 附加结构化信息（会写入事件日志）
-   */
+ /**
+ * @param {string} code ErrorCode 之一
+ * @param {string} message 人类可读说明
+ * @param {object} [detail] 附加结构化信息（会写入事件日志）
+ */
   constructor(code, message, detail = undefined) {
     super(message);
     this.name = 'FeatherError';

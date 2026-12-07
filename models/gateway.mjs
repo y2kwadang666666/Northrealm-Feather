@@ -2,15 +2,15 @@
  * 【做什么】Model Gateway：OpenAI Chat Completions 兼容协议的唯一出口（流式优先）。
  * 【为什么存在】P2 要求真实模型调用。所有协议差异必须收敛在这里，上层 core 不得感知厂商字段。
  * 【如何实现】
- *   - 用 Node 内置 fetch 读 SSE，按帧解析；文本增量、推理增量、工具参数分片分别累积。
- *   - 工具参数按 index 聚合后一次性 JSON.parse；解析失败标记 incomplete，**不交给执行器**。
- *   - 超时用独立 AbortController，与外部取消信号合并；两者分别映射为 MODEL_TIMEOUT / CANCELLED。
- *   - 记录 TTFT、总耗时、usage（缺失则标 unavailable）。
+ * - 用 Node 内置 fetch 读 SSE，按帧解析；文本增量、推理增量、工具参数分片分别累积。
+ * - 工具参数按 index 聚合后一次性 JSON.parse；解析失败标记 incomplete，**不交给执行器**。
+ * - 超时用独立 AbortController，与外部取消信号合并；两者分别映射为 MODEL_TIMEOUT / CANCELLED。
+ * - 记录 TTFT、总耗时、usage（缺失则标 unavailable）。
  * 【与谁关联】被 core/loop 调用；工具定义格式由 tools/registry 提供（toOpenAITools）。
  * 【不可破坏的约定】
- *   - 绝不打印 apiKey；错误详情里也不得出现。
- *   - 不完整工具调用必须拒发，不得让模型"猜参数"后执行。
- *   - 未知 SSE 字段一律忽略，不得当成文本输出。
+ * - 绝不打印 apiKey；错误详情里也不得出现。
+ * - 不完整工具调用必须拒发，不得让模型"猜参数"后执行。
+ * - 未知 SSE 字段一律忽略，不得当成文本输出。
  */
 
 import { FeatherError, ErrorCode, TokenSource } from '../core/contracts.mjs';
@@ -34,11 +34,11 @@ function classifyNetworkError(e) {
 /**
  * 流式对话。
  * @param {object} o
- * @param {string} o.baseURL   形如 http://127.0.0.1:8085/v1
+ * @param {string} o.baseURL 形如 http://127.0.0.1:8085/v1
  * @param {string} [o.apiKey]
  * @param {string} o.model
- * @param {Array}  o.messages
- * @param {Array}  [o.tools]   OpenAI 格式
+ * @param {Array} o.messages
+ * @param {Array} [o.tools] OpenAI 格式
  * @param {number} [o.temperature=0]
  * @param {number} [o.maxOutputTokens]
  * @param {number} [o.timeoutMs=120000]
@@ -120,7 +120,7 @@ export async function chatStream({
   const ctype = res.headers.get('content-type') || '';
   const isSSE = ctype.includes('text/event-stream');
 
-  // ── 非 SSE 兜底：服务端忽略 stream 参数时按 JSON 处理
+ //  非 SSE 兜底：服务端忽略 stream 参数时按 JSON 处理
   if (!isSSE) {
     let json;
     try { json = await res.json(); }
@@ -151,7 +151,7 @@ export async function chatStream({
     };
   }
 
-  // ── SSE 主路径
+ //  SSE 主路径
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
@@ -194,7 +194,7 @@ export async function chatStream({
           content += d.content;
           onDelta?.({ type: 'text', delta: d.content });
         }
-        // 厂商扩展：思考内容（不混入正文）
+ // 厂商扩展：思考内容（不混入正文）
         const rc = d.reasoning_content ?? d.reasoning;
         if (typeof rc === 'string' && rc.length) {
           reasoning += rc;
@@ -230,7 +230,7 @@ export async function chatStream({
     signal?.removeEventListener('abort', onExternalAbort);
   }
 
-  // ── 工具调用收敛
+ //  工具调用收敛
   const toolCalls = [];
   for (const [idx, cur] of [...acc.entries()].sort((a, b) => a[0] - b[0])) {
     const rawArgs = cur.args ?? '';
@@ -269,7 +269,7 @@ export async function chatStream({
 /**
  * HTTP 状态 → 结构化错误码。
  * 【为什么细分】旧实现把所有非 2xx 都当 MODEL_HTTP_ERROR，导致 401（密钥错）也会被重试，
- *   既浪费请求又掩盖真因。分类后只有"可恢复"的才重试（WO-002 P2.3）。
+ * 既浪费请求又掩盖真因。分类后只有"可恢复"的才重试（ P2.3）。
  */
 export function classifyHttpStatus(status) {
   if (status === 401 || status === 403) return ErrorCode.MODEL_AUTH_ERROR;
@@ -283,7 +283,7 @@ export function classifyHttpStatus(status) {
 export function isRetryableCode(code, detail) {
   if (code === ErrorCode.MODEL_UNAVAILABLE || code === ErrorCode.MODEL_TIMEOUT) return true;
   if (code === ErrorCode.MODEL_RATE_LIMIT) return true;
-  // 流中断可以重试：部分输出会被整体丢弃，不会造成半截工具调用被执行
+ // 流中断可以重试：部分输出会被整体丢弃，不会造成半截工具调用被执行
   if (code === ErrorCode.MODEL_BAD_STREAM) return true;
   if (code === ErrorCode.MODEL_HTTP_ERROR && Number(detail?.status ?? 0) >= 500) return true;
   return false;
@@ -307,7 +307,7 @@ export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}
         : 300 * attempt;
       onRetry?.({ attempt, code: e.code, message: e.message, waitMs, status: e.detail?.status });
       await new Promise((r) => setTimeout(r, waitMs));
-      // 取消必须能打断退避等待，否则用户点了停止还要等几秒
+ // 取消必须能打断退避等待，否则用户点了停止还要等几秒
       if (opts.signal?.aborted) throw new FeatherError(ErrorCode.CANCELLED, '重试等待期间被取消');
     }
   }

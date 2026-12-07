@@ -7,15 +7,15 @@
  * 【不可破坏的约定】不打印、不落盘任何凭据；没有 key 就不发 Authorization 头；失败的用例必须显式标记为未通过。
  *
  * 用法：
- *   FEATHER_BASE=https://api.example.com/v1 FEATHER_MODEL=my-model FEATHER_KEY=xxx node scripts/probe-model.mjs
- *   仅探测本机：FEATHER_BASE=http://127.0.0.1:8085/v1 FEATHER_MODEL=xxx node scripts/probe-model.mjs
- *   （不设 FEATHER_BASE 时默认探测 8085，与 cli 入口 cli/main.mjs 的实际默认一致）
+ * FEATHER_BASE=https://api.example.com/v1 FEATHER_MODEL=my-model FEATHER_KEY=xxx node scripts/probe-model.mjs
+ * 仅探测本机：FEATHER_BASE=http://127.0.0.1:8085/v1 FEATHER_MODEL=xxx node scripts/probe-model.mjs
+ * （不设 FEATHER_BASE 时默认探测 8085，与 cli 入口 cli/main.mjs 的实际默认一致）
  */
 
-// ── 模型配置统一解析（NRF-WO-007-A §3.1）──
+//  模型配置统一解析
 // 不再各自硬编码默认端口。端点只来自 FEATHER_BASE / config/feather.json；
 // 两者都无时明确提示需要配置，而不是静默落到某个猜测端口（§3.1 禁止自行猜测端口）。
-// 见 NRF-WO-007 §P10.5：不得因探测失败就判模型假死，必须用产品实际调用链端点探测。
+// 见 §P10.5：不得因探测失败就判模型假死，必须用产品实际调用链端点探测。
 import { resolveModelConfig } from '../runtime/model-config.mjs';
 
 const mc = resolveModelConfig({ allowDefault: false });
@@ -43,7 +43,7 @@ const main = async () => {
   console.log(`BASE=${BASE}`);
   if (!MODEL) console.log('MODEL=(未指定，将自动从 /models 选择)');
 
-  // ── 1. 服务与模型清单
+ //  1. 服务与模型清单
   let model = MODEL;
   try {
     const t = now();
@@ -64,7 +64,7 @@ const main = async () => {
   }
   console.log(`    使用模型: ${model}`);
 
-  // ── 2. 非流式对话 + usage
+ //  2. 非流式对话 + usage
   try {
     const t = now();
     const r = await fetch(`${BASE}/chat/completions`, {
@@ -79,7 +79,7 @@ const main = async () => {
     } else fail(`HTTP ${r.status}: ${JSON.stringify(j).slice(0, 200)}`);
   } catch (e) { console.log(`\n[2] FAILED  ${e.message}`); fail('非流式请求失败'); }
 
-  // ── 3. 流式
+ //  3. 流式
   try {
     const t = now();
     const r = await fetch(`${BASE}/chat/completions`, {
@@ -110,7 +110,7 @@ const main = async () => {
     }
   } catch (e) { console.log(`\n[3] FAILED  ${e.message}`); fail('流式请求失败'); }
 
-  // ── 4. 工具调用协议（4 用例）
+ //  4. 工具调用协议（4 用例）
   const tools = [{
     type: 'function',
     function: {
