@@ -50,7 +50,7 @@
 ---
 
 **Built for the consumer GPU you already own.** Northrealm Feather is a general-purpose
-**Agent Harness** designed for a normal home desktop rather than a datacenter: **8–12 GB of
+**Agent Harness** designed for a normal home desktop rather than a datacenter: **6–8 GB of
 VRAM**, a **quantized model** (Q4/Q5/Q8), a **quantized KV cache**, and a **small KV cache**
 (4K–8K of working context instead of a nominal 128K). Everything is tuned inside those limits,
 toward a single goal: **speed**. It stays fully model-agnostic — any OpenAI-compatible endpoint,

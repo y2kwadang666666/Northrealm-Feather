@@ -46,7 +46,7 @@
 ---
 
 **Feito para a GPU de consumo que você já tem.** O Feather é um **Agent Harness** universal
-pensado para um PC doméstico comum, não para um datacenter: **8–12 GB de VRAM**, um **modelo
+pensado para um PC doméstico comum, não para um datacenter: **6–8 GB de VRAM**, um **modelo
 quantizado** (Q4/Q5/Q8), um **KV cache quantizado** e um **KV cache pequeno** (4K–8K de
 contexto realmente usado em vez de 128K nominais). Tudo é ajustado dentro desses limites para um
 único objetivo: **velocidade**. Continua totalmente independente de modelo — qualquer endpoint
