@@ -12,13 +12,177 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ToolOutcome } from '../core/contracts.mjs';
+import { estimateText } from '../core/budget.mjs';
 
 const MAX_READ_BYTES = 256 * 1024;   // 单次读取上限
 const MAX_LIST_ENTRIES = 200;
 const DEFAULT_READ_LINES = 200;
 const MAX_SEARCH_RESULTS = 60;
 
-function toPosix(p) { return p.split(path.sep).join('/'); }
+/**
+ * §NRF-WO-014 预算感知读取（从源头解决"读了就被裁掉"）。
+ *
+ * 【问题】旧 readFile 默认返回 200 行（实测约 5,600 tokens）。在 4K 逻辑窗口下，
+ * 历史预算只有约 1,170 tokens，于是"读进来的内容必然在下一次请求前被全部裁掉"——
+ * 模型看不到内容就无法编辑，只能重读，形成读→裁→读的换页抖动。
+ *
+ * 【思路】不增加压缩，而是**让读取结果本身就适配当前预算**：按 token 预算自动限制
+ * 返回行数，使这段内容真的能留在下一次请求里被模型使用（"小而完整的周转"优于
+ * "大而必被扔掉的一次性读取"）。
+ *
+ * 【边界】
+ * - 模型显式给 `max_lines` 时**优先尊重**（用户/模型有明确意图，Harness 不越权改写）。
+ * - 绝不静默截断后伪装成完整文件：始终由 footer 明确"共 N 行，已显示 X-Y"。
+ * - 预算极小时至少返回 MIN_BUDGET_LINES 行，避免返回空内容让模型完全无法判断。
+ */
+const MIN_BUDGET_LINES = 4;
+
+/**
+ * §NRF-WO-014 文件骨架：在极小预算下用"结构行"代替"连续片段"，提高信息密度。
+ *
+ * 【为什么】实测 4K：连续返回 4 行（约 150 tokens）只够看到文件开头几行，模型既看不到
+ * 缺陷位置也看不到函数边界，只能反复重读。同样 150 tokens 若用来放"函数声明 + throw +
+ * 控制流 + BUG 标记"这些结构性行，模型能立刻知道"哪个函数、哪几行可能有问题"，
+ * 再按 start_line 精读——这就是"压缩换信息密度"，而不是"少给内容"。
+ * 【确定性】纯正则提取，不调模型、不做语义推断。
+ * 【诚实】标题明确标注"骨架视图"，绝不把骨架伪装成完整文件内容。
+ */
+const SKELETON_PATTERNS = [
+  { re: /\bBUG\b|\bTODO\b|\bFIXME\b|\bXXX\b/, priority: 0 },
+  { re: /\bthrow\b/, priority: 0 },
+  { re: /^\s*(export\s+)?(async\s+)?function\s+\w+/, priority: 1 },
+  { re: /^\s*(export\s+)?class\s+\w+/, priority: 1 },
+ // 【必须收紧】只认"函数式赋值"，否则 `const total = 0;` 这类普通赋值会把骨架塞满无信息行。
+  { re: /^\s*(export\s+)?const\s+\w+\s*=\s*(async\s+)?(\([^)]*\)\s*=>|function\b)/, priority: 1 },
+  { re: /^\s*import\s+/, priority: 2 },
+  { re: /^\s*export\s*\{/, priority: 2 },
+  { re: /^\s*(if|else\s+if|for|while|switch)\s*\(/, priority: 2 },
+  { re: /\breturn\b/, priority: 2 },
+];
+
+function buildSkeleton(all, maxLines) {
+  const hits = [];
+  for (let i = 0; i < all.length; i++) {
+    const line = all[i];
+    if (!line.trim()) continue;
+    for (const p of SKELETON_PATTERNS) {
+      if (p.re.test(line)) {
+        hits.push({ i, priority: p.priority });
+        break;
+      }
+    }
+  }
+  // 优先级（BUG/throw 最前）+ 行号顺序，保留前 maxLines 条
+  hits.sort((a, b) => a.priority - b.priority || a.i - b.i);
+  const picked = hits.slice(0, maxLines).sort((a, b) => a.i - b.i);
+  return picked.map(({ i }) => `${String(i + 1).padStart(5)}│ ${all[i]}`);
+}
+
+/** 按 token 预算估算可连续返回的行数（预留表头/尾注开销） */
+function linesFittingBudget(all, start, budgetTokens) {
+  const reserveForFrame = 60; // 表头（路径+范围）与尾注（共 N 行/继续读）的估算开销
+  const avail = Math.max(0, budgetTokens - reserveForFrame);
+  let used = 0;
+  let count = 0;
+  for (let i = start - 1; i < all.length; i++) {
+    const t = estimateText(all[i]).tokens + 1; // +1 近似换行与行号开销
+    if (used + t > avail) break;
+    used += t;
+    count += 1;
+  }
+  return Math.max(MIN_BUDGET_LINES, count);
+}
+
+/** 带范围的文件读取 */
+export function readFile(args, ctx) {
+  const target = ctx.workspace.resolve(args.path);
+  if (!fs.existsSync(target)) {
+    return { content: `文件不存在：${ctx.workspace.relative(target)}` };
+  }
+  const stat = fs.statSync(target);
+  if (stat.isDirectory()) return { content: `这是目录，请用 list_directory：${ctx.workspace.relative(target)}` };
+  if (stat.size > MAX_READ_BYTES) {
+    return { content: `文件过大（${stat.size}B > ${MAX_READ_BYTES}B），请用 start_line/max_lines 分段读取。` };
+  }
+
+  const raw = fs.readFileSync(target, 'utf8');
+  const all = raw.split('\n');
+  const start = Math.max(1, Number.isInteger(args.start_line) ? args.start_line : 1);
+
+ // §NRF-WO-014：模型显式指定 max_lines → 尊重；否则若上下文有预算信息 → 按预算决定视图；
+ // 都没有 → 退回旧默认 200 行（大窗口/无预算信息时行为与旧版一致）。
+  const explicit = Number.isInteger(args.max_lines);
+  const budgetTokens = Number.isInteger(ctx.tokenBudget) && ctx.tokenBudget > 0 ? ctx.tokenBudget : 0;
+
+ // 【骨架视图判定】只在"这个文件的全文确实装不进本次预算"时才启用骨架。
+ // 【为什么不用固定阈值】WO-014 实测：固定阈值(400/200)会让 8K 也走骨架，导致模型看到
+ // 结构却读不到实现，反而多跑几轮（8K 从 5-6 步退化到 10 步/40.6K）。正确判据是
+ // "文件全文 token > 本次预算"——够读全文就给全文（最快），只有真装不下才降级为结构行。
+  const fileTokens = estimateText(raw).tokens;
+  const SKELETON_MIN_LINES = 24;
+  const useSkeleton = !explicit && budgetTokens > 0
+    && fileTokens > budgetTokens * 1.1
+    && all.length > SKELETON_MIN_LINES;
+
+  let maxLines;
+  let budgetLimited = false;
+  if (explicit) {
+    maxLines = Math.min(args.max_lines, 1000);
+  } else if (budgetTokens > 0) {
+ // 【关键】先把"整个文件装不进预算"作为限行前提：
+ // 若全文 token ≤ 预算，就**给全文**——碎片化（能装下却只给 30/34 行）会让模型看不到文件末尾，
+ // 只能重读，反而把 8K 从 5-6 步退化到 23-28 步（WO-014 实测教训）。
+    if (fileTokens <= budgetTokens * 1.1 && start === 1) {
+      maxLines = all.length;
+    } else {
+      maxLines = Math.min(linesFittingBudget(all, start, budgetTokens), 1000);
+      budgetLimited = maxLines < DEFAULT_READ_LINES;
+    }
+  } else {
+    maxLines = DEFAULT_READ_LINES;
+  }
+
+  const batchN = Number.isInteger(ctx.batchSize) && ctx.batchSize > 0 ? ctx.batchSize : 1;
+  const relPath = ctx.workspace.relative(target);
+
+  if (useSkeleton) {
+    // 骨架最多取 6 行结构行。
+    // 【为什么只 6 行且不给长提示】实测：表头+长提示合计 72 tokens，比 6 行内容还贵；
+    // 7 个文件同时读时这些重复说明就是"负信息密度"。故把说明压进表头（"[骨架,非全文]"），
+    // 提示统一由换出清单说一次，单条结果只承载结构行本身。
+    const skel = buildSkeleton(all, 5);
+    if (skel.length > 0) {
+      return {
+        content: `${relPath} [骨架,非全文 ${all.length}行/${stat.size}B;用start_line精读]\n${skel.join('\n')}`,
+      };
+    }
+    // 没有识别到结构行（如纯数据文件）→ 退回连续片段
+  }
+
+  const slice = all.slice(start - 1, start - 1 + maxLines);
+  const end = start - 1 + slice.length;
+  const numbered = slice
+    .map((line, i) => `${String(start + i).padStart(5)}│ ${line}`)
+    .join('\n');
+
+ // 尾注：始终如实说明总行数与已显示范围（禁止把截断伪装成完整）。
+ // 【受限时用紧凑写法】预算紧张时省略"或指定 max_lines"等冗余字，把固定开销降到最低。
+  const footer = end < all.length
+    ? (budgetLimited
+        ? `\n…共${all.length}行,已显示${start}-${end},续读start_line=${end + 1}`
+        : `\n…（共 ${all.length} 行，已显示 ${start}-${end}；继续读请用 start_line=${end + 1}${explicit ? '' : ' 或指定 max_lines'}）`)
+    : `\n（文件结束，共 ${all.length} 行）`;
+
+ // §NRF-WO-014 容错提示：当因预算被动缩短时，明确告诉模型"为什么少"以及"该怎么办"。
+ // 低精度/小窗口模型不具备稳定推断能力，Harness 必须把边界显式说清，而不是让模型困惑重试。
+ // 【必须极短】实测：6 行结果里若提示占 120 tokens（40%），7 个文件合计就会超 4K 预算。
+ // 辅助信息不得挤占主体内容——只保留"原因+建议"两个要点。
+  const budgetNote = budgetLimited
+    ? `\n⚠预算紧(${batchN}调用×~${budgetTokens}tok),仅${slice.length}行;建议单文件读取或search_files定位`
+    : '';
+
+  return { content: `${relPath}  [${start}-${end}/${all.length}]\n${numbered}${footer}${budgetNote}` };
+}
 
 /** 目录列表 */
 export function listDirectory(args, ctx) {
@@ -42,38 +206,6 @@ export function listDirectory(args, ctx) {
   });
   const more = fs.readdirSync(target).length > MAX_LIST_ENTRIES ? `\n…（条目超过 ${MAX_LIST_ENTRIES}，已截断）` : '';
   return { content: `${ctx.workspace.relative(target)}/\n${lines.join('\n')}${more}` };
-}
-
-/** 带范围的文件读取 */
-export function readFile(args, ctx) {
-  const target = ctx.workspace.resolve(args.path);
-  if (!fs.existsSync(target)) {
-    return { content: `文件不存在：${ctx.workspace.relative(target)}` };
-  }
-  const stat = fs.statSync(target);
-  if (stat.isDirectory()) return { content: `这是目录，请用 list_directory：${ctx.workspace.relative(target)}` };
-  if (stat.size > MAX_READ_BYTES) {
-    return { content: `文件过大（${stat.size}B > ${MAX_READ_BYTES}B），请用 start_line/max_lines 分段读取。` };
-  }
-
-  const raw = fs.readFileSync(target, 'utf8');
-  const all = raw.split('\n');
-  const start = Math.max(1, Number.isInteger(args.start_line) ? args.start_line : 1);
-  const maxLines = Math.min(
-    Number.isInteger(args.max_lines) ? args.max_lines : DEFAULT_READ_LINES,
-    1000,
-  );
-  const slice = all.slice(start - 1, start - 1 + maxLines);
-  const end = start - 1 + slice.length;
-  const numbered = slice
-    .map((line, i) => `${String(start + i).padStart(5)}│ ${line}`)
-    .join('\n');
-
-  const footer = end < all.length
-    ? `\n…（共 ${all.length} 行，已显示 ${start}-${end}；继续读请用 start_line=${end + 1}）`
-    : `\n（文件结束，共 ${all.length} 行）`;
-
-  return { content: `${ctx.workspace.relative(target)}  [${start}-${end}/${all.length}]\n${numbered}${footer}` };
 }
 
 /** 写入（覆盖或新建） */

@@ -22,7 +22,7 @@
 import crypto from 'node:crypto';
 import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs';
 import { createTask, transitionTask } from './state.mjs';
-import { buildContext } from './context.mjs';
+import { buildContext, extractLastVerification } from './context.mjs';
 import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-intent.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
@@ -323,7 +323,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  //  §P4.3：把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
  // 并累加，使"子任务 token 计入整个任务总成本"（§P3.6/G25）。
   task.usage = usageTotal;
-  const toolStats = { calls: 0, failures: 0, unknown: 0 };
+  const toolStats = { calls: 0, failures: 0, unknown: 0, writes: 0 };
   const taskStarted = performance.now();
  // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
   const progress = new Map();
@@ -337,6 +337,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 结果哈希（即纠偏没带来任何新信息），判"纠偏无效"→ 安全终止，而非继续纠偏。
  // 这比"纠偏后重置 count 再数 N 次"更直接：看纠偏是否真的改变了结果。
   let nudgeBaseline = null; // { [sig]: Set<rHash> }
+ // §NRF-WO-014：探索停滞纠偏的触发条件与一次性开关
+ // droppedTokensSeen 累积"确实发生过换出"的证据，用于区分"窗口装不下"与"任务本身只读"。
+  let exploreNudged = false;
+  let droppedTokensSeen = 0;
+ // §NRF-WO-014：验证通过后的"收尾纠偏"一次性开关（防止完成工作后无限重复验证）
+  let verificationNudged = false;
 
   try {
     while (true) {
@@ -424,6 +430,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         messageCount: built.messages.length,
         trimmed: built.trimmed,
       });
+ // §NRF-WO-014：累计换出证据（供探索停滞纠偏判断"窗口是否真的装不下"）
+      droppedTokensSeen += built.budget?.droppedTokens ?? 0;
 
  //  调模型（同一 step 内重试复用同一份 messages = 请求冻结）
       const reqId = `${task.id}#${step}`;
@@ -606,6 +614,38 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
  //  执行工具（串行，保序）
  // noProgressHits：本批中命中"同签名+同结果达阈值"的项，延迟到整批结算后统一纠偏/终止。
+ //
+ // §NRF-WO-014 预算感知工具输出：按"本批调用数"给每个工具分配输出预算。
+ // 【为什么】4K 实测：模型一次发起 7 个 read_file，每个默认 200 行（约 5,600 tokens），
+ // 总量远超历史预算 1,170 tokens → 下一轮构建上下文时全部被淘汰 → 模型看不到内容、
+ // 无法编辑、只能重读，形成换页抖动。从"读取端"控制单次输出量，让内容真的能留在
+ // 下一次请求里，比事后反复压缩更有效（小而完整 > 大而必扔）。
+ // 【分配】取历史预算的 40% 分给本批工具结果（其余留给已有工作与换出清单）；
+ // 下限 80 tokens 保证极小窗口下仍有可读片段；批量越大每个越少，自然引导模型减少批量。
+      const batchN = Math.max(1, resp.toolCalls.length);
+      const histBudget = Number.isFinite(built?.budget?.historyBudget) ? built.budget.historyBudget : 0;
+ // 【批次预算闸门】4K 实测：即使每次读取已按预算缩到 4 行，7 个只读调用合计仍会超过
+ // 历史预算而被换出。因此再加一道"本批只读调用数"闸门：预算只够支撑 N 个时，超出部分
+ // 返回 NOT_STARTED（明确"未执行、可单次重试"），而不是执行后立刻被裁掉。
+ // 【铁律】只对**只读**工具限流；write_file/edit_file/execute_command 等有副作用的调用
+ // 永不跳过——否则模型会以为已经改完而实际没改，属最严重的一类不一致。
+ //
+ // 【策略：按批平分预算，让每个结果都尽量"完整可读"】
+ // WO-014 实测两轮教训：
+ // ① 固定 260 预留 + 平分 7 份 → 每份 ~140，谁都读不完整 → 反复重读；
+ // ② 加"只执行预算够的 N 个、其余 NOT_STARTED"闸门 → 模型不知道只能读 1 个，仍发 3 个、
+ //    被跳 2 个、再发 3 个，反而制造了新循环（4K 实测）。
+ // 结论：闸门对低精度模型不友好（它不会配合"分批"），应改为**透明平分**——
+ // 每个调用都真实执行，但各自按预算决定返回全文/骨架，由 read_file 自己保证"装得下"。
+ // 这样既不制造 SKIP 循环，也不会让某个结果大到必被换出。
+      const READ_ONLY_TOOLS = new Set(['read_file', 'list_directory', 'search_files', 'read_tool_output', 'read_attachment']);
+      const perToolBudget = histBudget > 0
+        ? Math.max(120, Math.floor((histBudget * 0.85) / batchN))
+        : 0;
+      const readOnlyTotal = resp.toolCalls.filter((c) => READ_ONLY_TOOLS.has(c.name)).length;
+      const readOnlyAffordable = readOnlyTotal; // 不再限流（保留变量供后续观测）
+      const gateActive = false;                 // §WO-014 实测后关闭闸门，理由见上
+      let readOnlyExecuted = 0;
       const noProgressHits = [];
       for (const call of resp.toolCalls) {
         if (signal?.aborted) break;
@@ -619,11 +659,39 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         });
 
         toolStats.calls += 1;
+
+ // §NRF-WO-014：只读调用超预算 → 明确返回 NOT_STARTED（配对完整、不伪造成功、可安全重试）
+        if (gateActive && READ_ONLY_TOOLS.has(call.name) && readOnlyExecuted >= readOnlyAffordable) {
+          const skipContent =
+            `[未执行] 本批只读调用 ${readOnlyTotal} 个，当前窗口预算（约 ${histBudget} tokens）只够执行 ${readOnlyAffordable} 个。` +
+            `本次未读取任何内容，也不会产生副作用；请单独重新调用这一项（${call.name} ${JSON.stringify(call.arguments ?? {})}）。`;
+          const skipped = {
+            toolCallId: call.id, name: call.name,
+            outcome: ToolOutcome.NOT_STARTED, content: skipContent,
+            durationMs: 0, artifact: undefined, truncated: false, dedup: false,
+          };
+          emit('tool.result', {
+            taskId: task.id, step, id: call.id, name: call.name,
+            outcome: ToolOutcome.NOT_STARTED, durationMs: 0,
+            truncated: false, artifact: false, dedup: false,
+          });
+          const skipMsg = { role: 'tool', tool_call_id: call.id, content: skipContent };
+          session.messages.push(skipMsg);
+          session.events.append('message', { message: skipMsg });
+          continue;
+        }
+        if (READ_ONLY_TOOLS.has(call.name)) readOnlyExecuted += 1;
+ // §NRF-WO-014：统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
+        if (call.name === 'write_file' || call.name === 'edit_file') toolStats.writes += 1;
+
         const result = await registry.execute(call, {
           workspace: config.workspace,
           signal,
           artifactDir: session.artifactDir,
           commandPolicy: config.commandPolicy,
+ // §NRF-WO-014：只读工具据此自动限制单次输出（模型显式指定范围时仍以其为准）
+          tokenBudget: perToolBudget,
+          batchSize: batchN,
         });
 
  //
@@ -708,6 +776,52 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           return task;
         }
         nudgeBaseline = null; // 纠偏后确实产生了新结果 → 清除基线，恢复正常判定
+      }
+
+ // §NRF-WO-014 探索停滞纠偏（确定性、一次性、零模型调用）
+ // 【问题】4K 实测：模型连续多步只做 read_file / list_directory，从未调用 write_file/edit_file，
+ // 信息被反复换出，最终因纠偏预算耗尽而 FAILED。骨架已经给出了 BUG 行，但低精度小模型
+ // 不会自己从"信息已足够"推断出"该开始改了"——这正是"精度降低 → 容错率降低"的现场表现。
+ // 【判据】三个条件同时成立才触发，避免误伤真正的分析型任务：
+ //   ① 已走过至少 4 步（给足探索时间）；② 从未发生任何写入；③ 历史上确实发生过换出
+ //   （说明窗口真的紧张、信息确实留不住，而不是任务本身就只读）。只纠偏一次。
+      if (!exploreNudged && task.stepIndex >= 4 && toolStats.writes === 0 && droppedTokensSeen > 0) {
+        exploreNudged = true;
+        const nudge =
+          '[系统提示 · 探索停滞] 你已多步只读取/列目录，还没有修改任何文件，而读到的内容正被窗口挤出。' +
+          '请立即停止重复探索，基于上面的"已换出"记录和最近一次工具结果直接动手：' +
+          '用 edit_file 精确替换（find=要改的那一行原文, replace=改后的行），不要用 write_file 覆盖全文（窗口装不下全文）；' +
+          '若确实缺少某处细节，只精读 1 个文件的某个区间（start_line/max_lines），不要整批重读。';
+        const nudgeMsg = { role: 'user', content: nudge, _source: 'system-explore-stall' };
+        session.messages.push(nudgeMsg);
+        session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-explore-stall' } });
+        emit('turn.nudge', { taskId: task.id, step, reason: 'explore_stall', reads: toolStats.calls, writes: 0 });
+      }
+
+ // §NRF-WO-014 验证通过后的"收尾纠偏"（确定性、一次性、零模型调用）
+ // 【问题】实测 8K 三次重复：2 次出现"第 6 步测试已全绿（退出码 0/14 passed），随后继续重复
+ // read_file 确认到第 22 步 → 纠偏预算耗尽 → 任务被标 FAILED"，而工作区完全正确（验收 PASS），
+ // 且累计 token 从 25.8K 恶化到 83K。这是"状态与成果不一致"，必须修（工作令 §16）。
+ // 【判据】① 最近一次 execute_command 客观通过；② 本轮请求的调用**全部是只读**（说明模型在"再确认"
+ // 而不是在"继续修改"）。两条同时成立才提示收尾，避免干扰仍在写文件的任务。
+ // 【边界】只注入一次；只陈述客观结果并请模型给结论，绝不替模型判定任务已完成（§7 约束）。
+      if (!verificationNudged) {
+        const allReadOnly = resp.toolCalls.length > 0 && resp.toolCalls.every((c) => READ_ONLY_TOOLS.has(c.name));
+        if (allReadOnly) {
+          const ev = extractLastVerification(session.messages);
+          if (ev && ev.passed) {
+            verificationNudged = true;
+            const nudge =
+              `[系统提示 · 验证已通过] 你最近一次执行 \`${ev.cmd}\` 返回退出码 ${ev.exit}` +
+              `${ev.passLine ? ` · ${ev.passLine}` : ''}，这是客观完成证据。` +
+              '请不要再用只读工具重复确认；立即基于已完成的工作给出简短总结（改了什么、验证结果）。' +
+              '若你认为任务目标仍有未满足的部分，请明确指出缺什么，而不是反复读取同一批文件。';
+            const msg = { role: 'user', content: nudge, _source: 'system-verification-passed' };
+            session.messages.push(msg);
+            session.events.append('message', { message: msg });
+            emit('turn.nudge', { taskId: task.id, step, reason: 'verification_passed', reads: toolStats.calls });
+          }
+        }
       }
 
       if (noProgressHits.length > 0) {

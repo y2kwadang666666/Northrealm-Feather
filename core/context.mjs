@@ -300,7 +300,7 @@ function dedupeToolResults(messages) {
  * @param {{maxItems?: number}} [opts]
  * @returns {string} 换出清单文本；无有效条目时返回空串
  */
-function buildEvictionManifest(evictedMessages, { maxItems = 20 } = {}) {
+function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = null } = {}) {
   if (!Array.isArray(evictedMessages) || evictedMessages.length === 0) return '';
 
   // 建立 tool_call_id → {name, args} 映射（同轮 assistant 声明的参数）
@@ -351,6 +351,20 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20 } = {}) {
 
   if (lines.length === 0) return '';
 
+ // §NRF-WO-014 完成证据强化（对应工作令 §7）：把"最近一次验证的真实结果"提到清单最前。
+ // 【为什么】实测：8K 下模型在第 6 步已跑通测试（退出码 0 / 14 passed），但这条证据随后被换出，
+ // 模型看不到它，于是继续重复验证到 19 步、纠偏预算耗尽、任务被标 FAILED——而工作区其实是对的。
+ // 【边界】只陈述**客观结果**（命令、退出码、通过数），绝不替模型下"任务已完成"的结论，
+ // 并明确提示"仍需对照任务目标判断"，避免把 exitCode=0 直接等同于用户要求全部满足。
+  let evidenceLine = '';
+  if (Array.isArray(allMessages) && allMessages.length > 0) {
+    const ev = extractLastVerification(allMessages);
+    if (ev && ev.passed) {
+      evidenceLine = `▶ 最近验证：${ev.cmd} → 退出码 ${ev.exit}${ev.passLine ? ` · ${ev.passLine}` : ''}` +
+        `（客观证据；是否已满足全部任务要求仍需你对照目标判断）`;
+    }
+  }
+
   const omitted = Math.max(0, lines.length - maxItems);
   const shown = omitted > 0 ? lines.slice(-maxItems) : lines;
  // 【为什么文案必须极短】实测（V01/4K）：清单的固定开销（表头+结尾说明）若过长，会吃掉
@@ -362,10 +376,46 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20 } = {}) {
   const tail = '需原文按上方路径重读；仅确认不必重读。小窗口请一次处理一个文件。';
   return [
     header,
+    ...(evidenceLine ? [evidenceLine] : []),
     ...(omitted > 0 ? [`…更早 ${omitted} 项省略`] : []),
     ...shown.map((l) => `· ${l}`),
     tail,
   ].join('\n');
+}
+
+/**
+ * 从全部会话消息里提取"最近一次命令执行的真实结果"（用于完成证据强化）。
+ * 【只读客观字段】命令文本、退出码、通过/失败计数；不做任何"是否完成任务"的语义判断。
+ * @returns {{cmd:string, exit:string, passLine:string, passed:boolean}|null}
+ */
+export function extractLastVerification(messages) {
+  const calls = new Map();
+  for (const m of messages) {
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      for (const tc of m.tool_calls) {
+        const name = tc?.function?.name ?? tc?.name;
+        let args = tc?.function?.arguments ?? tc?.arguments ?? {};
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+        if (tc?.id) calls.set(tc.id, { name, args: args ?? {} });
+      }
+    }
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'tool') continue;
+    const meta = calls.get(m.tool_call_id);
+    if (meta?.name !== 'execute_command') continue;
+    const c = typeof m.content === 'string' ? m.content : '';
+    const exit = c.match(/退出码：([^\n]+)/)?.[1]?.trim();
+    if (!exit) continue;
+    const passLine = c.match(/(\d+\s+passed[^\n]*)/)?.[1]?.trim() ?? '';
+    const failedM = c.match(/(\d+)\s+failed/);
+    const failedN = failedM ? Number(failedM[1]) : null;
+    // "通过"的判据：退出码 0，且（有明确失败计数时为 0，或输出里出现 passed 且无 failed 非零）
+    const passed = exit === '0' && (failedN === null || failedN === 0);
+    return { cmd: String(meta.args?.command ?? '').replace(/\s+/g, ' ').slice(0, 46), exit, passLine, passed };
+  }
+  return null;
 }
 
 /**
@@ -374,15 +424,15 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20 } = {}) {
  * @param {number} budgetTokens 可用 token 额度（裁剪时已预留）
  * @returns {string}
  */
-function fitEvictionManifest(evictedMessages, budgetTokens) {
+function fitEvictionManifest(evictedMessages, budgetTokens, allMessages = null) {
   if (!Array.isArray(evictedMessages) || evictedMessages.length === 0) return '';
   for (let items = 20; items >= 3; items -= 3) {
-    const text = buildEvictionManifest(evictedMessages, { maxItems: items });
+    const text = buildEvictionManifest(evictedMessages, { maxItems: items, allMessages });
     if (!text) return '';
     if (estimateText(text).tokens <= budgetTokens) return text;
   }
   // 最小可用：3 项；仍超则宁可不要清单，也不把一个注定超窗的请求交给后端
-  const minimal = buildEvictionManifest(evictedMessages, { maxItems: 3 });
+  const minimal = buildEvictionManifest(evictedMessages, { maxItems: 3, allMessages });
   return minimal && estimateText(minimal).tokens <= budgetTokens ? minimal : '';
 }
 
@@ -438,9 +488,14 @@ export async function buildContext({
  // §NRF-WO-013：被换出的原始消息（用于生成"换出清单"）= 虚拟内存的页表材料
   let evictedForManifest = [];
 
- // 换出清单的 token 预留：裁剪时先扣掉这份额度，保证清单插入后总请求仍在历史预算内。
- // 260 是"约 14 项紧凑记录 + 头尾说明"的保守上界；实际生成后会按可用额度动态缩减条目。
-  const MANIFEST_RESERVE_TOKENS = 260;
+ // §NRF-WO-014 换出清单额度改为**按窗口比例**，而非固定 260。
+ // 【为什么】4K 实测：7 个文件的骨架结果（约 980 tokens）刚好被固定的 260 预留挤到
+ // 可用预算之外（1169-260=909），导致"读到了却被立刻换出"。预留应随窗口缩放：
+ // 小窗口留小额度（保清单可用又不吃掉工作集），大窗口最多 260。
+  const MANIFEST_RESERVE_TOKENS = Math.min(
+    260,
+    Math.max(140, Math.floor((budget0?.historyBudget ?? 0) * 0.18)),
+  );
 
   if (!budget0.fits) {
     // 有淘汰可能时，把清单额度从历史预算中先扣出
@@ -555,7 +610,7 @@ export async function buildContext({
  // 【为什么不影响协议】连续两条 user 消息是合法序列，且不改动任何 tool_call/tool_result。
  // 【为什么不累积】清单只存在于本次请求的临时消息里，不写回 session.messages。
   const manifestText = evictedForManifest.length > 0
-    ? fitEvictionManifest(evictedForManifest, MANIFEST_RESERVE_TOKENS)
+    ? fitEvictionManifest(evictedForManifest, MANIFEST_RESERVE_TOKENS, messages)
     : '';
   const manifestMessages = manifestText
     ? [{ role: 'user', content: manifestText, __evictionManifest: true }]
