@@ -1,7 +1,8 @@
 {
   "activeModel": "",
   "models": [],
-  "maxSteps": 12,
+  "maxSteps": 20,
+  "port": 3000,
   "language": "auto",
   "commandPolicy": {
     "mode": "deny-list",
