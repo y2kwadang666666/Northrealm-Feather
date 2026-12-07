@@ -494,7 +494,7 @@ export async function buildContext({
  // 小窗口留小额度（保清单可用又不吃掉工作集），大窗口最多 260。
   const MANIFEST_RESERVE_TOKENS = Math.min(
     260,
-    Math.max(140, Math.floor((budget0?.historyBudget ?? 0) * 0.18)),
+    Math.max(140, Math.floor((budget0?.historyBudget ?? 0) * 0.12)),
   );
 
   if (!budget0.fits) {
