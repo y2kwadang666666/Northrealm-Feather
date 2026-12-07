@@ -587,6 +587,15 @@ body {
 .cap-check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
 .cap-check input[type="checkbox"] { accent-color: var(--blue); }
 .btn-pause { color: var(--warn, #f59e0b); }
+.sidebar-files { padding: 8px 12px; border-top: 1px solid var(--border); }
+.file-browse-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.file-browse-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); }
+.file-browse-list { max-height: 160px; overflow-y: auto; }
+.file-browse-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; color: var(--text); }
+.file-browse-item:hover { background: var(--bg-hover); }
+.file-browse-item .file-icon { font-size: 12px; opacity: 0.7; }
+.file-browse-item .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-browse-item .file-size { margin-left: auto; font-size: 11px; color: var(--text2); flex-shrink: 0; }
 
 /* Task status strip */
 .task-status {
