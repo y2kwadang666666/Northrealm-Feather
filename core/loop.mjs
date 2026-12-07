@@ -24,6 +24,7 @@ import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext, extractLastVerification } from './context.mjs';
 import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-intent.mjs';
+import { loadProjectDoc, formatProjectDoc } from '../runtime/project-doc.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 
@@ -60,7 +61,7 @@ export function defaultSystemPrompt(toolNames, opts = {}) {
     ? 'This machine runs Windows. The shell is cmd.exe. POSIX tools such as find, grep, head, cat, ls, sed, awk may NOT exist — use the provided file tools instead of those commands.'
     : 'This machine runs a POSIX-like shell. Prefer the provided file tools over raw shell commands when possible.';
 
-  return [
+  const lines = [
     'You are Feather, a general-purpose coding agent running in a local workspace.',
     '',
     'Environment:',
@@ -77,7 +78,16 @@ export function defaultSystemPrompt(toolNames, opts = {}) {
     '- If a tool result is unknown or a command timed out, verify the real state instead of repeating the call.',
     '',
     `Available tools: ${toolNames.join(', ')}`,
-  ].join('\n');
+  ];
+
+  // 【§NRF-WO-020-A §11.1】项目约定（来自工作区 AGENTS.md / .feather/PROJECT.md）。
+  // 【为什么必须条件追加而不是无条件 push】工作区没有约定文件时，system prompt 必须与旧版
+  // **逐字节完全一致**（多一个空行都会让所有既有基线少 1 token 并对齐失败）。
+  // 有约定文件时其内容通常稳定不变 → 前缀稳定 → 不额外破坏 KV 复用（§14.2）。
+  const docSection = formatProjectDoc(opts.projectDoc);
+  if (docSection) lines.push(docSection);
+
+  return lines.join('\n');
 }
 
 function toolCallSignature(call) {
@@ -197,6 +207,34 @@ export function detectWorkProgress(progress, sigResultSeq, toolStats) {
 }
 
 /**
+ * 【做什么】判断历史工具调用里是否存在"同一签名重复出现"——即模型确实在**原地打转**。
+ *
+ * 【为什么需要它】探索停滞纠偏（explore_stall）的旧判据是
+ * `步数≥4 && 零写入 && 发生过换出`。这会**误伤合法的只读分析任务**：
+ * 用户要求"审计这段代码 / 这个项目用什么语言 / 把这 6 个文件的事实关联起来"时，
+ * 模型本来就不该写文件，但只要窗口紧张发生过换出，就会被注入"立即停止探索、直接动手改"，
+ * 它可能因此去改根本不需要改的文件（工作令 §6-A 明令禁止）。
+ *
+ * 本函数提供一条**确定性**的"打转"证据：是否有一个签名被反复用了 ≥2 次。
+ * 只有"反复读同一处"才算打转；读了 12 个**不同**文件属于有效探索。
+ *
+ * 【不可破坏的约定】纯判定，不改任何状态；不读取模型输出语义。
+ * 【与谁关联】core/loop.mjs 的 explore_stall 判据；tests/unit.virtual-context.test.mjs 的确定性用例。
+ * @param {{sig:string,rHash:string}[]} sigResultSeq 历史签名-结果序列
+ * @returns {boolean} 是否存在重复签名
+ */
+export function hasRepeatSignature(sigResultSeq) {
+  if (!Array.isArray(sigResultSeq) || sigResultSeq.length < 2) return false;
+  const seen = new Set();
+  for (const x of sigResultSeq) {
+    if (!x || typeof x.sig !== 'string') continue;
+    if (seen.has(x.sig)) return true;
+    seen.add(x.sig);
+  }
+  return false;
+}
+
+/**
  * 【做什么】检测 A→B→A→B 式循环：最近序列里两个**不同**签名交替出现，且各自的结果哈希保持不变。
  * 【为什么存在】 要求识别"多签名循环"。单签名重复已被 progress.count 捕获，
  * 但模型可能"反复读文件 A / 反复读文件 B"——两个签名各自结果都不变、来回切换，整体原地打转，
@@ -301,7 +339,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   const toolDefs = registry.list();
   // §NRF-WO-010-C 能力适配：tools 能力关闭时不发送工具定义
   const apiTools = (capabilities?.tools === false) ? [] : toOpenAITools(toolDefs);
-  const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name));
+  // 【§NRF-WO-020-A §11.1】项目约定只在会话任务开始时读一次（不每步重读，避免反复 I/O）。
+  // 小窗口（<8K）不加载：那点历史预算装了约定就装不下工作内容（见 runtime/project-doc.mjs）。
+  const projectDoc = loadProjectDoc(config.workspace?.root, { contextWindow: config.contextWindow });
+  const systemPrompt = defaultSystemPrompt(toolDefs.map((d) => d.name), { projectDoc });
 
   const maxSteps = config.maxSteps ?? 12;
   // §NRF-WO-011 动态执行预算：初始预算耗尽时，若检测到有效工作进展，允许有限扩展
@@ -730,6 +771,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       const perToolBudget = remainingHistory > 0
         ? Math.max(200, Math.floor((remainingHistory * 0.72) / expandCount))
         : 0;
+      // 【§NRF-WO-020-A §5】把本批预算口径写进事件，便于"真实任务里核验 remainingHistory 是否
+      // 随工作推进递减、fullFilesAffordable 是否随之下调"。只在小窗口（histBudget>0）时发，
+      // 避免大窗口任务产生无意义日志（§6.1 约束）。
+      if (histBudget > 0) {
+        emit('read.budget', {
+          taskId: task.id, step,
+          histBudget, usedHistory, remainingHistory,
+          fullFilesAffordable, perToolBudget, batchN,
+        });
+      }
       let readIdx = 0;
       const noProgressHits = [];
       for (const call of resp.toolCalls) {
@@ -854,10 +905,18 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 【问题】4K 实测：模型连续多步只做 read_file / list_directory，从未调用 write_file/edit_file，
  // 信息被反复换出，最终因纠偏预算耗尽而 FAILED。骨架已经给出了 BUG 行，但低精度小模型
  // 不会自己从"信息已足够"推断出"该开始改了"——这正是"精度降低 → 容错率降低"的现场表现。
- // 【判据】三个条件同时成立才触发，避免误伤真正的分析型任务：
- //   ① 已走过至少 4 步（给足探索时间）；② 从未发生任何写入；③ 历史上确实发生过换出
- //   （说明窗口真的紧张、信息确实留不住，而不是任务本身就只读）。只纠偏一次。
-      if (!exploreNudged && task.stepIndex >= 4 && toolStats.writes === 0 && droppedTokensSeen > 0) {
+ //
+ // 【§NRF-WO-020-A §6-A 修复：新增"原地打转"证据】
+ // 旧判据为 `stepIndex>=4 && writes===0 && droppedTokensSeen>0`，**会误伤合法的只读分析任务**：
+ // 用户要求"审计这段代码/这个项目用什么语言/跨文件事实关联"时，模型本来就不该写文件，
+ // 但只要发生过换出，就会被注入"立即停止探索、直接动手改"的指令 —— 它可能因此去改
+ // 根本不需要改的文件，属于把分析任务带偏（工作令 §6-A 明令禁止）。
+ //
+ // 新判据额外要求：历史调用里**存在同一签名出现 ≥2 次**（真的在反复读同一处）。
+ // 这样"读了 12 个不同文件"的 C02 类任务不会触发，而"反复读同一个文件"的打转才会触发。
+ // 三条既有条件保留：给足探索时间、零写入、确实发生过换出（窗口真的紧张）。
+      if (!exploreNudged && task.stepIndex >= 4 && toolStats.writes === 0
+        && droppedTokensSeen > 0 && hasRepeatSignature(sigResultSeq)) {
         exploreNudged = true;
         const nudge =
           '[系统提示 · 探索停滞] 你已多步只读取/列目录，还没有修改任何文件，而读到的内容正被窗口挤出。' +

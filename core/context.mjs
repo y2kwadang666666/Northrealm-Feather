@@ -420,10 +420,34 @@ export function extractLastVerification(messages) {
     const exit = c.match(/退出码：([^\n]+)/)?.[1]?.trim();
     if (!exit) continue;
     const passLine = c.match(/(\d+\s+passed[^\n]*)/)?.[1]?.trim() ?? '';
-    const failedM = c.match(/(\d+)\s+failed/);
-    const failedN = failedM ? Number(failedM[1]) : null;
-    // "通过"的判据：退出码 0，且（有明确失败计数时为 0，或输出里出现 passed 且无 failed 非零）
-    const passed = exit === '0' && (failedN === null || failedN === 0);
+
+    // 失败计数：同时覆盖两种常见测试框架输出
+    //   "11 passed, 0 failed"（自写脚本） 与  "# fail 0"（node --test）
+    const failedN = (() => {
+      const a = c.match(/(\d+)\s+failed/i);
+      if (a) return Number(a[1]);
+      const b = c.match(/#\s*fail\s+(\d+)/i);
+      if (b) return Number(b[1]);
+      return null;
+    })();
+
+    // 【§NRF-WO-020-A §8-E 修复】"通过"的判据不能只看退出码。
+    //
+    // 旧实现 `passed = exit === '0' && (failedN === null || failedN === 0)` 有真实危害：
+    // `ls` / `echo hi` / `cat file` / `git status` 这类**无关命令**退出码都是 0，
+    // 且输出里没有任何 passed/failed 字样 → failedN 为 null → 被判定 passed=true，
+    // 进而触发"验证已通过，请收尾"纠偏，让模型草率结束**尚未完成**的任务。
+    // 工作令 §8-E 明确禁止"将退出码 0 直接解释为任务完成"。
+    //
+    // 新判据：除了退出码 0 与失败计数为 0，还必须出现**明确的测试通过信号**：
+    //   "N passed" 或 node --test 的 "# pass N"。
+    // 没有通过信号的命令（ls/echo/…)一律视为 passed=false —— 它可能成功了，
+    // 但**不构成任务完成证据**。这两个概念在本函数里必须分开。
+    const hasPassSignal = /\d+\s+passed/i.test(c) || /#\s*pass\s+\d+/i.test(c);
+    const passed = exit === '0'
+      && (failedN === null || failedN === 0)
+      && hasPassSignal;
+
     return { cmd: String(meta.args?.command ?? '').replace(/\s+/g, ' ').slice(0, 46), exit, passLine, passed };
   }
   return null;

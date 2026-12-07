@@ -8,7 +8,7 @@
  * 【对应工作令】K01/K02/K03/K07/K08/K09/K10/K15，以及骨架视图与诚实截断。
  */
 
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { planWorkingSet, assertContextProtocol, extractLastVerification } from '
 import { planValueTrim, estimateText, computeBudget } from '../core/budget.mjs';
 import { readFile } from '../tools/fs.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
+import { hasRepeatSignature } from '../core/loop.mjs';
 
 // ── 工具：构造 tool_round 单元（assistant 声明 + tool 结果） ──
 function round(id, name, args, content) {
@@ -235,4 +236,85 @@ test('清单预留随窗口缩放：4K 预留小于 8K/32K，且都受 260 上�
   assert.ok(r4.budget.manifestTokens <= 260);
   // 大窗口未必触发淘汰，但若触发，清单额度也不得超 260
   if (r32.budget.evictionManifest) assert.ok(r32.budget.manifestTokens <= 260);
+});
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-A §5：剩余预算口径（防止回退到"总预算算件数"）
+// 【为什么必须锁死】WO-019 修复前用 histBudget（总预算）决定"本批能展开几个完整文件"，
+// 于是每批都按满预算展开，跨批累积必然撑爆 → 换出 → 前缀断裂 → 重 Prefill → 再满预算展开，
+// 形成 8K 下的"读→换出→重读"循环。这段口径一旦被改回去，症状会静默重现。
+// ───────────────────────────────────────────────────────────
+describe('[§5] 剩余预算口径', () => {
+  test('用「剩余历史预算」而不是总预算决定可展开文件数', () => {
+    const src = fs.readFileSync(new URL('../core/loop.mjs', import.meta.url), 'utf8');
+    // 必须由 histBudget - usedHistory 得出 remainingHistory
+    assert.match(src, /const remainingHistory = histBudget > 0 \? Math\.max\(0, histBudget - usedHistory\)/,
+      'remainingHistory 必须 = max(0, histBudget - usedHistory)');
+    // fullFilesAffordable 必须用 remainingHistory 计算
+    assert.match(src, /const fullFilesAffordable = remainingHistory > 0[\s\S]{0,160}remainingHistory \* 0\.72/,
+      'fullFilesAffordable 必须基于 remainingHistory');
+    // 禁止回退：用总预算直接算件数
+    assert.doesNotMatch(src, /fullFilesAffordable = histBudget > 0\s*\n\s*\?\s*Math\.max\(1, Math\.floor\(\(histBudget \* 0\.72\)/,
+      '不得用总预算 histBudget 计算可展开文件数');
+  });
+
+  test('剩余预算耗尽时只读调用一律降级为引用（不给全文）', () => {
+    const src = fs.readFileSync(new URL('../core/loop.mjs', import.meta.url), 'utf8');
+    assert.match(src, /const expandThis = !isReadOnly \|\| readIdx < fullFilesAffordable/,
+      'expandThis 必须由 readIdx < fullFilesAffordable 决定');
+    assert.match(src, /referenceOnly: isReadOnly && !expandThis/,
+      '未展开的只读调用必须走 referenceOnly');
+  });
+
+  test('每批读取预算写入事件（可观测，便于真实任务核验）', () => {
+    const src = fs.readFileSync(new URL('../core/loop.mjs', import.meta.url), 'utf8');
+    assert.match(src, /emit\('read\.budget'/);
+    assert.match(src, /histBudget, usedHistory, remainingHistory/);
+  });
+});
+
+
+// ───────────────────────────────────────────────────────────
+// §NRF-WO-020-A §6-A：探索停滞判据不得误伤纯分析任务
+// 【为什么必须锁死】explore_stall 旧判据只看"零写入 + 有过换出"，
+// 会把"审计代码 / 跨文件事实关联"这类**本来就不该写文件**的任务当成"停滞"，
+// 注入"立即动手改"的指令，可能让模型去改根本不需改的文件。
+// 新增的确定性证据：必须有"同一签名重复出现"（真的在原地打转）。
+// ───────────────────────────────────────────────────────────
+describe('[§6-A] 打转判定（hasRepeatSignature）', () => {
+  test('读 12 个不同文件（纯分析）→ 不算打转', () => {
+    const seq = Array.from({ length: 12 }, (_, i) => ({ sig: `read_file:{"path":"f${i}.js"}`, rHash: `h${i}` }));
+    assert.equal(hasRepeatSignature(seq), false, '有效探索（不同文件）不应被判为打转');
+  });
+
+  test('同一文件被反复读取 → 算打转', () => {
+    const seq = [
+      { sig: 'read_file:{"path":"a.js"}', rHash: 'h1' },
+      { sig: 'read_file:{"path":"b.js"}', rHash: 'h2' },
+      { sig: 'read_file:{"path":"a.js"}', rHash: 'h1' },
+    ];
+    assert.equal(hasRepeatSignature(seq), true, '同一签名出现两次即构成打转证据');
+  });
+
+  test('同一调用连续重复 3 次 → 算打转', () => {
+    const seq = Array.from({ length: 3 }, () => ({ sig: 'execute_command:{"command":"ls"}', rHash: 'h' }));
+    assert.equal(hasRepeatSignature(seq), true);
+  });
+
+  test('空序列 / 单条 → 不算打转', () => {
+    assert.equal(hasRepeatSignature([]), false);
+    assert.equal(hasRepeatSignature([{ sig: 'a', rHash: 'h' }]), false);
+  });
+
+  test('非数组或脏数据 → 安全返回 false（不抛异常）', () => {
+    assert.equal(hasRepeatSignature(null), false);
+    assert.equal(hasRepeatSignature(undefined), false);
+    assert.equal(hasRepeatSignature([{ sig: null }, {}, { sig: 'a' }]), false);
+  });
+
+  test('explore_stall 判据必须包含 hasRepeatSignature（防回退到"只看零写入"）', () => {
+    const src = fs.readFileSync(new URL('../core/loop.mjs', import.meta.url), 'utf8');
+    assert.match(src, /toolStats\.writes === 0[\s\S]{0,80}hasRepeatSignature\(sigResultSeq\)/,
+      'explore_stall 必须同时要求"有重复签名证据"，否则会误伤纯分析任务');
+  });
 });
