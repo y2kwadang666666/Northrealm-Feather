@@ -35,6 +35,8 @@ function safeName(s) {
  */
 export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
   const tools = new Map();
+  // 注册表级共享上下文（由调用方在创建后赋值），透传给所有工具 handler
+  let registryDataDir = artifactDir ? path.dirname(artifactDir) : null;
 
   function register(def) {
     if (!def?.name) throw new Error('工具必须有 name');
@@ -195,8 +197,10 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     });
 
     try {
+      // 注入 registry 级共享上下文（如 dataDir），供工具读取
+      const handlerCtx = { ...ctx, workspace: ctx.workspace, dataDir: registryDataDir };
       const result = await Promise.race([
-        Promise.resolve(def.handler(call.arguments, { ...ctx, workspace: ctx.workspace })),
+        Promise.resolve(def.handler(call.arguments, handlerCtx)),
         timeoutPromise,
         abortPromise,
       ]);
@@ -221,13 +225,18 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       }
       const raw = result?.content ?? '';
       const budgeted = applyOutputBudget(raw, def.name);
-      return done(ToolOutcome.COMPLETED, {
+      // §NRF-WO-010-B：尊重 handler 返回的 outcome（如 read_attachment 的 FAILED）
+      // 此前 bug：registry 无条件返回 COMPLETED，导致 handler 的 outcome: FAILED
+      // 被覆盖为 COMPLETED → 调用方（core/loop）误判工具成功。
+      const outcome = result?.outcome && result.outcome !== 'COMPLETED' ? result.outcome : ToolOutcome.COMPLETED;
+      return done(outcome, {
         content: budgeted.content,
         artifact: result?.artifact ?? budgeted.artifact,
         truncated: budgeted.truncated || Boolean(result?.artifact),
  //
         __subtaskUsage: result?.__subtaskUsage,
         dedup: budgeted.dedup,
+        error: result?.error ? { code: result.error, message: raw } : undefined,
       });
     } catch (e) {
  // 副作用工具超时/取消：可能已部分生效 → OUTCOME_UNKNOWN，禁止自动重试
@@ -258,5 +267,8 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
     }
   }
 
-  return { register, list, get, validateArgs, execute, applyOutputBudget };
+  // 暴露 setter 供调用方注入共享上下文（如 dataDir）
+  function setDataDir(dir) { registryDataDir = dir; }
+
+  return { register, list, get, validateArgs, execute, applyOutputBudget, setDataDir };
 }

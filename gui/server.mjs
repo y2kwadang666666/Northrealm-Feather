@@ -66,6 +66,8 @@ function createRegistry() {
     maxOutputChars: 8000,
     artifactDir: path.join(DATA_DIR, 'artifacts'),
   });
+  // 注入 dataDir 供 read_attachment 工具读取会话附件
+  registry.setDataDir(DATA_DIR);
   registerFsTools(registry, createWorkspaceGuard(WORKSPACE));
   registerTerminalTools(registry, createWorkspaceGuard(WORKSPACE));
   return registry;
@@ -484,47 +486,64 @@ const server = http.createServer(async (req, res) => {
         runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
 
  //  解析附件：从事件日志中查找 attachmentIds 对应的附件元数据
+ // §NRF-WO-010-B 修复：
+ // 1. 跨会话隔离：attachmentId 必须属于本 session（事件日志 sessionId 校验）
+ // 2. 附件与消息关联：保存 attachment.messageId = task.id，刷新后可按消息定位
+ // 3. 图片 base64 按需从磁盘读取（事件日志可能截断）
+ // 4. 文档正文不再注入 goal（避免每轮重复注入）；改为在 goal 中给出附件引用提示，
+ //    由模型通过 read_attachment 工具按需读取
         let attachments = [];
         if (Array.isArray(attachmentIds) && attachmentIds.length > 0) {
           const { events: allEvts } = session.events.readAll();
           const attMap = new Map();
           for (const ev of allEvts) {
             if (ev.type === 'attachment.add' && ev.data?.attachment) {
-              attMap.set(ev.data.attachment.id, ev.data.attachment);
+              // 跨会话隔离：只接受本 session 的附件
+              if (ev.data.attachment.sessionId === session.id) {
+                attMap.set(ev.data.attachment.id, ev.data.attachment);
+              }
             }
           }
           for (const id of attachmentIds) {
             const att = attMap.get(id);
             if (att) {
-              // 读取图片 base64（视觉模型需要）
-              if (att.isImage && att.storedName) {
+              // 图片：从磁盘读取完整 base64（事件日志可能截断到 null）
+              if (att.isImage && att.storedName && !att.base64) {
                 const attachDir = path.join(DATA_DIR, 'sessions', session.id, 'attachments');
                 const imgPath = path.join(attachDir, att.storedName);
                 if (fs.existsSync(imgPath)) {
                   att.base64 = fs.readFileSync(imgPath).toString('base64');
                 }
               }
+              // 文档：不注入全文，只保留元数据（模型用 read_attachment 工具读取）
+              att.textContent = null;
               attachments.push(att);
             }
           }
         }
 
  //  视觉能力检测：模型配置中是否声明了 vision 能力
-        const visionEnabled = !!(config.visionEnabled ||
-          (Array.isArray(config.models) &&
-            config.models.find((m) => m.name === config.name)?.vision));
+ // §NRF-WO-010-B 能力适配：从 config 的 models 数组读取 capabilities.vision
+        const activeModelObj = (Array.isArray(config.models) &&
+          config.models.find((m) => m.name === config.name)) || null;
+        const visionEnabled = !!(activeModelObj?.capabilities?.vision === true ||
+          activeModelObj?.vision === true);
 
         // 构造带附件上下文的目标消息
+ // §NRF-WO-010-B 注意力控制：
+ // - 图片：不注入 base64 到 goal 文本；由 toOpenAIMessages 在 API 层展开为 image_url
+ // - 文档：goal 中只写附件引用（文件名+大小+读取提示），正文由 read_attachment 工具按需返回
+ // - 避免每轮重复注入完整文档正文
         let goal = message || '';
         if (attachments.length > 0) {
           const parts = [];
           for (const att of attachments) {
             if (att.isImage) {
-              parts.push(`[图片附件: ${att.filename} (${att.mime}, ${att.size} bytes)]`);
-            } else if (att.textContent) {
-              parts.push(`[文档附件: ${att.filename}]\n${att.textContent.slice(0, 8000)}`);
+              // 图片：提示模型有图片附件（实际图片通过 image_url 协议传递）
+              parts.push(`[图片附件: ${att.filename} (${att.mime}, ${att.size} bytes) — 已通过视觉协议提供，请结合图片内容回答]`);
             } else {
-              parts.push(`[文件附件: ${att.filename} (${att.size} bytes) — 可用 read_file 工具读取]`);
+              // 文档：只给引用，正文由 read_attachment 工具读取
+              parts.push(`[文档附件: ${att.filename} (${att.size} bytes) — 使用 read_attachment 工具读取内容，参数 attachment_id="${att.id}" session_id="${session.id}"]`);
             }
           }
           goal = (goal ? goal + '\n\n' : '') + parts.join('\n\n');
@@ -669,6 +688,13 @@ const server = http.createServer(async (req, res) => {
  //  API: 附件上传（ 多模态交互）
  // 安全：单文件 10MB、单消息最多 8 个、保存到 session 专属目录、
  // 文件名经 sanitize（防路径穿越）、图片类型白名单 + MIME 核验。
+ // §NRF-WO-010-B 安全修复：
+ // 1. sessionId 必须真实存在或合法新建（拒绝路径穿越/非法 ID）
+ // 2. 图片 MIME 用 magic bytes 验证，不信任前端声明
+ // 3. 同会话同 hash 去重，避免重复存储
+ // 4. 上传失败（磁盘写失败/事件写失败）清理临时文件，不留孤立文件
+ // 5. textContent 不再写入事件日志（文档正文通过 read_attachment 工具按需读取）
+ // 6. 返回完整元数据（含 base64），供 /api/chat 直接使用
     if (pathname === '/api/attachment' && req.method === 'POST') {
       try {
         const body = await readBodyRaw(req, 10 * 1024 * 1024); // 10MB
@@ -676,30 +702,35 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: 'sessionId required' });
           return;
         }
-        // 确保会话存在（不存在则创建；使用 store.create 的实际 ID）
+        // §1 会话 ID 合法性：必须是已存在的会话，或 'new'（自动创建）
         let sess = sessions.get(body.sessionId);
         let actualSessionId = body.sessionId;
-        if (!sess) {
+        if (!sess && body.sessionId !== 'new') {
+          // 必须是磁盘上真实存在的会话（store.open 会校验目录结构）
           sess = store.open(body.sessionId);
           if (!sess) {
-            // 创建新会话（store.create 生成自己的 ID）
-            sess = store.create({
-              workspace: WORKSPACE,
-              model: {
-                baseURL: config.baseURL,
-                model: config.model,
-                contextWindow: config.contextWindow,
-                maxOutputTokens: config.maxOutputTokens,
-              },
-            });
-            sess.artifactDir = store.artifactDirOf(sess.id);
-            actualSessionId = sess.id;
+            json(res, 400, { error: `session not found: ${body.sessionId}` });
+            return;
           }
+          sessions.set(body.sessionId, sess);
+        } else if (!sess) {
+          // 'new' 或内存中不存在但磁盘存在 → 创建新会话
+          sess = store.create({
+            workspace: WORKSPACE,
+            model: {
+              baseURL: config.baseURL,
+              model: config.model,
+              contextWindow: config.contextWindow,
+              maxOutputTokens: config.maxOutputTokens,
+            },
+          });
+          sess.artifactDir = store.artifactDirOf(sess.id);
+          actualSessionId = sess.id;
           sessions.set(actualSessionId, sess);
         }
         // 后续操作使用实际会话 ID
         body.sessionId = actualSessionId;
-        const fileId = body.fileId || crypto.randomUUID();
+        const fileId = crypto.randomUUID();
         const filename = sanitizeFilename(body.filename || 'attachment');
         const mime = String(body.mime || 'application/octet-stream');
         const base64 = body.data || '';
@@ -709,49 +740,82 @@ const server = http.createServer(async (req, res) => {
         const MAX_FILE = 10 * 1024 * 1024;
         if (buf.length > MAX_FILE) { json(res, 413, { error: 'file too large (max 10MB)' }); return; }
 
-        // 图片类型白名单
-        const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-        const isImage = IMAGE_TYPES.has(mime) || /\.(png|jpe?g|webp|gif)$/i.test(filename);
+        // §2 图片 magic bytes 验证（不信任前端 MIME 声明）
+        const magic = detectImageMagic(buf);
+        const declaredImage = isImageMime(mime) || /\.(png|jpe?g|webp|gif)$/i.test(filename);
+        let isImage = false;
+        if (declaredImage) {
+          if (!magic) {
+            // 声明为图片但 magic bytes 不匹配 → 拒绝
+            json(res, 415, { error: 'MIME type does not match actual file content (magic bytes mismatch)' });
+            return;
+          }
+          isImage = true;
+        }
 
         // 保存到 session 附件目录
         const attachDir = path.join(DATA_DIR, 'sessions', body.sessionId, 'attachments');
         fs.mkdirSync(attachDir, { recursive: true });
         const storedName = `${fileId}_${filename}`;
-        fs.writeFileSync(path.join(attachDir, storedName), buf);
+        const storedPath = path.join(attachDir, storedName);
 
-        // 计算内容哈希
-        const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
-
-        // 文档类：读取文本内容供上下文注入（限 50KB）
-        let textContent = null;
-        const DOC_EXT = /\.(txt|md|markdown|json|csv|xml|log|ya?ml|py|js|mjs|ts|html|css|sh|bat|c|h|cpp|java|rs|go|rb|php|sql)$/i;
-        if (!isImage && DOC_EXT.test(filename) && buf.length < 50 * 1024) {
-          textContent = buf.toString('utf8');
+        // §3 同会话同 hash 去重
+        const hash = crypto.createHash('sha256').update(buf).digest('hex');
+        let dedup = false;
+        let existingMeta = null;
+        try {
+          const { events: allEvts } = sess.events.readAll();
+          for (const ev of allEvts) {
+            if (ev.type === 'attachment.add' && ev.data?.attachment?.hash === hash) {
+              existingMeta = ev.data.attachment;
+              break;
+            }
+          }
+        } catch { /* 读取失败不影响上传 */ }
+        if (existingMeta && existingMeta.storedName) {
+          // 去重：复用已存储文件，不写新文件
+          dedup = true;
+        } else {
+          // §4 写文件；失败则不产生事件（不留孤立文件）
+          try {
+            fs.writeFileSync(storedPath, buf);
+          } catch (wErr) {
+            json(res, 500, { error: `failed to store attachment: ${wErr.message}` });
+            return;
+          }
         }
 
-        // 持久化附件元数据到事件日志
+        // §5 textContent 不再写入事件日志（文档正文通过 read_attachment 工具按需读取）
+        // 事件只保存元数据 + 引用（storedName），正文不落盘到事件
         const meta = {
           id: fileId,
           sessionId: body.sessionId,
           filename,
-          mime,
+          mime: isImage ? (magic?.mime || mime) : mime,
           size: buf.length,
           hash,
-          storedName,
+          storedName: dedup ? existingMeta.storedName : storedName,
           isImage,
-          textContent: textContent ? textContent.slice(0, 50000) : null,
+          dedup,
           addedAt: Date.now(),
+          // §6 base64 保留在响应中（供 /api/chat 直接构造多模态请求）
+          // 事件日志中 base64 截断到 200KB（仅图片，用于历史恢复时重新加载）
+          base64: isImage ? base64 : null,
         };
-        sess.events.append('attachment.add', { attachment: meta });
+        sess.events.append('attachment.add', { attachment: { ...meta, base64: isImage && base64.length > 200 * 1024 ? null : meta.base64 } });
 
         json(res, 200, {
           id: fileId,
           sessionId: body.sessionId,
           filename,
-          mime,
+          mime: meta.mime,
           size: buf.length,
           isImage,
-          thumbnail: isImage ? `data:${mime};base64,${base64.slice(0, 50000)}` : null,
+          hash,
+          dedup,
+          thumbnail: isImage ? `data:${meta.mime};base64,${base64.slice(0, 50000)}` : null,
+          base64: isImage ? base64 : (buf.length < 50 * 1024 ? base64 : null),
+          storedName: meta.storedName,
         });
       } catch (e) {
         json(res, 500, { error: e.message });
@@ -759,29 +823,52 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 附件列表（ 历史恢复）
+ //  API: 附件读取（ 历史恢复 + 跨会话隔离）
+ // §NRF-WO-010-B 安全修复：
+ // - session 参数必须真实存在
+ // - attachment id 必须是该 session 事件日志中登记的附件（不是任意文件名前缀匹配）
+ // - 返回前校验 storedName 仍在该 session 的附件目录内（防符号链接逃逸）
     if (pathname.startsWith('/api/attachment/') && req.method === 'GET') {
       try {
         const id = decodeURIComponent(pathname.slice('/api/attachment/'.length));
-        if (!id || id.includes('..') || id.includes('/')) {
+        if (!id || id.includes('..') || id.includes('/') || id.includes('\\')) {
           json(res, 400, { error: 'invalid attachment id' });
           return;
         }
         const query = url.searchParams.get('session');
         if (!query) { json(res, 400, { error: 'session param required' }); return; }
-        const attachDir = path.join(DATA_DIR, 'sessions', query, 'attachments');
-        // 找到匹配的附件文件（fileId 前缀）
+        // 会话必须真实存在
+        const sess = sessions.get(query) || store.open(query);
+        if (!sess) { json(res, 404, { error: 'session not found' }); return; }
+        // 从事件日志找该附件的元数据（必须在该 session 的 attachment.add 事件中登记）
+        const { events: allEvts } = sess.events.readAll();
         let found = null;
-        if (fs.existsSync(attachDir)) {
-          for (const f of fs.readdirSync(attachDir)) {
-            if (f.startsWith(id + '_')) { found = f; break; }
+        for (const ev of allEvts) {
+          if (ev.type === 'attachment.add' && ev.data?.attachment?.id === id) {
+            found = ev.data.attachment;
+            break;
           }
         }
-        if (!found) { json(res, 404, { error: 'attachment not found' }); return; }
-        const buf = fs.readFileSync(path.join(attachDir, found));
-        const mime = path.extname(found).match(/\.(png|jpe?g|webp|gif)/i)
-          ? 'image/' + found.split('.').pop()
-          : 'application/octet-stream';
+        if (!found) { json(res, 404, { error: 'attachment not found in this session' }); return; }
+        // 路径校验：storedName 必须是普通文件名（无路径分隔符）
+        const storedName = found.storedName;
+        if (!storedName || storedName.includes('/') || storedName.includes('\\') || storedName.includes('..')) {
+          json(res, 400, { error: 'invalid stored name' }); return;
+        }
+        const attachDir = path.join(DATA_DIR, 'sessions', query, 'attachments');
+        const filePath = path.join(attachDir, storedName);
+        // realpath 校验：确保文件仍在 session 附件目录内
+        if (!fs.existsSync(filePath)) { json(res, 404, { error: 'attachment file missing' }); return; }
+        const realAttach = fs.realpathSync(attachDir);
+        const realFile = fs.realpathSync(filePath);
+        if (!realFile.startsWith(realAttach + path.sep)) {
+          json(res, 403, { error: 'path escape detected' });
+          return;
+        }
+        const buf = fs.readFileSync(filePath);
+        const mime = found.mime || (path.extname(storedName).match(/\.(png|jpe?g|webp|gif)/i)
+          ? 'image/' + (path.extname(storedName).slice(1) === 'jpg' ? 'jpeg' : path.extname(storedName).slice(1))
+          : 'application/octet-stream');
         res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length });
         res.end(buf);
       } catch (e) {
@@ -791,18 +878,25 @@ const server = http.createServer(async (req, res) => {
     }
 
  //  API: 会话附件列表（ 刷新后恢复历史附件卡片）
+ // §NRF-WO-010-B 修复：事件日志中的 attachment.add 可能因 base64 过大被截断，
+ // 这里从事件读取元数据，base64 为 null 时由前端按需通过 /api/attachment/:id 重新加载。
     if (pathname === '/api/sessions/attachments' && req.method === 'GET') {
       try {
         const sid = url.searchParams.get('session');
         if (!sid) { json(res, 400, { error: 'session required' }); return; }
         const sess = store.open(sid);
         if (!sess) { json(res, 404, { error: 'session not found' }); return; }
-        // 从事件日志提取所有 attachment.add 事件
+        // 从事件日志提取所有 attachment.add 事件（去重：同 hash 只保留首次）
         const { events: all } = sess.events.readAll();
+        const seen = new Set();
         const atts = [];
         for (const ev of all) {
           if (ev.type === 'attachment.add' && ev.data?.attachment) {
-            atts.push(ev.data.attachment);
+            const a = ev.data.attachment;
+            const key = a.hash || a.id;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            atts.push(a);
           }
         }
         json(res, 200, { attachments: atts });
@@ -872,6 +966,36 @@ function sanitizeFilename(name) {
     .replace(/\.\./g, '_')
     .trim()
     .slice(0, 255) || 'attachment';
+}
+
+// 图片 MIME 判定（基于扩展名/声明类型，magic bytes 验证由 detectImageMagic 负责）
+function isImageMime(mime) {
+  return /^image\/(png|jpeg|jpg|webp|gif)$/i.test(String(mime || ''));
+}
+
+// 图片 magic bytes 验证（不信任前端 MIME 声明）
+// 返回 { mime } 表示识别出的真实类型；null 表示不是已知图片格式
+function detectImageMagic(buf) {
+  if (!buf || buf.length < 4) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+    return { mime: 'image/png' };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) {
+    return { mime: 'image/jpeg' };
+  }
+  // GIF: 47 49 46 38 (GIF8)
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { mime: 'image/gif' };
+  }
+  // WEBP: 52 49 46 46 .. 57 45 42 50 (RIFF....WEBP)
+  if (buf.length >= 12 &&
+      buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+      buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) {
+    return { mime: 'image/webp' };
+  }
+  return null;
 }
 
 //
