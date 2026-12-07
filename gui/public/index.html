@@ -145,13 +145,18 @@
           <div class="input-bar-left">
             <button id="btn-attach" class="icon-btn" title="Attach file" aria-label="Attach file">
               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+
                    stroke-width="1.4" stroke-linecap="round">
                 <path d="M10.5 5L5.7 9.8a1.9 1.9 0 0 0 2.7 2.7l5.4-5.4a3.2 3.2 0 0 0-4.5-4.5L3.6 8.3a4.6 4.6 0 0 0 6.5 6.5l3.4-3.4"/>
               </svg>
             </button>
           </div>
           <div class="input-bar-right">
-            <span id="model-indicator" class="model-indicator"></span>
+            <button id="model-indicator" class="model-indicator model-picker" title="切换模型" aria-label="切换模型">
+              <span id="model-indicator-text"></span>
+              <svg viewBox="0 0 10 6" width="9" height="6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1.5l4 4 4-4"/></svg>
+            </button>
+            <div id="model-picker-dropdown" class="model-picker-dropdown" hidden></div>
             <button id="btn-pause" class="btn-round btn-pause" style="display:none" title="Pause" aria-label="Pause">
               <svg viewBox="0 0 14 14" width="11" height="11"><rect x="3" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/></svg>
             </button>
@@ -176,8 +181,15 @@
          【如何实现】整条可点击，点开 #status-popover（向上浮层）；Esc 或再次点击收起。
          【与谁关联】app.js refreshStatusPanel()（数据来自 GET /api/sessions/:id/status）。 -->
     <div id="status-bar" class="status-bar" role="status" aria-live="polite">
-      <span id="sb-led" class="sb-led" title="模型服务状态"></span>
-      <span id="sb-model" class="sb-item sb-strong">—</span>
+      <!-- NRF-WO-021：设置按钮放状态栏最前（天然最左）；模型状态灯+模型名 .sb-model-group 放最后（最右） -->
+      <button id="btn-settings" class="sb-settings-btn" title="打开设置中心" aria-label="打开设置中心">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"
+             stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8" cy="8" r="2.1"/>
+          <path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1.05 1.05M11.45 11.45l1.05 1.05M12.5 3.5l-1.05 1.05M4.55 11.45L3.5 12.5"/>
+        </svg>
+        <span class="sb-settings-label" data-i18n="settings">设置</span>
+      </button>
       <span class="sb-group" id="grp-kv" hidden>
         <span class="sb-sep" aria-hidden="true"></span>
         <span class="sb-item">KV <b id="sb-kv">—</b></span>
@@ -199,13 +211,11 @@
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l5-5 5 5"/></svg>
       </button>
-      <!-- NRF-WO-021：常驻设置入口（状态栏最右，模型离线/无会话/左右栏全收起时仍可打开） -->
-      <button id="btn-settings" class="sb-toggle sb-settings" title="设置" aria-label="打开设置中心">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4">
-          <circle cx="8" cy="8" r="2.2"/>
-          <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>
-        </svg>
-      </button>
+      <!-- 模型状态灯 + 模型名作为一组移至最右（与设置按钮位置对调） -->
+      <span class="sb-model-group">
+        <span id="sb-led" class="sb-led" title="模型服务状态"></span>
+        <span id="sb-model" class="sb-item sb-strong">—</span>
+      </span>
     </div>
 
     <!-- ══ 状态详情浮层（向上弹出，覆盖对话区底部，不改变布局高度） ══ -->
@@ -268,6 +278,11 @@
     <div class="panel-header">
       <span id="doc-path" class="doc-path mono"></span>
       <span class="doc-actions">
+        <!-- HTML 源码/预览切换：仅当当前文件是 .html 时显示 -->
+        <span id="doc-view-toggle" class="doc-view-toggle" hidden>
+          <button class="dvt-btn active" data-view="source" title="查看源码">源码</button>
+          <button class="dvt-btn" data-view="preview" title="按网页渲染">预览</button>
+        </span>
         <button id="btn-doc-refresh" class="icon-btn" title="重新加载" aria-label="重新加载">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
                stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -362,6 +377,14 @@
             </select>
           </div>
           <div class="setting-row">
+            <label id="pref-port-label" data-i18n="general.port">服务端口</label>
+            <div class="setting-row-right" style="display:flex;align-items:center;gap:8px">
+              <input id="pref-port" type="number" min="1" max="65535" class="input-number" style="width:120px" value="3000">
+              <button id="btn-save-port" class="btn-ghost" data-i18n="general.savePort">保存</button>
+            </div>
+          </div>
+          <p class="sc-hint" data-i18n="general.portHint">改动需重启服务生效（停止后重新启动）。</p>
+          <div class="setting-row">
             <label data-i18n="general.workspace">当前工作区</label>
             <span id="sc-workspace" class="sc-mono sc-readonly"></span>
           </div>
@@ -386,6 +409,20 @@
               <button id="btn-test-conn" class="btn-ghost" data-i18n="model.test">测试连接</button>
               <span id="test-result" class="test-result"></span>
             </div>
+          </div>
+          <div id="model-presets" class="model-presets">
+            <button class="preset-btn" data-preset="deepseek">DeepSeek</button>
+            <button class="preset-btn" data-preset="zhipu">智谱 GLM</button>
+            <button class="preset-btn" data-preset="openai">OpenAI</button>
+            <button class="preset-btn" data-preset="anthropic">Anthropic</button>
+            <button class="preset-btn" data-preset="moonshot">月之暗面</button>
+            <button class="preset-btn" data-preset="doubao">豆包</button>
+            <button class="preset-btn" data-preset="qwen">通义千问</button>
+            <button class="preset-btn" data-preset="openrouter">OpenRouter</button>
+            <button class="preset-btn" data-preset="ollama">Ollama</button>
+            <button class="preset-btn" data-preset="vllm">vLLM</button>
+            <button class="preset-btn" data-preset="llamacpp">llama.cpp</button>
+            <button class="preset-btn" data-preset="custom">自定义</button>
           </div>
           <div id="model-list" class="model-list"></div>
           <div class="setting-row">
@@ -460,6 +497,12 @@
           <h3 class="sc-subtitle" data-i18n="memory.project">项目约定</h3>
           <div class="setting-row"><span class="stat-k" data-i18n="memory.docPath">AGENTS.md 路径</span><span id="sc-agents-path" class="sc-mono"></span></div>
           <div class="setting-row"><span class="stat-k" data-i18n="memory.docFound">状态</span><span id="sc-agents-found" class="stat-v"></span></div>
+          <textarea id="sc-agents-edit" class="sc-textarea" rows="10" style="width:100%;margin-top:10px" placeholder="AGENTS.md 内容（可编辑）"></textarea>
+          <div class="sc-card-actions" style="margin-top:8px">
+            <button id="btn-save-agents" class="btn-primary" data-i18n="memory.saveDoc">保存</button>
+            <span id="sc-agents-save-status" class="sc-save-status"></span>
+          </div>
+          <p class="sc-hint" data-i18n="memory.docHint">编辑项目约定后保存，Agent 每次任务会自动读取并遵循。留空则无项目约定。</p>
         </div>
         <div class="sc-card">
           <h3 class="sc-subtitle" data-i18n="memory.sessions">会话</h3>
