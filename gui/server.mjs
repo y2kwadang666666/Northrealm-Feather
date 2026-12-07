@@ -73,11 +73,28 @@ function createRegistry() {
   return registry;
 }
 
-//  安全：Host/Origin 校验
+//  安全：Host + Origin 校验（§NRF-WO-010-C 加固）
+// 【为什么】localhost 上的其他服务（任意端口）不应能调用本地 Agent API。
+// DNS Rebinding 防护：Host 头必须精确匹配 127.0.0.1:PORT 或 localhost:PORT。
 function checkOrigin(req) {
+  // 1. Host 校验（防 DNS Rebinding）
+  const host = (req.headers.host || '').replace(/['"]/g, '');
+  if (!host) return false;
+  const allowedHosts = new Set([
+    `127.0.0.1:${PORT}`,
+    `localhost:${PORT}`,
+    `[::1]:${PORT}`,
+  ]);
+  if (!allowedHosts.has(host.toLowerCase())) return false;
+
+  // 2. Origin 校验（防跨站请求）
   const origin = req.headers.origin || req.headers.referer || '';
-  if (origin && !origin.startsWith(`http://${HOST}`) && !origin.startsWith(`http://localhost`)) {
-    return false;
+  if (origin) {
+    const allowedOrigins = [
+      `http://${HOST}:${PORT}`,
+      `http://localhost:${PORT}`,
+    ];
+    if (!allowedOrigins.some((ao) => origin.startsWith(ao))) return false;
   }
   return true;
 }
