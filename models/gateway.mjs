@@ -81,6 +81,7 @@ export function toOpenAIMessages(messages) {
  * @param {AbortSignal} [o.signal]
  * @param {(e:{type:string,delta?:string,index?:number,name?:string})=>void} [o.onDelta]
  * @param {boolean} [o.visionEnabled] 当前模型是否支持图片（false 时图片附件降级为文本描述）
+ * @param {string} [o.reasoningEffort] 推理强度（'low'|'medium'|'high'|'xhigh'），仅 reasoning 模型生效
  */
 export async function chatStream({
   baseURL,
@@ -94,6 +95,7 @@ export async function chatStream({
   signal,
   onDelta,
   visionEnabled = false,
+  reasoningEffort,
 }) {
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
@@ -111,6 +113,8 @@ export async function chatStream({
     stream_options: { include_usage: true },
     ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
     ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+    // 推理强度：仅当模型声明 reasoning 能力且用户选择了非默认值时发送
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
   };
 
   const timeoutCtrl = new AbortController();

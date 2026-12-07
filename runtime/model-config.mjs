@@ -69,6 +69,9 @@ function extractActiveModel(cfg) {
         maxOutputTokens: Number(m.maxOutputTokens || 4096),
         temperature: Number(m.temperature ?? 0),
         timeoutMs: Number(m.timeoutMs || 120000),
+        // §NRF-WO-010-B 能力适配：透传能力声明与推理强度
+        capabilities: m.capabilities || {},
+        reasoningEffort: m.reasoningEffort || '',
       };
     }
     return {};
@@ -106,6 +109,9 @@ export function listConfiguredModels(cfg) {
     baseURL: m.baseURL || '',
     modelId: m.modelId || m.model || '',
     isActive: (cfg.activeModel && m.name === cfg.activeModel) || (!cfg.activeModel && m.name === cfg.models[0]?.name),
+    // §NRF-WO-010-B 能力适配：透传能力声明
+    capabilities: m.capabilities || {},
+    reasoningEffort: m.reasoningEffort || '',
   }));
 }
 
@@ -186,6 +192,10 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     timeoutMs: Number(active.timeoutMs || 120000),
     source,
     configPath: cfgPath,
+    // §NRF-WO-010-B 能力适配
+    capabilities: active.capabilities || {},
+    reasoningEffort: active.reasoningEffort || '',
+    models: Array.isArray(cfg.models) ? cfg.models : [],
   };
 }
 

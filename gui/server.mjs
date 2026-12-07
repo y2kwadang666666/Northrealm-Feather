@@ -523,11 +523,14 @@ const server = http.createServer(async (req, res) => {
         }
 
  //  视觉能力检测：模型配置中是否声明了 vision 能力
- // §NRF-WO-010-B 能力适配：从 config 的 models 数组读取 capabilities.vision
+ // §NRF-WO-010-B 能力适配：从 config 的 models 数组读取 capabilities
         const activeModelObj = (Array.isArray(config.models) &&
           config.models.find((m) => m.name === config.name)) || null;
         const visionEnabled = !!(activeModelObj?.capabilities?.vision === true ||
           activeModelObj?.vision === true);
+        // 推理强度：从模型配置读取 reasoningEffort（仅 reasoning 模型有意义）
+        const reasoningEffort = (activeModelObj?.capabilities?.reasoning === true &&
+          activeModelObj?.reasoningEffort) ? activeModelObj.reasoningEffort : undefined;
 
         // 构造带附件上下文的目标消息
  // §NRF-WO-010-B 注意力控制：
@@ -556,6 +559,7 @@ const server = http.createServer(async (req, res) => {
           signal: controller.signal,
           attachments,
           visionEnabled,
+          reasoningEffort,
           config: {
             maxSteps: 12,
             temperature: 0,

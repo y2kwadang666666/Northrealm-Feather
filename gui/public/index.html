@@ -315,6 +315,25 @@
           <input id="model-edit-out" type="number" min="256" max="131072" value="4096" class="input">
         </div>
       </div>
+      <div class="form-row">
+        <label>能力声明</label>
+        <div class="cap-checkboxes">
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-vision"> 视觉 (Vision)</label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-reasoning"> 推理 (Reasoning)</label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-tools" checked> 工具 (Tools)</label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-streaming" checked> 流式 (Streaming)</label>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>推理强度</label>
+        <select id="model-edit-reasoning-effort" class="select">
+          <option value="">默认（不发送）</option>
+          <option value="low">低 (low)</option>
+          <option value="medium">中 (medium)</option>
+          <option value="high">高 (high)</option>
+          <option value="xhigh">极高 (xhigh)</option>
+        </select>
+      </div>
     </div>
     <div class="modal-footer">
       <button id="btn-cancel-model" class="btn-ghost">取消</button>
