@@ -23,9 +23,39 @@
 
 ---
 
-Plume du Royaume du Nord est un **Agent Harness** généraliste, développé de façon indépendante, léger et efficace en ressources. Il est optimisé pour les modèles locaux et les environnements de calcul contraints — VRAM limitée, poids quantifiés, petit cache KV, fenêtres de contexte de 8K à 32K — tout en restant totalement indépendant du modèle : il fonctionne avec tout endpoint compatible OpenAI, qu'il s'agisse d'un serveur d'inférence local ou d'une API cloud.
+<div align="center">
 
-Plume embarque son propre runtime Node.js fixé à une version précise, compte zéro dépendance tierce d'application et s'exécute sous la forme d'un simple dossier portable.
+### Si vous cherchez un agent portable petit, propre, pur et rapide — essayez Plume.
+
+</div>
+
+## Captures d'écran
+
+| Nouvelle conversation | Conversation |
+|---|---|
+| ![Nouvelle conversation](docs/screenshots/en/01-new-chat.png) | ![Conversation](docs/screenshots/en/02-conversation.png) |
+
+| Paramètres | Sélecteur de modèle |
+|---|---|
+| ![Paramètres](docs/screenshots/en/03-settings.png) | ![Sélecteur de modèle](docs/screenshots/en/04-model-menu.png) |
+
+---
+
+**Conçu pour le GPU grand public que vous possédez déjà.** Plume est un **Agent Harness**
+universel pensé pour un PC familial ordinaire, pas pour un datacenter : **8 à 12 Go de VRAM**,
+un **modèle quantifié** (Q4/Q5/Q8), un **cache KV quantifié** et un **petit cache KV**
+(4K–8K de contexte réellement utilisé plutôt que 128K nominaux). Tout est réglé à l'intérieur de
+ces limites vers un seul objectif : **la vitesse**. Il reste totalement indépendant du modèle —
+tout endpoint compatible OpenAI, local ou cloud — mais les modèles locaux sur matériel modeste
+sont la cible de conception principale, pas un ajout tardif.
+
+**La pureté par construction.** Zéro dépendance applicative, pas de `npm install`, pas de
+framework web, pas d'Electron, pas de démon de base de données, pas de conteneur, pas
+d'installateur, aucune écriture dans le registre, aucune modification du PATH. Le produit
+entier tient dans un dossier qui démarre instantanément : un runtime Node.js embarqué à version
+fixe et du JavaScript pur. Rien d'autre — pas de plugins, pas de télémétrie, pas de services en
+arrière-plan.
+
 
 ## Fonctionnalités
 

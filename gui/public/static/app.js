@@ -59,6 +59,10 @@ const I18N = {
  // 状态面板
     panelStatus: '状态', panelModel: '模型', panelTask: '任务', panelContext: '上下文', panelRuntime: '运行',
     stModel: '当前模型', stConn: '连接', stBase: 'Base URL', stWindow: '上下文窗口',
+    afTitle: '活跃文件', afHint: '悬停展开活跃文件',
+    charsUnit: '字', stepUnit: '步',
+    docEmpty: '左侧工作区选择文件，内容显示在这里；对话始终留在中间。',
+    pvPath: '路径', pvCopy: '复制', pvDownload: '下载',
     stState: '状态', stStep: '步骤', stTool: '当前工具', stDuration: '耗时', stWaiting: '等待原因', stGoal: '目标',
     stCtxUsed: '已用', stCtxBudget: '预算', stCtxMsgs: '消息数', stCtxTrim: '裁剪',
     stReq: '最近请求', stTtft: '首字延迟', stResp: '响应耗时', stTokens: 'Token', stReqs: '请求数',
@@ -128,6 +132,10 @@ const I18N = {
  // Status panel
     panelStatus: 'Status', panelModel: 'Model', panelTask: 'Task', panelContext: 'Context', panelRuntime: 'Runtime',
     stModel: 'Model', stConn: 'Link', stBase: 'Base URL', stWindow: 'Window',
+    afTitle: 'Active files', afHint: 'Hover to expand active files',
+    charsUnit: 'chars', stepUnit: 'steps',
+    docEmpty: 'Select a file in the left panel to preview it here. The conversation stays in the center.',
+    pvPath: 'Path', pvCopy: 'Copy', pvDownload: 'Download',
     stState: 'State', stStep: 'Step', stTool: 'Tool', stDuration: 'Elapsed', stWaiting: 'Waiting on', stGoal: 'Goal',
     stCtxUsed: 'Used', stCtxBudget: 'Budget', stCtxMsgs: 'Messages', stCtxTrim: 'Trimmed',
     stReq: 'Last request', stTtft: 'TTFT', stResp: 'Response', stTokens: 'Tokens', stReqs: 'Requests',
@@ -530,6 +538,17 @@ async function loadConfig() {
     modelIndicator.title = data.activeModel || '';
     renderModelList(data);
     $('#pref-steps').value = data.maxSteps || 20;
+    // 语言：以配置为准（zh / en）。此前 lang 硬编码为 'zh' 且 applyI18n 早于
+    // loadConfig 执行，导致"在设置里改了语言、刷新后仍显示中文"。
+    if (data.language === 'zh' || data.language === 'en') {
+      if (lang !== data.language) {
+        lang = data.language;
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        const btnLang = $('#btn-lang');
+        if (btnLang) btnLang.textContent = lang === 'zh' ? 'EN' : '中';
+        applyI18n();
+      }
+    }
     $('#pref-lang').value = lang;
     if ($('#pref-port')) $('#pref-port').value = data.port || 3000;
  // 状态面板：模型名与上下文窗口（窗口来自配置，非推测）
@@ -1104,7 +1123,7 @@ function renderStatusBar(s) {
 
   setBarText('#sb-kv', hasCtx ? `${fmtTokens(used)} / ${fmtTokens(windowSize)}` : null);
   setBar('#sb-kvbar', hasCtx && windowSize > 0 ? used / windowSize : null);
-  setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} 步` : null);
+  setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} ${t('stepUnit')}` : null);
   setBarText('#sb-dur', hasDur ? fmtMs(task.durationMs) : null);
   setBarText('#sb-token', hasTok ? `${fmtTokens(rt.totalTokens)} tok` : null);
 
@@ -1225,7 +1244,7 @@ function showPreviewEmpty() {
   docHtmlSource = null;
   setDocViewToggle(false);
   docContent.className = 'doc-content markdown-body';
-  docContent.innerHTML = '<div class="doc-empty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>';
+  docContent.innerHTML = `<div class="doc-empty">${esc(t('docEmpty'))}</div>`;
   syncPreviewChrome();
 }
 
@@ -1916,7 +1935,7 @@ async function runChatTask(message, attachmentIds) {
                   if (!thinkingBlock.classList.contains('collapsed')) body.scrollTop = body.scrollHeight;
                 }
                 const lenEl = thinkingBlock.querySelector('.thinking-len');
-                if (lenEl) lenEl.textContent = `· ${reasoningText.length} 字`;
+                if (lenEl) lenEl.textContent = `· ${reasoningText.length} ${t('charsUnit')}`;
                 thinkingBlock.classList.add('live');
               }
               break;

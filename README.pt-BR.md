@@ -23,9 +23,38 @@
 
 ---
 
-O Northrealm Feather é um **Agent Harness** de propósito geral, desenvolvido de forma independente, leve e eficiente em recursos. Ele foi otimizado para modelos locais e ambientes computacionais com restrições — VRAM limitada, pesos quantizados, KV cache pequeno e janelas de contexto de 8K–32K — ao mesmo tempo em que permanece totalmente independente do modelo: funciona com qualquer endpoint compatível com a API do OpenAI, seja um servidor de inferência local ou uma API em nuvem.
+<div align="center">
 
-O Feather carrega seu próprio runtime Node.js com versão fixa, tem zero dependências de aplicativos de terceiros e roda como uma única pasta portátil.
+### Se você procura um agente portátil pequeno, limpo, puro e rápido — experimente o Feather.
+
+</div>
+
+## Capturas de tela
+
+| Chat novo | Conversa |
+|---|---|
+| ![Chat novo](docs/screenshots/en/01-new-chat.png) | ![Conversa](docs/screenshots/en/02-conversation.png) |
+
+| Configurações | Seletor de modelo |
+|---|---|
+| ![Configurações](docs/screenshots/en/03-settings.png) | ![Seletor de modelo](docs/screenshots/en/04-model-menu.png) |
+
+---
+
+**Feito para a GPU de consumo que você já tem.** O Feather é um **Agent Harness** universal
+pensado para um PC doméstico comum, não para um datacenter: **8–12 GB de VRAM**, um **modelo
+quantizado** (Q4/Q5/Q8), um **KV cache quantizado** e um **KV cache pequeno** (4K–8K de
+contexto realmente usado em vez de 128K nominais). Tudo é ajustado dentro desses limites para um
+único objetivo: **velocidade**. Continua totalmente independente de modelo — qualquer endpoint
+compatível com OpenAI, local ou em nuvem — mas modelos locais em hardware modesto são o alvo
+principal de projeto, não um acréscimo posterior.
+
+**Pureza por construção.** Zero dependências de aplicação, sem `npm install`, sem framework web,
+sem Electron, sem daemon de banco de dados, sem contêiner, sem instalador, sem escrever no
+registro, sem alterar o PATH. O produto inteiro é uma pasta que inicia instantaneamente: um
+runtime Node.js próprio com versão fixa mais JavaScript puro. Nada mais — sem plugins, sem
+telemetria, sem serviços em segundo plano.
+
 
 ## Funcionalidades
 

@@ -39,11 +39,11 @@
 
 | 干净的新对话 · New chat | 对话 · Conversation |
 |---|---|
-| ![New chat](docs/screenshots/01-new-chat.png) | ![Conversation](docs/screenshots/02-conversation.png) |
+| ![New chat](docs/screenshots/en/01-new-chat.png) | ![Conversation](docs/screenshots/en/02-conversation.png) |
 
 | 设置中心 · Settings | 模型切换 · Model switcher |
 |---|---|
-| ![Settings](docs/screenshots/03-settings.png) | ![Model switcher](docs/screenshots/04-model-menu.png) |
+| ![Settings](docs/screenshots/en/03-settings.png) | ![Model switcher](docs/screenshots/en/04-model-menu.png) |
 
 ---
 

@@ -68,7 +68,7 @@
          【不可破坏】不改动整栏 .collapsed 收起 / 拖拽调宽 / 会话列表 / 设置 / 状态条。 -->
     <div id="active-files" class="active-files collapsed">
       <div id="af-header" class="af-header" title="悬停展开活跃文件">
-        <span class="af-title">活跃文件</span>
+        <span class="af-title" data-i18n="afTitle">活跃文件</span>
         <span id="af-count" class="af-count" hidden>0</span>
         <svg class="af-fold-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -224,43 +224,43 @@
 
         <!-- 模型 -->
         <section class="status-card">
-          <h3 class="status-card-title">模型</h3>
-          <div class="stat-row"><span class="stat-k">当前模型</span><span id="st-model" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">连接</span><span id="st-conn" class="stat-v">—</span></div>
+          <h3 class="status-card-title" data-i18n="panelModel">模型</h3>
+          <div class="stat-row"><span class="stat-k" data-i18n="stModel">当前模型</span><span id="st-model" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stConn">连接</span><span id="st-conn" class="stat-v">—</span></div>
           <div class="stat-row"><span class="stat-k">Base URL</span><span id="st-base" class="stat-v mono">—</span></div>
-          <div class="stat-row"><span class="stat-k">上下文窗口</span><span id="st-window" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stWindow">上下文窗口</span><span id="st-window" class="stat-v">—</span></div>
         </section>
 
         <!-- 任务 -->
         <section class="status-card">
-          <h3 class="status-card-title">任务</h3>
-          <div class="stat-row"><span class="stat-k">状态</span><span id="st-task-state" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">步骤</span><span id="st-step" class="stat-v">—</span></div>
+          <h3 class="status-card-title" data-i18n="panelTask">任务</h3>
+          <div class="stat-row"><span class="stat-k" data-i18n="stState">状态</span><span id="st-task-state" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stStep">步骤</span><span id="st-step" class="stat-v">—</span></div>
           <div class="stat-progress"><div id="st-progress" class="stat-progress-fill"></div></div>
-          <div class="stat-row"><span class="stat-k">当前工具</span><span id="st-tool" class="stat-v mono">—</span></div>
-          <div class="stat-row"><span class="stat-k">耗时</span><span id="st-duration" class="stat-v">—</span></div>
-          <div class="stat-row" id="row-waiting" hidden><span class="stat-k">等待原因</span><span id="st-waiting" class="stat-v">—</span></div>
-          <div class="stat-goal"><span class="stat-k">目标</span><p id="st-goal" class="goal-text">—</p></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stTool">当前工具</span><span id="st-tool" class="stat-v mono">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stDuration">耗时</span><span id="st-duration" class="stat-v">—</span></div>
+          <div class="stat-row" id="row-waiting" hidden><span class="stat-k" data-i18n="stWaiting">等待原因</span><span id="st-waiting" class="stat-v">—</span></div>
+          <div class="stat-goal"><span class="stat-k" data-i18n="stGoal">目标</span><p id="st-goal" class="goal-text">—</p></div>
         </section>
 
         <!-- 上下文 -->
         <section class="status-card">
-          <h3 class="status-card-title">上下文</h3>
-          <div class="stat-row"><span class="stat-k">已用</span><span id="st-ctx-used" class="stat-v">—</span></div>
+          <h3 class="status-card-title" data-i18n="panelContext">上下文</h3>
+          <div class="stat-row"><span class="stat-k" data-i18n="stCtxUsed">已用</span><span id="st-ctx-used" class="stat-v">—</span></div>
           <div class="stat-progress"><div id="st-ctx-bar" class="stat-progress-fill accent"></div></div>
-          <div class="stat-row"><span class="stat-k">预算</span><span id="st-ctx-budget" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">消息数</span><span id="st-ctx-msgs" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">裁剪</span><span id="st-ctx-trim" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stCtxBudget">预算</span><span id="st-ctx-budget" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stCtxMsgs">消息数</span><span id="st-ctx-msgs" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stCtxTrim">裁剪</span><span id="st-ctx-trim" class="stat-v">—</span></div>
         </section>
 
         <!-- 运行时 -->
         <section class="status-card">
-          <h3 class="status-card-title">运行</h3>
-          <div class="stat-row"><span class="stat-k">最近请求</span><span id="st-req" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">首字延迟</span><span id="st-ttft" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">响应耗时</span><span id="st-resp" class="stat-v">—</span></div>
+          <h3 class="status-card-title" data-i18n="panelRuntime">运行</h3>
+          <div class="stat-row"><span class="stat-k" data-i18n="stReq">最近请求</span><span id="st-req" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stTtft">首字延迟</span><span id="st-ttft" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stResp">响应耗时</span><span id="st-resp" class="stat-v">—</span></div>
           <div class="stat-row"><span class="stat-k">Token</span><span id="st-tokens" class="stat-v">—</span></div>
-          <div class="stat-row"><span class="stat-k">请求数</span><span id="st-reqs" class="stat-v">—</span></div>
+          <div class="stat-row"><span class="stat-k" data-i18n="stReqs">请求数</span><span id="st-reqs" class="stat-v">—</span></div>
         </section>
 
       </div>
@@ -292,21 +292,21 @@
       </span>
     </div>
     <div id="doc-content" class="doc-content markdown-body">
-      <div class="doc-empty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>
+      <div class="doc-empty" data-i18n="docEmpty">左侧工作区选择文件，内容显示在这里；对话始终留在中间。</div>
     </div>
     <!-- 文件操作条：只对当前预览的文件生效（空态隐藏） -->
     <div id="preview-actions" class="preview-actions" hidden>
       <button class="pv-act" data-act="copy-path" title="复制相对路径">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>
-        路径
+        <span data-i18n="pvPath">路径</span>
       </button>
       <button class="pv-act" data-act="copy-content" title="复制文件内容">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
-        复制
+        <span data-i18n="pvCopy">复制</span>
       </button>
       <button class="pv-act" data-act="download" title="下载该文件">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2.5v8M4.8 7.6L8 10.8l3.2-3.2M3 13.5h10"/></svg>
-        下载
+        <span data-i18n="pvDownload">下载</span>
       </button>
       <span id="pv-act-feedback" class="pv-act-feedback"></span>
     </div>

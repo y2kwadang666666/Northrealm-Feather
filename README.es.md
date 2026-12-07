@@ -23,9 +23,38 @@
 
 ---
 
-Northrealm Feather es un **Agent Harness** de propósito general, ligero y eficiente en recursos, desarrollado de forma independiente. Está optimizado para modelos locales y entornos con recursos limitados — VRAM reducida, pesos cuantizados, KV cache pequeño y ventanas de contexto de 8K–32K — y al mismo tiempo es completamente independiente del modelo: funciona con cualquier endpoint compatible con OpenAI, ya sea un servidor de inferencia local o una API en la nube.
+<div align="center">
 
-Feather lleva su propio runtime de Node.js fijado, tiene cero dependencias de terceros a nivel de aplicación y se ejecuta como una sola carpeta portable.
+### Si buscas un agente portátil pequeño, limpio, puro y rápido — prueba Feather.
+
+</div>
+
+## Capturas
+
+| Chat nuevo | Conversación |
+|---|---|
+| ![Chat nuevo](docs/screenshots/en/01-new-chat.png) | ![Conversación](docs/screenshots/en/02-conversation.png) |
+
+| Ajustes | Selector de modelo |
+|---|---|
+| ![Ajustes](docs/screenshots/en/03-settings.png) | ![Selector de modelo](docs/screenshots/en/04-model-menu.png) |
+
+---
+
+**Diseñado para la GPU de consumo que ya tienes.** Feather es un **Agent Harness** universal
+pensado para un PC doméstico normal, no para un centro de datos: **8–12 GB de VRAM**, un
+**modelo cuantizado** (Q4/Q5/Q8), una **KV cache cuantizada** y una **KV cache pequeña**
+(4K–8K de contexto realmente usado en lugar de 128K nominales). Todo está ajustado dentro de
+esos límites hacia un único objetivo: **velocidad**. Sigue siendo totalmente independiente del
+modelo — cualquier endpoint compatible con OpenAI, local o en la nube — pero los modelos
+locales en hardware modesto son el objetivo principal de diseño, no un añadido posterior.
+
+**Pureza por construcción.** Cero dependencias de aplicación, sin `npm install`, sin framework
+web, sin Electron, sin demonio de base de datos, sin contenedor, sin instalador, sin escribir
+el registro, sin modificar el PATH. Todo el producto es una carpeta que arranca al instante: un
+runtime de Node.js propio con versión fijada más JavaScript puro. Nada más — sin plugins, sin
+telemetría, sin servicios en segundo plano.
+
 
 ## Características principales
 

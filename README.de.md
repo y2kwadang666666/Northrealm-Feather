@@ -23,9 +23,38 @@
 
 ---
 
-Northrealm Feather ist ein unabhängig entwickeltes, leichtgewichtiges, ressourceneffizientes, universelles **Agent Harness**. Es ist für lokale Modelle und ressourcenbeschränkte Umgebungen optimiert – begrenzter VRAM, quantisierte Gewichte, kleiner KV-Cache und 8K–32K-Kontextfenster – und bleibt dabei vollständig modellunabhängig: es läuft gegen jeden OpenAI-kompatiblen Endpoint, ob lokaler Inferenz-Server oder Cloud-API.
+<div align="center">
 
-Feather trägt eine eigene, an eine Version pinnte Node.js-Runtime, hat null dritte Abhängigkeiten auf Anwendungsebene und läuft als einzelnes portables Verzeichnis.
+### Wenn du einen kleinen, sauberen, reinen und schnellen portablen Agenten suchst — dann probier Feather aus.
+
+</div>
+
+## Screenshots
+
+| Frischer Chat | Unterhaltung |
+|---|---|
+| ![Neuer Chat](docs/screenshots/en/01-new-chat.png) | ![Unterhaltung](docs/screenshots/en/02-conversation.png) |
+
+| Einstellungen | Modellauswahl |
+|---|---|
+| ![Einstellungen](docs/screenshots/en/03-settings.png) | ![Modellauswahl](docs/screenshots/en/04-model-menu.png) |
+
+---
+
+**Gebaut für die Consumer-GPU, die du bereits besitzt.** Feather ist ein universelles
+**Agent Harness** für einen normalen Heim-PC statt für ein Rechenzentrum: **8–12 GB VRAM**,
+ein **quantisiertes Modell** (Q4/Q5/Q8), ein **quantisierter KV-Cache** und ein **kleiner
+KV-Cache** (4K–8K tatsächlich genutzter Kontext statt nomineller 128K). Alles ist innerhalb
+dieser Grenzen auf ein einziges Ziel ausgerichtet: **Geschwindigkeit**. Feather bleibt
+vollständig modellunabhängig — jeder OpenAI-kompatible Endpoint, lokal oder Cloud — doch lokale
+Modelle auf bescheidener Hardware sind das primäre Designziel, kein Nachtrag.
+
+**Reinheit durch Konstruktion.** Null Anwendungsabhängigkeiten, kein `npm install`, kein
+Web-Framework, kein Electron, kein Datenbank-Daemon, kein Container, kein Installer, keine
+Registry-Einträge, keine PATH-Änderungen. Das gesamte Produkt ist ein Ordner, der sofort
+startet: eine mitgelieferte, versionsgenaue Node.js-Runtime plus reines JavaScript. Sonst
+nichts — keine Plugins, keine Telemetrie, keine Hintergrunddienste.
+
 
 ## Kernfeatures
 
