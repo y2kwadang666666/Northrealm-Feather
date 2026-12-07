@@ -6,6 +6,9 @@
 
 **アイデアを、軽やかに遠くへ。**
 
+**有限算力，无限思想。**
+*Limited computing power. Unlimited imagination.*
+
 `オープンソース` · `軽量` · `リソース効率` · `ローカルモデル優先`
 
 </div>

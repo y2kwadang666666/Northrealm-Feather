@@ -6,6 +6,9 @@
 
 **Deixe suas ideias alçarem voo.**
 
+**有限算力，无限思想。**
+*Limited computing power. Unlimited imagination.*
+
 `Código aberto` · `Leve` · `Eficiente em recursos` · `Modelos locais primeiro`
 
 </div>

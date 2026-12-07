@@ -6,6 +6,9 @@
 
 **Let your ideas take flight.**
 
+**有限算力，无限思想。**
+*Limited computing power. Unlimited imagination.*
+
 `Open Source` · `Lightweight` · `Resource-Efficient` · `Local-Model-First`
 
 </div>

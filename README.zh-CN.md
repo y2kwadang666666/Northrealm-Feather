@@ -6,6 +6,9 @@
 
 **让思想轻装远行。**
 
+**有限算力，无限思想。**
+*Limited computing power. Unlimited imagination.*
+
 `开源` · `轻量` · `资源高效` · `本地模型优先`
 
 </div>

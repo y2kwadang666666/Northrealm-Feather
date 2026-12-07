@@ -6,6 +6,9 @@
 
 **생각을 가볍게, 더 멀리.**
 
+**有限算力，无限思想。**
+*Limited computing power. Unlimited imagination.*
+
 `오픈 소스` · `경량` · `리소스 효율` · `로컬 모델 우선`
 
 </div>
