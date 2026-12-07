@@ -190,6 +190,11 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     maxOutputTokens: Number(active.maxOutputTokens || 4096),
     temperature: Number(active.temperature ?? 0),
     timeoutMs: Number(active.timeoutMs || 120000),
+    // NRF-WO-021：顶层 maxSteps 是全局 Agent 工作参数（非模型属性），
+    // 透传到调用端，避免 server 各处硬编码 12。默认 20（用户可改）。
+    maxSteps: Number(cfg.maxSteps || 20),
+    // 界面语言（顶层），供 GUI 启动时读取；缺省跟随系统判定。
+    language: cfg.language || '',
     source,
     configPath: cfgPath,
     // §NRF-WO-010-B 能力适配
