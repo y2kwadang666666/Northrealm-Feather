@@ -204,7 +204,11 @@ export function createProjectMemory(workspace, projectId) {
       // §10.3：只记录"用户明确要求"或"用户已确认"，不记录模型建议
       const kind = r.kind || 'user_requirement';
       if (kind === 'model_suggestion') continue; // 模型建议不升级为永久要求
-      const src = `[${r.source || '用户'}] ${ts}`;
+      // §NRF-WO-028 §5.1 来源追溯修复：每条要求用**自己的 r.ts**（记录时刻）作时间戳，
+      // 而非外层批量 ts（调用时刻）。WO-027 用外层 ts 导致同一批次里较早的要求
+      // 时间戳被写成"调用时"，来源追溯失真（F13 测试暴露）。
+      const recTs = r.ts || ts;
+      const src = `[${r.source || '用户'}] ${recTs}`;
       if (r.scope === 'module' && r.module) {
         // 写到该模块细节的"用户要求"段
         const file = moduleFile(r.module);
