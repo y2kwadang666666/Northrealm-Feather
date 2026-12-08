@@ -29,7 +29,7 @@
 
 <div align="center">
 
-### Si vous cherchez un agent portable petit, propre, pur et rapide — essayez Plume.
+### Un Agent Harness portable, léger, sans dépendance et à démarrage rapide.
 
 </div>
 

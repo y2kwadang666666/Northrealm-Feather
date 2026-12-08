@@ -29,7 +29,7 @@
 
 <div align="center">
 
-### 如果你想找到一款，小而乾淨的，純淨又快的綠色 agent，那就來試試靈羽吧。
+### 一個小巧、零依賴、啟動快的綠色 Agent Harness。
 
 </div>
 

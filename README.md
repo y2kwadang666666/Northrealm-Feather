@@ -33,7 +33,7 @@
 
 <div align="center">
 
-## If you want a small, clean, pure and fast portable agent — come and try Feather.
+## A small, dependency-free, fast portable Agent Harness.
 
 </div>
 

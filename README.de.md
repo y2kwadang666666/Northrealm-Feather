@@ -29,7 +29,7 @@
 
 <div align="center">
 
-### Wenn du einen kleinen, sauberen, reinen und schnellen portablen Agenten suchst — dann probier Feather aus.
+### Ein kleines, abhängigkeitsfreies und schnell startendes portables Agent Harness.
 
 </div>
 

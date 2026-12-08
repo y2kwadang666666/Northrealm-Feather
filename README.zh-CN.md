@@ -33,7 +33,7 @@
 
 <div align="center">
 
-### 如果你想找到一款，小而干净的，纯净又快的绿色 agent，那就来试试灵羽吧。
+### 一个小巧、零依赖、启动快的绿色 Agent Harness。
 
 </div>
 
