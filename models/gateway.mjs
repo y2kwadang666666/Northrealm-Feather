@@ -403,7 +403,15 @@ export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry, load 
     } catch (e) {
       // 服务级异常（不可达/超时/流中断/5xx）→ 降档；其他错误不降档（§7.3/L08/L09）
       if (load && LoadController.isServiceAnomaly(e.code, e.detail)) {
-        load.recordFailure(e.code);
+        // §4.2 区分严重/普通：超时(连续) 或 503 服务不可用 → 严重异常（立即停止加压）；
+        // 其他服务级异常（单次 5xx/流中断）→ 普通降档
+        const isSevere = e.code === 'MODEL_TIMEOUT' ||
+          (e.code === 'MODEL_HTTP_ERROR' && Number(e.detail?.status) === 503);
+        if (isSevere) {
+          load.recordSevereAnomaly(e.code);
+        } else {
+          load.recordFailure(e.code);
+        }
       }
       if (!isRetryableCode(e.code, e.detail) || attempt >= maxRetries) throw e;
       attempt += 1;

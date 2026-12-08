@@ -35,6 +35,9 @@ import {
   saveExperience,
   experienceKey,
   LoadController,
+  markBackendSevereAnomaly,
+  backendSevereStatus,
+  clearBackendLocks,
 } from '../runtime/load-control.mjs';
 import { isRetryableCode } from '../models/gateway.mjs';
 
@@ -43,7 +46,7 @@ function tmpDataDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'feather-load-'));
 }
 
-/** 每个测试前清理全局控制器注册表，保证隔离 */
+/** 每个测试前清理全局控制器注册表 + 后端级共享锁，保证隔离 */
 test.beforeEach(() => { stopAllLoadControllers(); });
 test.after(() => { stopAllLoadControllers(); });
 
@@ -358,4 +361,218 @@ test('过期经验（>7天）不采用，回退保守初始策略', () => {
     consultConservative: true, experience: loaded, dataDir: dir,
   });
   assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '过期后回退保守档');
+});
+
+// ---------------------------------------------------------------------------
+// §4.2 严重异常：立即停止加压（recordSevereAnomaly）
+// ---------------------------------------------------------------------------
+test('L13 严重异常（超时）立即降到最低档 + 延长冷却', () => {
+  const dir = tmpDataDir();
+  const c = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '初始保守档');
+  // 注入一次超时（严重异常）
+  c.recordSevereAnomaly('MODEL_TIMEOUT');
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD, '严重异常→立即最低档');
+  assert.ok(c.requestIntervalMs >= 15000, `严重异常后间隔 ≥15s（实际 ${c.requestIntervalMs}ms）`);
+  assert.strictEqual(c.failStreak, 3, 'failStreak 直接到阈值（恢复需更多连续成功）');
+  assert.strictEqual(c.successStreak, 0, '稳定计数清零');
+});
+
+// ---------------------------------------------------------------------------
+// §4.2 严重异常（503 服务不可用）
+// ---------------------------------------------------------------------------
+test('L14 严重异常（503）立即停止加压', () => {
+  const dir = tmpDataDir();
+  const c = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  // 从 NORMAL 开始（模拟非 Ollama 后端）
+  c.tier = LoadTier.NORMAL;
+  c.requestIntervalMs = 0;
+  c.recordSevereAnomaly('MODEL_HTTP_ERROR');
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD, '503→立即最低档');
+  assert.ok(c.requestIntervalMs >= 15000, '503 后间隔大幅延长');
+});
+
+// ---------------------------------------------------------------------------
+// §4.3 最低档继续降强度（不无限降低，有上限）
+// ---------------------------------------------------------------------------
+test('L15 最低档再次异常：间隔递增但不超过上限（§5.3 不无限降低）', () => {
+  const dir = tmpDataDir();
+  const c = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  // 先降到 LOW_LOAD
+  c.tier = LoadTier.LOW_LOAD;
+  c.requestIntervalMs = 5000; // LOW_LOAD 默认
+  // 连续 3 次在最低档再异常
+  const before = c.requestIntervalMs;
+  c.recordFailure('MODEL_TIMEOUT');
+  const after1 = c.requestIntervalMs;
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD, '已在最低档，档位不变');
+  assert.ok(after1 > before, `间隔递增 ${before}→${after1}`);
+  c.recordFailure('MODEL_UNAVAILABLE');
+  c.recordFailure('MODEL_TIMEOUT');
+  // 上限验证：多次递增不超过 MAX_INTERVAL_MS(30s)
+  for (let i = 0; i < 20; i++) c.recordFailure('MODEL_TIMEOUT');
+  assert.ok(c.requestIntervalMs <= 30000, `间隔不超上限 30s（实际 ${c.requestIntervalMs}ms）`);
+  assert.ok(c.requestIntervalMs > 5000, '间隔确实比初始 LOW_LOAD 默认大（降强度生效）');
+});
+
+// ---------------------------------------------------------------------------
+// §5.1 安全负载收敛：记录异常前工作条件，恢复后更保守
+// ---------------------------------------------------------------------------
+test('L16 严重异常后恢复：从保守档继续，不立即满负载（安全收敛）', () => {
+  const dir = tmpDataDir();
+  const c = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  // 模拟：严重异常 → LOW_LOAD
+  c.recordSevereAnomaly('MODEL_TIMEOUT');
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD);
+  // 服务恢复：连续成功（但需要 5 次 + 观察窗口才升档）
+  for (let i = 0; i < 3; i++) c.recordSuccess(100);
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD, '3 次成功不升档（需 5 次 + 观察窗口）');
+  // 即使 5 次成功，观察窗口 30s 未过也不升
+  for (let i = 0; i < 2; i++) c.recordSuccess(100);
+  assert.strictEqual(c.tier, LoadTier.LOW_LOAD, '5 次成功但观察窗口未过，不升档');
+});
+
+// ---------------------------------------------------------------------------
+// §4.1 vs §4.2 区分：普通暂时异常 vs 严重异常
+// ---------------------------------------------------------------------------
+test('L17 普通暂时异常（单次5xx）只降档不停止；严重异常（超时）立即停止', () => {
+  const dir = tmpDataDir();
+  const c1 = loadControllerFor('http://127.0.0.1:11434/v1', 'm1', {
+    consultConservative: true, dataDir: dir,
+  });
+  // 普通：单次 500 → CONSERVATIVE（不跳 LOW_LOAD）
+  c1.recordFailure('MODEL_HTTP_ERROR'); // detail.status=500 不触发 severe
+  assert.strictEqual(c1.tier, LoadTier.CONSERVATIVE, '普通异常→CONSERVATIVE（不是最低档）');
+
+  const c2 = loadControllerFor('http://127.0.0.1:11435/v1', 'm2', {
+    consultConservative: true, dataDir: dir,
+  });
+  // 严重：超时 → 直接 LOW_LOAD
+  c2.recordSevereAnomaly('MODEL_TIMEOUT');
+  assert.strictEqual(c2.tier, LoadTier.LOW_LOAD, '严重异常→LOW_LOAD');
+  assert.ok(c2.requestIntervalMs > c1.requestIntervalMs, '严重异常间隔 > 普通异常间隔');
+});
+
+// ---------------------------------------------------------------------------
+// §8 后端级共享保护：不同 modelId 不绕过
+// ---------------------------------------------------------------------------
+test('L18 后端级共享：modelA 严重异常 → modelB 同 baseURL 受冷却保护', () => {
+  const dir = tmpDataDir();
+  // 同一 Ollama 后端（11434），两个不同模型
+  const cA = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  const cB = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:4b', {
+    consultConservative: true, dataDir: dir,
+  });
+  // modelA 触发严重异常
+  cA.recordSevereAnomaly('MODEL_TIMEOUT');
+  assert.strictEqual(cA.tier, LoadTier.LOW_LOAD, 'modelA 降到 LOW_LOAD');
+  // modelB 独立档位不变（仍 CONSERVATIVE），但后端级冷却生效
+  assert.strictEqual(cB.tier, LoadTier.CONSERVATIVE, 'modelB 自身档位不变');
+  // 后端级冷却状态
+  const status = backendSevereStatus('http://127.0.0.1:11434/v1');
+  assert.ok(status.cooling, '后端级冷却生效');
+  assert.ok(status.severeCount >= 1, '严重异常被记录');
+  // modelB 的 throttle 会等待后端冷却（即使自身档位允许更快）
+  cB.requestIntervalMs = 2000; // CONSERVATIVE 默认
+  cB._nextRequestAt = Date.now() + 2000;
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), 200);
+  const waited = cB.throttle(ctrl.signal);
+  // 可取消：不等完 30s 冷却
+  waited.catch?.(() => {});
+  assert.ok(status.remainingMs > 0, '后端冷却剩余时间 > 0');
+});
+
+test('L19 不同 baseURL 不共享冷却（独立后端不受影响）', () => {
+  const dir = tmpDataDir();
+  const cA = loadControllerFor('http://127.0.0.1:11434/v1', 'm1', {
+    consultConservative: true, dataDir: dir,
+  });
+  cA.recordSevereAnomaly('MODEL_TIMEOUT');
+  // 不同端点（8085）不受影响
+  const status2 = backendSevereStatus('http://127.0.0.1:8085/v1');
+  assert.strictEqual(status2.cooling, false, '不同 baseURL 不受冷却影响');
+  assert.strictEqual(status2.severeCount, 0);
+});
+
+test('L20 后端冷却过期后自动解除', async () => {
+  const dir = tmpDataDir();
+  // 手动设置一个 200ms 的短冷却（测试用）
+  markBackendSevereAnomaly('http://127.0.0.1:11434/v1', 200);
+  const before = backendSevereStatus('http://127.0.0.1:11434/v1');
+  assert.ok(before.cooling, '200ms 冷却期内');
+  await new Promise((r) => setTimeout(r, 250));
+  const after = backendSevereStatus('http://127.0.0.1:11434/v1');
+  assert.strictEqual(after.cooling, false, '冷却过期后解除');
+  assert.strictEqual(after.remainingMs, 0);
+});
+
+// ---------------------------------------------------------------------------
+// §9 经验持久化生命周期：严重异常不被 TTL 遗忘
+// ---------------------------------------------------------------------------
+test('L21 严重异常历史不被 7 天 TTL 遗忘（过期后保留保守基线）', () => {
+  const dir = tmpDataDir();
+  const key = experienceKey('http://x:11434/v1', 'm1');
+  const exp = new Map();
+  exp.set(key, {
+    tier: LoadTier.LOW_LOAD, requestIntervalMs: 20000,
+    stableStreak: 0, anomalyCount: 7,
+    lastAnomalyAt: Date.now() - (8 * 24 * 3600 * 1000),
+    lastStableAt: null,
+    hasSevereHistory: true, // 关键标记
+    envFingerprint: 'qwen3.5:9b',
+    updatedAt: Date.now() - (8 * 24 * 3600 * 1000), // 8 天前 → 过期
+  });
+  saveExperience(exp, dir);
+  const loaded = loadExperience(dir);
+  // 有严重历史 → 保留（不丢弃）
+  assert.ok(loaded.has(key), '有严重异常历史的过期条目被保留');
+  const e = loaded.get(key);
+  assert.strictEqual(e.tier, LoadTier.CONSERVATIVE, '过期后回退 CONSERVATIVE（不是 NORMAL）');
+  assert.strictEqual(e.hasSevereHistory, true, '严重历史标记保留');
+  assert.strictEqual(e.anomalyCount, 7, '累计异常数保留（历史参考）');
+  assert.strictEqual(e.stableStreak, 0, '动态指标重置');
+  assert.strictEqual(e.requestIntervalMs, TIER_DEFAULT_INTERVAL_MS[LoadTier.CONSERVATIVE], '间隔回退默认保守值');
+});
+
+test('L22 无严重历史的过期条目被丢弃（允许重建）', () => {
+  const dir = tmpDataDir();
+  const key = experienceKey('http://x:11434/v1', 'm2');
+  const exp = new Map();
+  exp.set(key, {
+    tier: LoadTier.NORMAL, requestIntervalMs: 0,
+    stableStreak: 10, anomalyCount: 0,
+    lastAnomalyAt: null, lastStableAt: Date.now(),
+    hasSevereHistory: false, // 无严重历史
+    updatedAt: Date.now() - (8 * 24 * 3600 * 1000), // 8 天前
+  });
+  saveExperience(exp, dir);
+  const loaded = loadExperience(dir);
+  assert.strictEqual(loaded.has(key), false, '无严重历史的过期条目被丢弃');
+});
+
+test('L23 环境指纹变化（模型/量化切换）→ 重建保守基线', () => {
+  const dir = tmpDataDir();
+  const c = loadControllerFor('http://127.0.0.1:11434/v1', 'qwen3.5:9b', {
+    consultConservative: true, dataDir: dir,
+  });
+  c.setEnvFingerprint('qwen3.5:9b');
+  assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '初始保守档');
+  // 模拟环境变化：切换到 4b
+  c.setEnvFingerprint('qwen3.5:4b');
+  assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '环境变化后回退保守基线');
+  assert.strictEqual(c.successStreak, 0, '稳定计数重置');
+  // 再次切换回 9b
+  c.setEnvFingerprint('qwen3.5:9b');
+  assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '再次切换仍保守');
 });

@@ -370,3 +370,78 @@ test('F17 原始历史增长不无限重复强约束：多次归档不使项目�
   const stats = mem.stats();
   assert.strictEqual(stats.records, 1, `重复归档不产生重复会话段（records=${stats.records}）`);
 });
+
+// ─────────────────────────────────────────────
+// §14 失效项目要求隔离（P0 连续两轮未完成 → 本轮修复）
+// ─────────────────────────────────────────────
+test('F14 失效要求隔离：supersedes 标记旧要求为已失效，新要求当前有效', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF14');
+  // 先记录方案 A
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '方案 A：使用 REST API 风格', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  // 用户改主意：取消方案 A，改方案 B
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '方案 B：使用 GraphQL 风格', source: '用户', ts: '2026-12-08T14:00:00', supersedes: '方案 A：使用 REST API 风格' }],
+    [],
+    '2026-12-08T14:00:00',
+  );
+  const idx = pm.readIndex();
+  // 旧要求 A 被标记为已失效
+  assert.ok(idx.includes('方案 A：使用 REST API 风格'), '旧要求 A 保留历史（不删除）');
+  assert.ok(idx.includes('[已失效'), '旧要求 A 标记为已失效');
+  // 新要求 B 当前有效（无失效标记）
+  assert.ok(idx.includes('方案 B：使用 GraphQL 风格'), '新要求 B 记录');
+  // 注入 system prompt 时明确标识
+  const mem = pm.loadProjectMemory({ contextWindow: 16384 });
+  const text = pm.formatProjectMemory(mem);
+  assert.ok(text.includes('[已失效]'), '注入 prompt 时含失效标识说明');
+});
+
+test('F15 失效要求不影响当前行为：注入 prompt 明确"不要遵循已失效要求"', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF15');
+  pm.recordUserRequirements(
+    [{ scope: 'module', module: 'db', text: '数据库用 MySQL', source: '用户', ts: '2026-12-08T10:00:00' }],
+    ['db'],
+    '2026-12-08T10:00:00',
+  );
+  pm.recordUserRequirements(
+    [{ scope: 'module', module: 'db', text: '数据库用 PostgreSQL', source: '用户', ts: '2026-12-08T15:00:00', supersedes: '数据库用 MySQL' }],
+    ['db'],
+    '2026-12-08T15:00:00',
+  );
+  const mod = pm.readModule('db');
+  // 旧要求被标记失效
+  assert.ok(mod.includes('数据库用 MySQL'), '旧要求保留');
+  assert.ok(mod.includes('[已失效'), '旧要求标记已失效');
+  assert.ok(mod.includes('数据库用 PostgreSQL'), '新要求记录');
+  // 注入时明确说明
+  const mem = pm.loadProjectMemory({ contextWindow: 16384, relevantModules: ['db'] });
+  const text = pm.formatProjectMemory(mem);
+  assert.ok(text.includes('do NOT follow'), '注入 prompt 明确"不要遵循已失效要求"');
+});
+
+test('F16 无 supersedes 的后续要求不自动失效旧要求（不能仅凭时间较晚撤销）', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF16');
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '必须使用 TypeScript', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  // 后续要求（无 supersedes）—— 不自动失效旧要求
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '接口必须带版本号', source: '用户', ts: '2026-12-08T16:00:00' }],
+    [],
+    '2026-12-08T16:00:00',
+  );
+  const idx = pm.readIndex();
+  // 旧要求仍然有效（未被自动失效）
+  assert.ok(!idx.includes('TypeScript [已失效'), '无 supersedes 时旧要求不被自动失效');
+  assert.ok(idx.includes('必须使用 TypeScript'), '旧要求仍当前有效');
+  assert.ok(idx.includes('接口必须带版本号'), '新要求追加（不冲突）');
+});

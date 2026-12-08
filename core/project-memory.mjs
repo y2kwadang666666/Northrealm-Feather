@@ -99,7 +99,8 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 注入 system prompt 的段落（复用 formatProjectDoc 安全措辞风格）。
+   * 注入 system prompt 的段落（复用 formatProjectDoc 安全措辞风格 / §14 失效标识）。
+   * 【§14】注入时明确标识：当前有效要求 vs 已失效要求（历史参考，不应指导当前行为）。
    * @param {ReturnType<typeof loadProjectMemory>} mem
    */
   function formatProjectMemory(mem) {
@@ -114,6 +115,7 @@ export function createProjectMemory(workspace, projectId) {
     if (mem.index) {
       lines.push('To read a module\'s full detail or project requirements, call search_memory(query, kind="project").');
     }
+    lines.push('- Requirements marked [已失效] are historical reference only — do NOT follow them for current work. Only follow requirements without [已失效] tag.');
     lines.push('- If the user asks about the past, prior decisions, or "what did we do before", call search_memory(query, kind="all") to retrieve long-term memory before answering.');
     lines.push('- If any of this conflicts with the user request in this conversation, the user always wins.');
     return lines.join('\n');
@@ -196,41 +198,68 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 记录用户明确要求（§10 核心）：带来源保护，区分用户要求/模型建议。
-   * @param {Array<{scope:'project'|'module', module?: string, text, source, ts}>} reqs
+   * 记录用户明确要求（§10 核心 / §14 失效要求隔离）：带来源保护，区分用户要求/模型建议。
+   * 【§14 失效语义】每条要求可携带：
+   *   - supersedes: string（被替换的旧要求文本）→ 旧要求标记为 [已失效]，新要求当前有效
+   *   - note: string（备注/澄清）→ 追加备注，不改旧要求状态
+   * 失效要求保留历史（不删除），注入 system prompt 时明确标识"当前有效" vs "已失效（历史参考）"。
+   * 不能仅凭时间较晚撤销，需明确 supersedes 关系（§14 禁止静默覆盖）。
+   * @param {Array<{scope:'project'|'module', module?: string, text, source, ts, kind?: string, supersedes?: string, note?: string}>} reqs
    */
   function recordUserRequirements(reqs, modules, ts) {
     for (const r of reqs) {
       // §10.3：只记录"用户明确要求"或"用户已确认"，不记录模型建议
       const kind = r.kind || 'user_requirement';
       if (kind === 'model_suggestion') continue; // 模型建议不升级为永久要求
-      // §NRF-WO-028 §5.1 来源追溯修复：每条要求用**自己的 r.ts**（记录时刻）作时间戳，
-      // 而非外层批量 ts（调用时刻）。WO-027 用外层 ts 导致同一批次里较早的要求
-      // 时间戳被写成"调用时"，来源追溯失真（F13 测试暴露）。
+      // §NRF-WO-028 §5.1 来源追溯修复：每条要求用**自己的 r.ts**（记录时刻）作时间戳
       const recTs = r.ts || ts;
       const src = `[${r.source || '用户'}] ${recTs}`;
-      if (r.scope === 'module' && r.module) {
-        // 写到该模块细节的"用户要求"段
-        const file = moduleFile(r.module);
-        let doc = safeRead(file);
-        if (doc == null) {
-          doc = `# 模块：${r.module}\n\n## 用户要求\n`;
-        }
-        if (!doc.includes(`- ${r.text} ${src}`)) {
-          doc = doc.replace(/## 用户要求\n?/, `## 用户要求\n- ${r.text} ${src}\n`);
-          atomicWrite(file, doc);
-        }
-      } else {
-        // 项目级要求：写到索引顶部的"项目要求"段（不覆盖 AGENTS.md，单独维护）
-        let idx = safeRead(indexFile);
-        if (idx == null) idx = `# 项目模块索引\n\n## 项目要求\n`;
-        if (!idx.includes('## 项目要求')) idx += '\n## 项目要求\n';
-        if (!idx.includes(`- ${r.text} ${src}`)) {
-          idx = idx.replace(/## 项目要求\n?/, `## 项目要求\n- ${r.text} ${src}\n`);
-          atomicWrite(indexFile, idx);
-        }
+      const isModule = r.scope === 'module' && r.module;
+      const file = isModule ? moduleFile(r.module) : indexFile;
+      let doc = safeRead(file);
+      if (doc == null) {
+        doc = isModule
+          ? `# 模块：${r.module}\n\n## 用户要求\n`
+          : `# 项目模块索引\n\n## 项目要求\n`;
       }
+      if (!doc.includes(isModule ? '## 用户要求' : '## 项目要求')) {
+        doc += `\n## ${isModule ? '用户要求' : '项目要求'}\n`;
+      }
+
+      // §14 失效语义：若指定 supersedes，先标记旧要求为已失效
+      if (r.supersedes) {
+        // 逐行匹配：找到以 "- {supersedes} [" 开头的行，在其末尾追加失效标记
+        const lines = doc.split('\n');
+        const prefix = `- ${r.supersedes} [`;
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].startsWith(prefix) && !lines[i].includes('[已失效')) {
+            // 提取 [source] 和 ts 部分（prefix 之后的内容）
+            const rest = lines[i].slice(prefix.length); // "用户] 2026-12-08T10:00:00"
+            lines[i] = `${lines[i]} [已失效: 被 ${recTs} 新要求替换]`;
+            break; // 只标记第一条匹配
+          }
+        }
+        doc = lines.join('\n');
+      }
+
+      // 备注/澄清（不改旧要求状态）
+      const noteSuffix = r.note ? ` [备注: ${r.note}]` : '';
+
+      // 去重检查：如果完全相同的行已存在则跳过
+      const newLine = `- ${r.text} ${src}${noteSuffix}`;
+      if (!doc.includes(newLine)) {
+        doc = doc.replace(
+          /## (用户要求|项目要求)\n?/,
+          (_m, heading) => `## ${heading}\n${newLine}\n`
+        );
+      }
+      atomicWrite(file, doc);
     }
+  }
+
+  /** 转义正则特殊字符（用于 supersedes 精确匹配） */
+  function escapeRegExp(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
   /** 列出模块（GUI 记忆页用，§17） */
