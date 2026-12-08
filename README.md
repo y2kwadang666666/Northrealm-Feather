@@ -286,7 +286,7 @@ a tool call, streaming, and a health check. All four passed with 0 anomalies.
 | Ollama (single-process) | 9B, Q4 | ollama / conservative | 1624 ms | 1121 ms | 207 ms |
 | vLLM (batch server) | 27B dense | vllm / high-throughput | 317 ms | 527 ms | 22 ms |
 | llama.cpp (MTP) | 27B dense, PQ2_0, 240K ctx, speculative | llama-cpp / moderate | 648 ms | 607 ms | 75 ms |
-| llama.cpp (MoE) | QWEN4 35B MoE, 256K ctx, 8070 experts | llama-cpp / moderate | 1768 ms | 4559 ms | 11 ms |
+| Strata (MoE) | QWEN4 35B MoE, 256K ctx, 8070 experts | llama-cpp / moderate | 1768 ms | 4559 ms | 11 ms |
 
 Q&A is a short factual question ("answer with just the number"); tool call is a
 `get_weather` request; health is a model-list round-trip. The MoE backend is the slowest on
