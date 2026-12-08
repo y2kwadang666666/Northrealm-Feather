@@ -328,8 +328,77 @@ MoE 后端冷启动首请求最慢（专家加载到显存），缓存后达到 
 - **有界工作**：每任务步数预算与无进展检测会停住无进展循环，而不是放任其耗尽预算。
 - **确定性记忆**：召回基于关键词和结构，在 CPU 上运行，不需要嵌入模型或向量库——4B 模型可以搜索自己的历史而不占用显存。
 
+## 扩展接口（v0.6.0）
+
+v0.6.0 定义了**通用工具扩展接口**。程序员可以把自定义工具注册为独立的 ES Module 文件——
+不改核心、不重新构建、无插件框架。
+
+### 模块契约
+
+每个扩展是扩展目录（默认 `~/.feather/data/extensions/`，可用 `FEATHER_EXTENSIONS_DIR` 覆盖）
+下的一个 `.mjs` 文件：
+
+```javascript
+export default {
+  name: 'my_tool',           // 唯一标识（snake_case）
+  description: '做什么。',     // 模型据此判断何时调用
+  parameters: {              // JSON Schema 子集
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: '输入' },
+    },
+    required: ['input'],
+  },
+  sideEffect: false,        // true = 可能修改外部状态
+  timeoutMs: 30000,         // 执行超时（默认 30 秒）
+
+  async handler(args, ctx) {
+    // args: 模型传入的已校验参数
+    // ctx:  { workspace: { resolve(path), root }, signal, dataDir }
+    return { content: '返回给模型的结果文本' };
+  },
+};
+```
+
+### 灵羽提供什么
+
+| 关注点 | 由谁处理 |
+|---|---|
+| 发现 | 启动时扫描扩展目录的 `.mjs` 文件（排序、确定性） |
+| 注册 | `registry.register()`——与内置工具同一链路 |
+| 参数校验 | JSON Schema 子集（type / required / enum） |
+| 执行 | 统一执行器：超时 / 取消 / 输出预算 |
+| 结果投递 | 结构化结果 → 工具消息 → 模型下一步可见 |
+| 错误隔离 | 单个模块损坏不阻断其他模块或启动 |
+| 名称冲突 | 内置工具永不被覆盖（Fail-Closed） |
+
+### 灵羽**不**提供什么
+
+- 插件市场、依赖管理器或版本解析器
+- 多用户权限或企业级访问控制
+- 热重载或后台监控
+- OS 级沙箱（扩展以进程自身权限运行——是你自己写的或刻意安装的受信代码）
+
+### 开发者工作流
+
+```bash
+# 1. 把工具放进扩展目录
+cp my-tool.mjs ~/.feather/data/extensions/
+
+# 2. 重启灵羽——工具自动注册
+#    stderr: [ext] my-tool.mjs: tool "my_tool" registered
+
+# 3. 模型现在能看到并调用它
+$ feather run "用 my_tool 处理 report.csv"
+```
+
+完整参考：[docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md)。
+可用示例：[examples/extensions/file-info.mjs](examples/extensions/file-info.mjs)。
+
 ## 路线图
 
+- **v0.6.0** — 扩展接口：通用工具扩展接口、开发者文档、参考示例。
+- Office 文档编辑作为第一个社区扩展案例（不进核心）。
 - 语义压缩在持续上下文压力下的调优。
 - 更丰富的 GUI 能力：附件、拖放图片、按模型推理选项。
 - 同模型、同硬件条件下与其他 Agent Harness 的对照基准。

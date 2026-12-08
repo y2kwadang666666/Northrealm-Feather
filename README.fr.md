@@ -199,6 +199,96 @@ xychart-beta
 
 Déplacer la liste d'éviction en fin de requête a fait passer la réutilisation du préfixe de 44,1 % à 54,7 % et réduit la durée de la tâche de 27,2 s à 20,6 s (−24 %). À 16K, la réutilisation intra-tâche a atteint 81,9 %.
 
+### Débit de tâches
+
+```mermaid
+xychart-beta
+    title "Tasks completed per run (9B, local)"
+    x-axis ["8-task eval", "10-task stability", "30-task long session", "20-task resource audit"]
+    y-axis "tasks" 0 --> 35
+    bar [8, 10, 30, 20]
+```
+
+| Exécution | Tâches | Temps total | Moy. / tâche | p50 | p95 | Échecs |
+|---|---|---|---|---|---|---|
+| Ligne de base de capacité (6 catégories) | 12 | 88,5 s | 7,4 s | 6,6 s | 12,6 s | 0 |
+| Stabilité, 10 tâches | 10 | 67,6 s | 6,8 s | — | — | 0 |
+| Longue session, 30 tâches | 30 | 106,1 s | 3,5 s | — | — | 0 |
+| Audit de ressources, 20 tâches | 20 | — | — | — | — | 0 |
+| Éval 8 tâches (T01–T08) | 8 | 50,0 s | 6,2 s | 6,2 s | 14,3 s | 0 |
+
+30 tâches consécutives dans une session sont terminées en **106 s** (3,5 s de moyenne), avec **0 dépassement de contexte, 0 stagnation sans progression, 0 échec**, et une différence de RSS de 24,7 Mo sur l'ensemble de l'exécution.
+
+### Capacité d'un modèle petit (qwen3.5:4b, 4B)
+
+| Scénario | Résultat |
+|---|---|
+| Récupération de projet entre sessions | PASS |
+| Travail inter-module | PASS |
+| Changement de exigence en cours de tâche | PASS |
+| Chaîne longue complexe en une seule tâche (8 étapes) | PASS |
+| Échec d'outil → auto-réparation | PASS |
+| Objectif atteint : aucune modification indue | PASS |
+
+Un modèle quantifié de 4B accomplit un travail d'ingénierie multi-étapes — lecture, édition, exécution, vérification — avec 0 service externe.
+
+### Récupération mémoire (qwen3.5:4b)
+
+| Scénario | Résultat |
+|---|---|
+| Récupération de projet entre sessions (R01) | PASS |
+| Contexte inter-module (R02) | PASS |
+| Changement d'exigence (R03) | PASS |
+
+### Empreinte de ressources
+
+| Métrique | Valeur |
+|---|---|
+| Croissance RSS sur 20 tâches | 3,2 Mo au total (~160 Ko / tâche) |
+| Croissance heap sur 20 tâches | 680 Ko au total (~34 Ko / tâche) |
+| Récupération au repos après GC | 12 Ko RSS, 22 Ko heap |
+| RSS sur session de 30 tâches | 53,7 → 79,6 Mo (delta 24,7 Mo) |
+
+### Acceptation multi-backend (v0.5.0)
+
+Le harnais a été exercé contre quatre backends locaux, chacun via son propre `chatStream` de Plume (pas du HTTP brut) : découverte du modèle, détection du profil, une vraie question, un appel d'outil, streaming et une vérification de santé. Les quatre ont passé avec 0 anomalie.
+
+| Classe de backend | Classe de modèle | Profil détecté | Q&R | Appel d'outil | Santé |
+|---|---|---|---|---|---|
+| Ollama (monoprocès) | 9B, Q4 | ollama / conservateur | 1624 ms | 1121 ms | 207 ms |
+| vLLM (serveur par lots) | 27B dense | vllm / haut débit | 317 ms | 527 ms | 22 ms |
+| llama.cpp (MTP) | 27B dense, PQ2_0, 240K ctx, spéculatif | llama-cpp / modéré | 648 ms | 607 ms | 75 ms |
+| Strata (MoE) | QWEN4 35B MoE, 256K ctx, 8070 experts | llama-cpp / modéré | 1768 ms | 4559 ms | 11 ms |
+
+Q&R est une question factuelle courte (« réponds juste avec le nombre ») ; l'appel d'outil est une requête `get_weather` ; santé est un aller-retour de liste de modèles. Le backend MoE est le plus lent à la première requête à froid (les experts se chargent dans la VRAM) mais atteint 111–127 tok/s une fois en cache ; vLLM est le plus stable (108 / 115 / 115 ms sur trois requêtes consécutives, ~7 ms d'écart).
+
+### Latence agent bout en bout (backend MoE, v0.5.0)
+
+Cinq tâches représentatives, exécutées deux fois chacune (R1 = à froid, R2 = cache chaud) à travers l'AgentLoop complet (construction du contexte → appel au modèle → exécution des outils → vérification) :
+
+| Tâche | R1 total | R2 total | R2 TTFT | R2 tok/s | Résultat |
+|---|---|---|---|---|---|
+| Question simple | 163 ms | 46 ms | 30 ms | 43,5 | PASS |
+| Raisonnement | 851 ms | 57 ms | 34 ms | 35,1 | PASS |
+| Génération de code | 1178 ms | 161 ms | 27 ms | 111,8 | PASS |
+| Appel d'outil | 1711 ms | 241 ms | 25 ms | 112,0 | PASS |
+| Sortie longue (107 tok) | 2729 ms | 846 ms | 24 ms | 126,5 | PASS |
+
+10 / 10 réussis ; total moyen 798 ms, TTFT moyen 338 ms, 40,5 tok/s agrégés. Le TTFT à cache chaud reste sous 35 ms, si bien que le surcoût du harnais (streaming, contrôle de charge, convergence des outils) est négligeable face au temps du modèle.
+
+### La mémoire ne dérive pas (v0.5.0)
+
+Les objectifs du projet sont conservés dans deux endroits que la couche d'éviction ne touche jamais : le prompt système (permanent) et le stockage projet sur disque (les exigences remplacées sont marquées invalides, non supprimées). Un test de charge du constructeur de contexte confirme la garantie :
+
+| Messages de tâches anciennes dans l'historique | Temps de construction | Requête finale | Évacués | Objectif projet conservé |
+|---|---|---|---|---|
+| 500 | 40 ms | 484 tok | 63K tok | oui |
+| 1 000 | 59 ms | 485 tok | 127K tok | oui |
+| 5 000 | 182 ms | 505 tok | 675K tok | oui |
+| 10 000 | 354 ms | 507 tok | 1,36M tok | oui |
+
+Après 10 000 messages d'historique, la requête sortante est toujours ~507 tokens et les contraintes du projet sont intactes — on ne demande jamais au modèle de « se souvenir » de l'objectif, car l'objectif vit dans la couche protégée, pas dans l'historique de messages. Un changement d'exigence invalide l'ancienne entrée sur disque (elle ne revient pas à la lecture suivante), et une contre-proposition du modèle n'est jamais promue en exigence utilisateur enregistrée. 31 tests déterministes couvrent ces chemins ; 388 / 388 passent.
+
 Plume est conçu pour augmenter l'exploitation effective de l'intelligence que le modèle possède déjà, plutôt que pour exiger un modèle plus grand :
 
 - **Moins de tokens gaspillés.** La déduplication regroupe les sorties d'outils strictement identiques ; l'ensemble de travail conserve le travail récent et n'évictue que les détails plus anciens, encore récupérables ; un résumé sémantique n'est invoqué que lorsque l'élagage déterministe ne peut pas satisfaire le budget.
@@ -206,6 +296,71 @@ Plume est conçu pour augmenter l'exploitation effective de l'intelligence que l
 - **Travail borné.** Un budget de pas par tâche et un détecteur d'absence de progrès stoppent les boucles improductives au lieu de les laisser courir jusqu'à épuisement du budget.
 
 Les chiffres exacts dépendent du modèle et du matériel utilisés ; le projet consigne des lignes de base mesurées dans ses documents d'audit internes.
+
+## API d'extension (v0.6.0)
+
+v0.6.0 définit l'**interface d'extension d'outil générique**. Les programmeurs peuvent enregistrer leurs propres outils comme des fichiers ES Module autonomes — sans modification du cœur, sans recompilation, sans framework de plugins.
+
+### Contrat du module
+
+Chaque extension est un fichier `.mjs` placé dans le répertoire des extensions (par défaut `~/.feather/data/extensions/`, surchargeable via `FEATHER_EXTENSIONS_DIR`) :
+
+```javascript
+export default {
+  name: 'my_tool',           // identifiant unique (snake_case)
+  description: 'What it does.',  // le modèle lit ceci pour décider quand l'appeler
+  parameters: {              // sous-ensemble de JSON Schema
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'Input' },
+    },
+    required: ['input'],
+  },
+  sideEffect: false,        // true = peut modifier l'état externe
+  timeoutMs: 30000,         // délai d'exécution (par défaut 30 s)
+
+  async handler(args, ctx) {
+    // args : paramètres validés du modèle
+    // ctx :  { workspace: { resolve(path), root }, signal, dataDir }
+    return { content: 'result text sent back to the model' };
+  },
+};
+```
+
+### Ce que Plume fournit
+
+| Préoccupation | Géré par |
+|---|---|
+| Découverte | Balayage des fichiers `.mjs` au démarrage (trié, déterministe) |
+| Enregistrement | `registry.register()` — même chemin que les outils intégrés |
+| Validation des paramètres | Sous-ensemble JSON Schema (type / required / enum) |
+| Exécution | Exécuteur unifié : timeout / annulation / budget de sortie |
+| Livraison du résultat | Résultat structuré → message d'outil → le modèle le voit à l'étape suivante |
+| Isolation des erreurs | Un module cassé ne bloque ni les autres ni le démarrage |
+| Conflit de nom | Les outils intégrés ne sont jamais écrasés (Fail-Closed) |
+
+### Ce que Plume **ne fournit pas**
+
+- Marketplace de plugins, gestionnaire de dépendances ni résolveur de versions
+- Autorisations multi-utilisateurs ni contrôle d'accès d'entreprise
+- Chargement à chaud ni observateur en arrière-plan
+- Sandbox au niveau OS (les extensions tournent avec les propres privilèges du processus — c'est un code de confiance que vous avez écrit ou installé délibérément)
+
+### Flux de travail du développeur
+
+```bash
+# 1. Déposez votre outil dans le répertoire des extensions
+cp my-tool.mjs ~/.feather/data/extensions/
+
+# 2. Redémarrez Plume — l'outil est enregistré automatiquement
+#    stderr: [ext] my-tool.mjs: tool "my_tool" registered
+
+# 3. Le modèle le voit maintenant et peut l'appeler
+$ feather run "Use my_tool to process report.csv"
+```
+
+Référence complète : [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md).
+Exemple fonctionnel : [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
 ## Feuille de route
 

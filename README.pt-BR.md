@@ -198,6 +198,96 @@ xychart-beta
 
 Mover a lista de remoção para o fim da requisição elevou a reutilização de prefixo de 44,1% para 54,7% e reduziu o tempo da tarefa de 27,2 s para 20,6 s (−24%). Em 16K, a reutilização dentro da tarefa chegou a 81,9%.
 
+### Vazão de tarefas
+
+```mermaid
+xychart-beta
+    title "Tasks completed per run (9B, local)"
+    x-axis ["8-task eval", "10-task stability", "30-task long session", "20-task resource audit"]
+    y-axis "tasks" 0 --> 35
+    bar [8, 10, 30, 20]
+```
+
+| Execução | Tarefas | Tempo total | Média / tarefa | p50 | p95 | Falhas |
+|---|---|---|---|---|---|---|
+| Linha base de capacidade (6 categorias) | 12 | 88,5 s | 7,4 s | 6,6 s | 12,6 s | 0 |
+| Estabilidade, 10 tarefas | 10 | 67,6 s | 6,8 s | — | — | 0 |
+| Sessão longa, 30 tarefas | 30 | 106,1 s | 3,5 s | — | — | 0 |
+| Auditoria de recursos, 20 tarefas | 20 | — | — | — | — | 0 |
+| Avaliação de 8 tarefas (T01–T08) | 8 | 50,0 s | 6,2 s | 6,2 s | 14,3 s | 0 |
+
+30 tarefas consecutivas em uma sessão são concluídas em **106 s** (3,5 s de média), com **0 estouro de contexto, 0 paradas sem progresso, 0 falhas** e uma diferença de RSS de 24,7 MiB ao longo de toda a execução.
+
+### Capacidade de modelo pequeno (qwen3.5:4b, 4B)
+
+| Cenário | Resultado |
+|---|---|
+| Recuperação de projeto entre sessões | PASS |
+| Trabalho entre módulos | PASS |
+| Mudança de requisito no meio da tarefa | PASS |
+| Cadeia longa complexa em uma única tarefa (8 passos) | PASS |
+| Falha de ferramenta → auto-reparação | PASS |
+| Objetivo alcançado: sem edições spurious | PASS |
+
+Um modelo quantizado de 4B completa trabalho de engenharia em várias etapas — leitura, edição, execução, verificação — com 0 serviços externos.
+
+### Recuperação de memória (qwen3.5:4b)
+
+| Cenário | Resultado |
+|---|---|
+| Recuperação de projeto entre sessões (R01) | PASS |
+| Contexto entre módulos (R02) | PASS |
+| Mudança de requisito (R03) | PASS |
+
+### Pegada de recursos
+
+| Métrica | Valor |
+|---|---|
+| Crescimento de RSS em 20 tarefas | 3,2 MiB no total (~160 KB / tarefa) |
+| Crescimento de heap em 20 tarefas | 680 KB no total (~34 KB / tarefa) |
+| Recuperação em ocioso após GC | 12 KB RSS, 22 KB heap |
+| RSS em sessão de 30 tarefas | 53,7 → 79,6 MiB (delta de 24,7 MiB) |
+
+### Aceitação multi-backend (v0.5.0)
+
+O harness foi exercitado contra quatro backends locais, cada um através do próprio `chatStream` do Feather (não HTTP cru): descoberta de modelo, detecção de perfil, uma pergunta real, uma chamada de ferramenta, streaming e uma verificação de saúde. Os quatro passaram com 0 anomalias.
+
+| Classe de backend | Classe de modelo | Perfil detectado | Q&R | Chamada de ferramenta | Saúde |
+|---|---|---|---|---|---|
+| Ollama (processo único) | 9B, Q4 | ollama / conservador | 1624 ms | 1121 ms | 207 ms |
+| vLLM (servidor por lotes) | 27B denso | vllm / alta vazão | 317 ms | 527 ms | 22 ms |
+| llama.cpp (MTP) | 27B denso, PQ2_0, 240K ctx, especulativo | llama-cpp / moderado | 648 ms | 607 ms | 75 ms |
+| Strata (MoE) | QWEN4 35B MoE, 256K ctx, 8070 especialistas | llama-cpp / moderado | 1768 ms | 4559 ms | 11 ms |
+
+Q&R é uma pergunta factual curta ("responda só com o número"); a chamada de ferramenta é uma requisição `get_weather`; saúde é uma ida-e-volta da lista de modelos. O backend MoE é o mais lento na primeira requisição a frio (os especialistas são carregados na VRAM), mas atinge 111–127 tok/s após o cache; o vLLM é o mais estável (108 / 115 / 115 ms em três requisições consecutivas, ~7 ms de variação).
+
+### Latência end-to-end do agente (backend MoE, v0.5.0)
+
+Cinco tarefas representativas, executadas duas vezes cada (R1 = a frio, R2 = cache quente) através do AgentLoop completo (construção de contexto → chamada ao modelo → execução de ferramentas → verificação):
+
+| Tarefa | R1 total | R2 total | R2 TTFT | R2 tok/s | Resultado |
+|---|---|---|---|---|---|
+| Pergunta simples | 163 ms | 46 ms | 30 ms | 43,5 | PASS |
+| Raciocínio | 851 ms | 57 ms | 34 ms | 35,1 | PASS |
+| Geração de código | 1178 ms | 161 ms | 27 ms | 111,8 | PASS |
+| Chamada de ferramenta | 1711 ms | 241 ms | 25 ms | 112,0 | PASS |
+| Saída longa (107 tok) | 2729 ms | 846 ms | 24 ms | 126,5 | PASS |
+
+10 / 10 com sucesso; total médio 798 ms, TTFT médio 338 ms, 40,5 tok/s agregados. O TTFT com cache quente permanece abaixo de 35 ms, portanto o overhead do harness (streaming, controle de carga, convergência de ferramentas) é desprezível frente ao tempo do modelo.
+
+### A memória não se desvia (v0.5.0)
+
+Os objetivos do projeto são mantidos em dois lugares que a camada de remoção nunca toca: o prompt do sistema (permanente) e o armazenamento do projeto em disco (requisitos superados são marcados como inválidos, não apagados). Um teste de estresse do construtor de contexto confirma a garantia:
+
+| Mensagens de tarefas antigas no histórico | Tempo de construção | Requisição final | Removidos | Objetivo do projeto mantido |
+|---|---|---|---|---|
+| 500 | 40 ms | 484 tok | 63K tok | sim |
+| 1.000 | 59 ms | 485 tok | 127K tok | sim |
+| 5.000 | 182 ms | 505 tok | 675K tok | sim |
+| 10.000 | 354 ms | 507 tok | 1,36M tok | sim |
+
+Após 10.000 mensagens de histórico, a requisição de saída ainda é ~507 tokens e as restrições do projeto estão intactas — o modelo nunca é pedido para "lembrar" o objetivo, pois o objetivo vive na camada protegida, não no histórico de mensagens. Uma mudança de requisito invalida a entrada antiga em disco (ela não volta na leitura seguinte), e uma contra-sugestão do modelo nunca é promovida a um requisito de usuário registrado. 31 testes determinísticos cobrem esses caminhos; 388 / 388 passam.
+
 O Feather foi projetado para aumentar a utilização efetiva da inteligência que um modelo já possui, em vez de exigir um modelo maior:
 
 - **Menos tokens desperdiçados.** A deduplicação agrupa saídas de ferramentas idênticas byte a byte; o conjunto de trabalho ativo mantém o trabalho recente e elimina apenas detalhes mais antigos e recuperáveis; um resumo semântico só é acionado quando o recorte determinístico não consegue satisfazer o orçamento.
@@ -205,6 +295,71 @@ O Feather foi projetado para aumentar a utilização efetiva da inteligência qu
 - **Trabalho limitado.** Um orçamento de passos por tarefa e um detector de falta de progresso interrompem loops improdutivos em vez de deixá-los correr até o limite.
 
 Os números exatos para cada ambiente dependem do modelo e do hardware em uso; o projeto registra linhas de base medidas em seus materiais de auditoria interna.
+
+## API de extensão (v0.6.0)
+
+v0.6.0 define a **interface de extensão de ferramenta genérica**. Programadores podem registrar ferramentas personalizadas como arquivos ES Module autônomos — sem modificação do núcleo, sem recompilar, sem framework de plugins.
+
+### Contrato do módulo
+
+Cada extensão é um arquivo `.mjs` colocado no diretório de extensões (por padrão `~/.feather/data/extensions/`, sobrescrevível via `FEATHER_EXTENSIONS_DIR`):
+
+```javascript
+export default {
+  name: 'my_tool',           // identificador único (snake_case)
+  description: 'What it does.',  // o modelo lê isto para decidir quando chamá-lo
+  parameters: {              // subconjunto do JSON Schema
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'Input' },
+    },
+    required: ['input'],
+  },
+  sideEffect: false,        // true = pode modificar o estado externo
+  timeoutMs: 30000,         // tempo de execução (padrão 30 s)
+
+  async handler(args, ctx) {
+    // args: parâmetros validados do modelo
+    // ctx:  { workspace: { resolve(path), root }, signal, dataDir }
+    return { content: 'result text sent back to the model' };
+  },
+};
+```
+
+### O que o Feather fornece
+
+| Preocupação | Tratado por |
+|---|---|
+| Descoberta | Varredura dos arquivos `.mjs` na inicialização (ordenada, determinística) |
+| Registro | `registry.register()` — mesmo caminho das ferramentas embutidas |
+| Validação de parâmetros | Subconjunto do JSON Schema (type / required / enum) |
+| Execução | Executor unificado: timeout / cancelamento / orçamento de saída |
+| Entrega do resultado | Resultado estruturado → mensagem de ferramenta → o modelo vê na próxima etapa |
+| Isolamento de erros | Um módulo quebrado não bloqueia os outros nem a inicialização |
+| Conflito de nome | Ferramentas embutidas nunca são sobrescritas (Fail-Closed) |
+
+### O que o Feather **não** fornece
+
+- Marketplace de plugins, gerenciador de dependências ou resolver de versões
+- Permissões multiusuário ou controle de acesso empresarial
+- Recarga a quente ou observador em segundo plano
+- Sandbox em nível de SO (extensões rodam com os próprios privilégios do processo — são código de confiança que você escreveu ou instalou deliberadamente) |
+
+### Fluxo de trabalho do desenvolvedor
+
+```bash
+# 1. Coloque sua ferramenta no diretório de extensões
+cp my-tool.mjs ~/.feather/data/extensions/
+
+# 2. Reinicie o Feather — a ferramenta é registrada automaticamente
+#    stderr: [ext] my-tool.mjs: tool "my_tool" registered
+
+# 3. O modelo agora a vê e pode chamá-la
+$ feather run "Use my_tool to process report.csv"
+```
+
+Referência completa: [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md).
+Exemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
 ## Roadmap
 
