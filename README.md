@@ -184,23 +184,15 @@ Compared with the common approaches:
 
 ## Performance and resource usage
 
-All numbers below are from this repository's own runs, reproducible from the
-`docs/*-results.json` files in the repo. v0.5.0 figures were measured on the following
-hardware and models, so you can compare against your own setup:
-
-| Item | Value |
-|---|---|
-| CPU | AMD Ryzen 7 5700X (8 cores / 16 threads) |
-| RAM | 32 GB |
-| GPU | NVIDIA GeForce RTX 5080, 16 GB VRAM |
-| OS / runtime | Windows x64, Node.js 22 |
-| Ollama | qwen3.5:9b, Q4 (port 11434) |
-| vLLM | qwen38-27b, 262144 max context (port 8085) |
-| llama.cpp MTP | Bonsai-2.5-27B, PQ2_0 2.13 bpw, 240K ctx, MTP n-max 2 (port 8084) |
-| llama.cpp MoE | QWEN4 256K, MoE 8070 experts (port 8080) |
-
-Earlier figures (task throughput, small-model capability) used a local Ollama endpoint with
-qwen3.5:9b (Q4) on the same class of desktop GPU.
+All numbers are measured runs from this repository, not estimates. The v0.5.0 figures
+come from four local OpenAI-compatible backends of different classes, so the results map
+to a backend *profile* rather than a single fixed machine: a conservative single-process
+server (Ollama), a high-throughput batch server (vLLM), and two llama.cpp variants
+(a dense 27B with speculative decoding and a 256K-context MoE). Every backend was
+exercised through the same `chatStream` path — discovery, profile detection, a real
+question, a tool call, streaming, and a health check — and each figure can be reproduced
+by running the corresponding script in `scripts/` against your own endpoints. The model
+identifiers below are the ones reported by each service at test time.
 
 ### Task throughput
 
@@ -284,16 +276,17 @@ The harness was exercised against four local backends, each through Feather's ow
 `chatStream` path (not raw HTTP): model discovery, profile detection, a real question,
 a tool call, streaming, and a health check. All four passed with 0 anomalies.
 
-| Backend | Endpoint | Model | Detected profile | Q&A | Tool call | Health |
-|---|---|---|---|---|---|---|
-| Ollama | :11434 | qwen3.5:9b | ollama / conservative | 4 / 1624 ms | get_weather / 1121 ms | 207 ms |
-| vLLM | :8085 | qwen38-27b | vllm / high-throughput | 4 / 317 ms | get_weather / 527 ms | 22 ms |
-| llama.cpp (MTP) | :8084 | bonsai25-mtp (27.3B, PQ2_0, 240K ctx) | llama-cpp / moderate | 4 / 648 ms | get_weather / 607 ms | 75 ms |
-| llama.cpp (MoE) | :8080 | QWEN4 256K (MoE 8070 experts) | llama-cpp / moderate | 4 / 1768 ms | get_weather / 4559 ms | 11 ms |
+| Backend class | Model class | Detected profile | Q&A | Tool call | Health |
+|---|---|---|---|---|---|
+| Ollama (single-process) | 9B, Q4 | ollama / conservative | 1624 ms | 1121 ms | 207 ms |
+| vLLM (batch server) | 27B dense | vllm / high-throughput | 317 ms | 527 ms | 22 ms |
+| llama.cpp (MTP) | 27B dense, PQ2_0, 240K ctx, speculative | llama-cpp / moderate | 648 ms | 607 ms | 75 ms |
+| llama.cpp (MoE) | 256K ctx, 8070 experts | llama-cpp / moderate | 1768 ms | 4559 ms | 11 ms |
 
-The MoE backend is the slowest on a cold first request (experts load into VRAM) but reaches
-111–127 tok/s once cached; vLLM is the most stable (108 / 115 / 115 ms across three
-consecutive requests, ~7 ms spread).
+Q&A is a short factual question ("answer with just the number"); tool call is a
+`get_weather` request; health is a model-list round-trip. The MoE backend is the slowest on
+a cold first request (experts load into VRAM) but reaches 111–127 tok/s once cached; vLLM is
+the most stable (108 / 115 / 115 ms across three consecutive requests, ~7 ms spread).
 
 ### End-to-end agent latency (MoE backend, v0.5.0)
 
