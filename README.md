@@ -37,10 +37,15 @@
 
 </div>
 
-**Northrealm Feather is a local AI Agent foundation** — a clean, fast, stable, and extensible
-runtime that handles understanding, planning, memory, scheduling, and execution. It is
-**not** a collection of built-in features; it is the *base* that developers and power users
-extend with their own tools and domain capabilities through a unified extension interface.
+**Northrealm Feather is a pure local Agent foundation for developers** — a clean, fast,
+stable runtime that handles understanding, planning, memory, scheduling, and execution.
+It is **not** a collection of built-in features. It is a lean base that programmers extend
+with their own tools through a unified extension interface. Two audiences:
+
+- **Home users / tinkerers:** install, point it at a local model, use it. No setup beyond
+  a model service.
+- **Programmers:** a stable, fast, minimal Agent base for local development. Build your
+  own tools, plug them in, and extend what Feather can do — without touching the core.
 
 **Optimized end-to-end for low-precision models (Q4/Q5/Q8), consumer-grade GPUs (6–8 GB VRAM),
 and small KV caches (4K–8K working context).** No datacenter, no 128K window, no vendor lock-in.
@@ -343,8 +348,78 @@ already has, rather than to require a larger model:
 - **Bounded work.** A per-task step budget and a no-progress detector stop unproductive loops rather than letting them run to the limit.
 - **Deterministic memory.** Recall is keyword and structure based, runs on the CPU, and needs no embedding model or vector store — the 4B model can search its own history without consuming GPU memory.
 
+## Extension API (v0.6.0)
+
+v0.6.0 defines the **generic tool extension interface**. Programmers can register custom
+tools as standalone ES Module files — no core modification, no rebuild, no plugin framework.
+
+### Module contract
+
+Each extension is a `.mjs` file placed in the extensions directory (default
+`~/.feather/data/extensions/`, override via `FEATHER_EXTENSIONS_DIR`):
+
+```javascript
+export default {
+  name: 'my_tool',           // unique identifier (snake_case)
+  description: 'What it does.',  // the model reads this to decide when to call it
+  parameters: {              // JSON Schema subset
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'Input' },
+    },
+    required: ['input'],
+  },
+  sideEffect: false,        // true = may modify external state
+  timeoutMs: 30000,         // execution timeout (default 30 s)
+
+  async handler(args, ctx) {
+    // args: validated parameters from the model
+    // ctx:  { workspace: { resolve(path), root }, signal, dataDir }
+    return { content: 'result text sent back to the model' };
+  },
+};
+```
+
+### What Feather provides
+
+| Concern | Handled by |
+|---|---|
+| Discovery | Startup scan of `.mjs` files (sorted, deterministic) |
+| Registration | `registry.register()` — same path as built-in tools |
+| Parameter validation | JSON Schema subset (type / required / enum) |
+| Execution | Unified executor: timeout / cancellation / output budget |
+| Result delivery | Structured result → tool message → model sees it next step |
+| Error isolation | One broken module does not block others or startup |
+| Name conflict | Built-in tools are never overwritten (Fail-Closed) |
+
+### What Feather does **not** provide
+
+- Plugin marketplace, dependency manager, or version resolver
+- Multi-user permissions or enterprise access control
+- Hot-reload or background watcher
+- OS-level sandbox (extensions run with the process's own privileges — they are
+  trusted code that you wrote or deliberately installed)
+
+### Developer workflow
+
+```bash
+# 1. Drop your tool into the extensions directory
+cp my-tool.mjs ~/.feather/data/extensions/
+
+# 2. Restart Feather — the tool is registered automatically
+#    stderr: [ext] my-tool.mjs: tool "my_tool" registered
+
+# 3. The model now sees it and can call it
+$ feather run "Use my_tool to process report.csv"
+```
+
+Full reference: [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md).
+Working example: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
+
 ## Roadmap
 
+- **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.
+- Office document editing as the first community extension case (not in core).
 - Semantic compaction tuning under sustained context pressure.
 - Richer GUI capabilities: attachments, drag-and-drop images, and per-model reasoning options.
 - Comparative benchmarking against other agent harnesses under identical model and hardware conditions.

@@ -40,6 +40,7 @@ export default {
   async handler(args, ctx) {
     // args: 模型传入的参数（已通过 JSON Schema 校验）
     // ctx:  执行上下文（见下方）
+    // 推荐返回 { content: '...' }；直接返回字符串也可以（自动包装）
     return { content: '返回给模型的文本' };
   },
 };

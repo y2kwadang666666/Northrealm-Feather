@@ -92,6 +92,20 @@ export async function loadExtensions(dir, registry, opts = {}) {
         continue;
       }
 
+      // 包装 handler：兼容两种返回格式
+      // 标准: return { content: '...' } — 与内置工具一致
+      // 简化: return '...' (string) — 开发者常见写法，自动包装
+      // 不修改原始 handler 定义，仅在注册时包一层，保证 registry.execute() 契约不变。
+      const originalHandler = def.handler;
+      const wrappedHandler = async (args, ctx) => {
+        const ret = await originalHandler(args, ctx);
+        // 如果返回的是字符串（非对象），包装为 { content: ret }
+        if (typeof ret === 'string') return { content: ret };
+        if (ret && typeof ret === 'object' && 'content' in ret) return ret;
+        // 其他情况（null/number/对象无 content）→ 转字符串
+        return { content: ret != null ? String(ret) : '' };
+      };
+
       // 注册到 registry（走与内置工具完全相同的注册契约）
       registry.register({
         name: def.name,
@@ -99,7 +113,7 @@ export async function loadExtensions(dir, registry, opts = {}) {
         parameters: def.parameters,
         sideEffect: Boolean(def.sideEffect),
         timeoutMs: def.timeoutMs ?? 30000,
-        handler: def.handler,
+        handler: wrappedHandler,
       });
 
       log('info', `${file}: 工具 "${def.name}" 注册成功`);
