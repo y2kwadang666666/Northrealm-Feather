@@ -29,9 +29,28 @@
 
 <div align="center">
 
-### Un Agent Harness portable, léger, sans dépendance et à démarrage rapide.
+## Une base Agent locale légère, conçue pour le GPU que vous possédez déjà.
 
 </div>
+
+
+**Northrealm Feather est une base Agent locale pure pour les développeurs** — un runtime
+propre, rapide et stable qui gère la compréhension, la planification, la mémoire, la
+programmation et l'exécution. Ce n'est **pas** un ensemble de fonctions intégrées, mais une
+base épurée que les programmeurs étendent avec leurs propres outils via une interface
+d'extension unifiée. Deux audiences :
+
+- **Utilisateurs domestiques / bricoleurs :** installer, pointer vers un modèle local,
+  utiliser. Aucune configuration au-delà d'un service de modèle.
+- **Programmeurs :** une base Agent stable, rapide et minimale pour le développement local.
+  Écrivez vos propres outils, branchez-les, étendez — sans toucher au cœur.
+
+**Optimisé de bout en bout pour les modèles de basse précision (Q4/Q5/Q8), les GPU de
+consommation (6–8 Go VRAM) et les caches KV petits (4K–8K de contexte de travail).** Pas
+de datacenter, pas de fenêtre 128K, pas de verrouillage éditeur. Feather est réglée pour
+qu'un modèle 9B quantifié sur un PC domestique accomplisse un vrai travail d'ingénierie
+en secondes — pas en minutes.
+
 
 ## Captures d'écran
 
@@ -52,6 +71,10 @@
 - **Zéro dépendance.** Un runtime Node.js intégré et du JavaScript simple, sans framework ni base de données.
 - **Mémoire entre les sessions.** L'historique daté et les notes de projet résident sur disque, indépendamment de la taille du contexte.
 - **Compatible avec tout modèle.** Tout endpoint compatible OpenAI, local ou cloud, sans dépendance à un fournisseur.
+
+- **Protège votre service de modèle.** Feather considère le backend de modèle comme une capacité externe qu'elle ne doit jamais arrêter. Elle détecte le profil de chaque backend (Ollama / llama.cpp / vLLM / cloud / inconnu) et adapte l'intensité des requêtes ; elle refuse de démarrer, arrêter, redémarrer, tuer ou reconfigurer un service de modèle — cette décision appartient à l'utilisateur.
+- **Protège votre environnement.** La charge est régulée par backend : Ollama démarre en conservateur, llama.cpp en modéré, vLLM en haut débit, les backends inconnus en conservateur. La dégradation est rapide, la promotion lente et observée ; l'expérience opérationnelle par backend est persistée dans un petit fichier local, pour que le redémarrage reprenne avec prudence.
+- **Ne s'écarte jamais des objectifs de votre projet.** Les contraintes du projet vivent dans le prompt système (une couche permanente, jamais évacuée) et sur le disque (les exigences remplacées sont marquées invalides, non supprimées). Même après 10 000 messages, les objectifs du projet sont conservés — les contraintes sont protégées par l'architecture, pas par la mémoire du modèle.
 
 **Conçu pour le GPU grand public que vous possédez déjà.** Plume est un **Agent Harness**
 universel pensé pour un PC familial ordinaire, pas pour un datacenter : **8 à 12 Go de VRAM**,
@@ -186,10 +209,13 @@ Les chiffres exacts dépendent du modèle et du matériel utilisés ; le projet 
 
 ## Feuille de route
 
-- Ajustement de la compaction sémantique sous pression de contexte soutenue.
-- Interface bureau (une surface uniquement CLI existe aujourd'hui).
-- Harnais de longévité à longue durée et de détection de fuites.
-- Benchmarks comparatifs à conditions identiques.
+- **v0.6.0** — API d'extension : interface d'outil générique, documentation développeur, exemples de référence.
+- Édition de documents Office comme premier cas d'extension communautaire (pas dans le cœur).
+- Réglage de la compaction sémantique sous pression de contexte soutenue.
+- GUI plus riche : pièces jointes, glisser-déposer d'images, et options de raisonnement par modèle.
+- Benchmark comparatif face à d'autres harness d'agents dans des conditions de modèle et de matériel identiques.
+- Multi-GPU et backends CPU seul.
+
 
 ## Contribuer
 

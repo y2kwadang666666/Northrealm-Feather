@@ -29,9 +29,27 @@
 
 <div align="center">
 
-### Ein kleines, abhängigkeitsfreies und schnell startendes portables Agent Harness.
+## Eine leichte, lokale Agent-Grundlage, gebaut für die GPU, die du bereits besitzt.
 
 </div>
+
+
+**Northrealm Feather ist eine reine lokale Agent-Grundlage für Entwickler** — ein sauberes,
+schnelles, stabiles Laufwerk, das Verständnis, Planung, Gedächtnis, Scheduling und Ausführung
+übernimmt. Es ist **kein** Sammelbecken eingebauter Funktionen, sondern eine schlanke Basis,
+die Programmierer durch eine einheitliche Erweiterungs-Schnittstelle mit eigenen Tools erweitern.
+Zwei Zielgruppen:
+
+- **Heim-Nutzer / Tüftler:** installieren, auf ein lokales Modell zeigen, benutzen. Keine
+  Einrichtung außer einem Modell-Service.
+- **Programmierer:** eine stabile, schnelle, minimale Agent-Grundlage für lokale Entwicklung.
+  Eigene Tools schreiben, einstecken, erweitern — ohne den Kern anzufassen.
+
+**End-to-End optimiert für Niedrig-Präzisions-Modelle (Q4/Q5/Q8), Consumer-GPUs (6–8 GB VRAM)
+und kleine KV-Caches (4K–8K Arbeitskontext).** Kein Rechenzentrum, kein 128K-Fenster, keine
+Herstellerbindung. Feather ist so abgestimmt, dass ein 9B-quantisiertes Modell auf einem
+Heim-PC in Sekunden echte Ingenieursarbeit erledigt — nicht in Minuten.
+
 
 ## Screenshots
 
@@ -52,6 +70,10 @@
 - **Null Abhängigkeiten.** Eine mitgelieferte Node.js-Laufzeit und reines JavaScript, ohne Framework oder Datenbank.
 - **Gedächtnis über Sitzungen.** Datierte Historie und Projektnotizen liegen auf der Festplatte, unabhängig von der Kontextgröße.
 - **Mit jedem Modell nutzbar.** Jeder OpenAI-kompatible Endpoint, lokal oder in der Cloud, ohne Herstellerbindung.
+
+- **Schützt deinen Modell-Service.** Feather behandelt das Modell-Backend als externe Fähigkeit, die es niemals ausschalten darf. Es erkennt das Profil jedes Backends (Ollama / llama.cpp / vLLM / Cloud / unbekannt) und passt die Anfrage-Intensität daran an; es verweigert es, einen Modell-Service zu starten, zu stoppen, neu zu starten, zu killen oder umzukonfigurieren — diese Entscheidung liegt beim Nutzer.
+- **Schützt deine Umgebung.** Die Last wird pro Backend gedrosselt: Ollama startet konservativ, llama.cpp moderat, vLLM mit hoher Durchsatzrate, unbekannte Backends konservativ. Herabstufung ist schnell, Hochstufung langsam und beobachtet; pro Backend wird die Betriebserfahrung in einer kleinen lokalen Datei persistiert, so dass ein Neustart vorsichtig wiederaufnimmt.
+- **Weicht nie von deinen Projektzielen ab.** Projektbeschränkungen leben im System-Prompt (ein permanenter, nie verdrängter Layer) und auf der Festplatte (abgelöste Anforderungen werden als ungültig markiert, nicht gelöscht). Selbst nach 10.000 Nachrichten bleibt das Projektziel erhalten — die Einschränkungen werden durch Architektur geschützt, nicht durch das Modellgedächtnis.
 
 **Gebaut für die Consumer-GPU, die du bereits besitzt.** Feather ist ein universelles
 **Agent Harness** für einen normalen Heim-PC statt für ein Rechenzentrum: **6–8 GB VRAM**,
@@ -185,10 +207,13 @@ Die exakten, umgebungsspezifischen Zahlen hängen von dem verwendeten Modell und
 
 ## Roadmap
 
+- **v0.6.0** — Erweiterungs-API: generische Tool-Schnittstelle, Entwicklerdokumentation, Referenzbeispiele.
+- Office-Dokumenteneditierung als erster Community-Erweiterungsfall (nicht im Kern).
 - Abstimmung der semantischen Kompaktierung unter anhaltendem Kontextdruck.
-- Desktop-Oberfläche (heute gibt es nur eine CLI-Oberfläche).
-- Langzeit-Dauerbetrieb und Leck-Erkennung.
-- Vergleichende Benchmarks unter identischen Bedingungen.
+- Reichere GUI-Fähigkeiten: Anhänge, Drag-and-Drop-Bilder und pro Modell optionale Reasoning-Optionen.
+- Vergleichende Benchmarks gegen andere Agent-Harnesses unter identischen Modell- und Hardwarebedingungen.
+- Multi-GPU und reine CPU-Backends.
+
 
 ## Mitwirken
 
