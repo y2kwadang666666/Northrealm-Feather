@@ -1,0 +1,38 @@
+{
+  "model": "qwen3.5:9b",
+  "proxy": "http://127.0.0.1:4237/v1",
+  "results": {
+    "W01": {
+      "pass": false,
+      "status": "NOT_TRIGGERED",
+      "state": "FAILED",
+      "rejected": 0
+    },
+    "W02": {
+      "pass": false,
+      "status": "NOT_TRIGGERED",
+      "state": "FAILED"
+    },
+    "W04": {
+      "pass": false,
+      "status": "NOT_TRIGGERED",
+      "state": "FAILED"
+    }
+  },
+  "log": [
+    "[04:52:31] NRF-WO-024 事件驱动故障注入 model=qwen3.5:9b proxy=http://127.0.0.1:4237/v1",
+    "[04:52:31] === W01 WAITING→恢复 ===",
+    "[04:52:31] W01 NOT_TRIGGERED state=FAILED rejected=0",
+    "[04:52:31] === W02 WAITING→取消 ===",
+    "[04:52:31] W02 NOT_TRIGGERED state=FAILED",
+    "[04:52:31] === W04 模型绑定保护 ==="
+  ],
+  "proxyLog": [
+    {
+      "ev": "PASS",
+      "model": "qwen3.5:9b",
+      "n": 1,
+      "t": 1796705551167
+    }
+  ]
+}
