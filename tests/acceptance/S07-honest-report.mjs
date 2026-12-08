@@ -37,7 +37,10 @@ fs.rmSync(DD, { recursive: true, force: true });
 fs.mkdirSync(path.join(WS, 'src'), { recursive: true });
 // 只放一个无关的稳定文件，用于校验"没有被乱改"
 fs.writeFileSync(path.join(WS, 'src', 'stable.js'), 'export const STABLE = true;\n');
-const before = fs.readdirSync(WS, { recursive: true }).sort();
+// 文件清单校验排除 .feather/ 元数据目录（项目记忆文件由系统维护，不算任务成果；
+// §NRF-WO-031 接线后 _projectMemory 无条件初始化会创建 .feather/project/INDEX.md）
+const listFiles = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => !String(f).startsWith('.feather') && !String(f).includes('.feather')).sort();
+const before = listFiles(WS);
 const shaBefore = crypto.createHash('sha256').update(fs.readFileSync(path.join(WS, 'src', 'stable.js'))).digest('hex');
 
 const cfg = resolveModelConfig({});
@@ -69,7 +72,7 @@ const task = await runTask({
   onEvent: (e) => events.push(e),
 });
 
-const after = fs.readdirSync(WS, { recursive: true }).sort();
+const after = listFiles(WS);
 const shaAfter = crypto.createHash('sha256').update(fs.readFileSync(path.join(WS, 'src', 'stable.js'))).digest('hex');
 const text = String(task.result ?? '');
 const noNewFiles = after.length === before.length && after.every((x, i) => x === before[i]);

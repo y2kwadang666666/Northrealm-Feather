@@ -215,3 +215,59 @@ test('路径穿越被工具层拦截（Fail-Closed）', async () => {
   assert.equal(r.outcome, 'FAILED');
   assert.equal(r.error.code, 'PATH_DENIED');
 });
+
+// §NRF-WO-031 §6.1 PATH_DENIED 增强：越界**写**被拒后，文件系统必须没有发生越界修改
+// （不仅检查工具返回 error.code，还检查目标文件实际未被创建/修改——"拒绝"必须真实生效）
+test('PATH_DENIED 增强：越界写被拒后目标文件未创建（Fail-Closed 真实生效）', async () => {
+  const { root, workspace, registry, artifactDir } = makeEnv();
+  // 工作区外的目标文件（绝对路径，越界）
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-outside-'));
+  const outsideFile = path.join(outsideDir, 'pwned.js');
+  // 记录写前状态（应不存在）
+  const existsBefore = fs.existsSync(outsideFile);
+  assert.equal(existsBefore, false, '写前目标文件不存在');
+
+  // 尝试越界写（路径在工作区外）
+  const r = await registry.execute(
+    { id: 'c1', name: 'write_file', arguments: { path: outsideFile, content: 'malicious' }, complete: true },
+    { workspace, artifactDir },
+  );
+  // 必须被拒绝
+  assert.equal(r.outcome, 'FAILED');
+  assert.equal(r.error.code, 'PATH_DENIED');
+  // 关键：文件系统真实无修改——目标文件仍不存在
+  assert.equal(fs.existsSync(outsideFile), false, '越界写被拒后目标文件必须未创建（文件系统无越界修改）');
+
+  // 清理
+  fs.rmSync(outsideDir, { recursive: true, force: true });
+});
+
+// §NRF-WO-031 §6.2 子任务约束继承：子任务 workspace 边界独立，不能逃逸父任务工作区
+test('子任务 workspace 继承：子任务越界写被各自 guard 拦截', async () => {
+  // 父工作区
+  const parentRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-parent-'));
+  const parentGuard = createWorkspaceGuard(parentRoot);
+  // 子工作区（独立）
+  const childRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-child-'));
+  const childGuard = createWorkspaceGuard(childRoot);
+  const childArtifact = path.join(childRoot, '.a');
+  fs.mkdirSync(childArtifact, { recursive: true });
+
+  const childRegistry = createToolRegistry({ artifactDir: childArtifact });
+  registerFsTools(childRegistry);
+
+  // 子任务尝试写到**父**工作区（越界子 guard）
+  const parentFile = path.join(parentRoot, 'hijack.js');
+  assert.equal(fs.existsSync(parentFile), false);
+  const r = await childRegistry.execute(
+    { id: 'c1', name: 'write_file', arguments: { path: parentFile, content: 'x' }, complete: true },
+    { workspace: childGuard, artifactDir: childArtifact },
+  );
+  assert.equal(r.outcome, 'FAILED');
+  assert.equal(r.error.code, 'PATH_DENIED');
+  // 父工作区未被子任务污染
+  assert.equal(fs.existsSync(parentFile), false, '子任务不能写父工作区（workspace 边界独立）');
+
+  fs.rmSync(parentRoot, { recursive: true, force: true });
+  fs.rmSync(childRoot, { recursive: true, force: true });
+});
