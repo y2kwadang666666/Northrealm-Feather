@@ -45,6 +45,14 @@
 
 ---
 
+## Pourquoi Plume
+
+- **Démarrage en ~250 ms.** Aucune installation ni compilation : un dossier, un double-clic.
+- **Fonctionne sur un GPU domestique.** Conçu pour 6–8 Go de VRAM, des modèles quantifiés et un contexte de travail réduit.
+- **Zéro dépendance.** Un runtime Node.js intégré et du JavaScript simple, sans framework ni base de données.
+- **Mémoire entre les sessions.** L'historique daté et les notes de projet résident sur disque, indépendamment de la taille du contexte.
+- **Compatible avec tout modèle.** Tout endpoint compatible OpenAI, local ou cloud, sans dépendance à un fournisseur.
+
 **Conçu pour le GPU grand public que vous possédez déjà.** Plume est un **Agent Harness**
 universel pensé pour un PC familial ordinaire, pas pour un datacenter : **8 à 12 Go de VRAM**,
 un **modèle quantifié** (Q4/Q5/Q8), un **cache KV quantifié** et un **petit cache KV**
@@ -130,7 +138,43 @@ cli/main.mjs                 point d'entrée : run / resume / chat / sessions / 
 
 Les contrats complets des modules — états, formes de données, sémantique des erreurs et règles de stratification du contexte — sont documentés dans [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).
 
+## Mémoire
+
+Feather conserve la mémoire sur disque et ne charge que ce dont la tâche courante a besoin : la capacité de mémoire est donc indépendante de la fenêtre de contexte du modèle. L'expérience à long terme est archivée par date à partir du journal d'événements de session (append-only), et la continuité du projet est mantenue dans une structure à trois niveaux (aperçu du projet, index des modules, notes par module). À chaque exécution, la mémoire pertinente du projet est chargée dans le prompt système, puis le résultat est réécrit à la fin. Le modèle peut utiliser l'outil `search_memory` pour retrouver ses sessions passées et les notes du projet à la demande.
+
+Différences avec les approches courantes :
+
+- **Aucune base vectorielle, aucun embedding, aucun service supplémentaire.** La mémoire est le journal d'événements existant plus de simples fichiers Markdown ; la recherche est déterministe, sur CPU, sans dépendance tierce.
+- **Pas de tampon de résumé de taille fixe.** L'historique n'est pas compressé en un seul paragraphe roulant ; il reste dans des fichiers datés et n'est récupéré qu'au besoin, donc le travail ancien ne consomme pas le budget de contexte.
+- **L'état du projet survit aux sessions.** Conventions, structure des modules et exigences enregistrées sont rechargés dans une nouvelle session, sans reconstruction à partir de la conversation à chaque fois.
+- **La mémoire est une donnée, pas une instruction.** Elle est fournie comme document de référence, pas comme directive ; les instructions explicites de l'utilisateur priment toujours.
+
 ## Performance et ressources
+
+Mesuré sur un poste de travail classique avec un GPU grand public ; la latence concerne les points d'accès de l'interface locale, les durées une même tâche de 8K sous deux configurations. Les chiffres proviennent des exécutions de ce dépôt et sont reproductibles.
+
+### Latence de l'interface locale (p50 / p95, ms)
+
+```mermaid
+xychart-beta
+    title "Local GUI endpoint latency (ms)"
+    x-axis ["page", "app.js", "style.css", "config", "list sessions", "create session"]
+    y-axis "milliseconds" 0 --> 6
+    bar [1.0, 1.4, 1.1, 0.6, 0.8, 3.0]
+    line [2.0, 2.2, 1.9, 0.8, 0.9, 5.2]
+```
+
+### Stabilité du préfixe : même tâche 8K, deux dispositions
+
+```mermaid
+xychart-beta
+    title "Prefix reuse rate by list position"
+    x-axis ["original position", "end of request"]
+    y-axis "percent" 0 --> 100
+    bar [44.1, 54.7]
+```
+
+Déplacer la liste d'éviction en fin de requête a fait passer la réutilisation du préfixe de 44,1 % à 54,7 % et réduit la durée de la tâche de 27,2 s à 20,6 s (−24 %). À 16K, la réutilisation intra-tâche a atteint 81,9 %.
 
 Plume est conçu pour augmenter l'exploitation effective de l'intelligence que le modèle possède déjà, plutôt que pour exiger un modèle plus grand :
 

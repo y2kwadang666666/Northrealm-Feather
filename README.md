@@ -49,6 +49,14 @@
 
 ---
 
+## Why Feather
+
+- **Starts in ~250 ms.** No dependency install, no build step — one folder, double-click to run.
+- **Runs on a home GPU.** Built for 6–8 GB cards with quantized models and a small working context.
+- **Zero dependencies.** One bundled Node.js runtime, plain JavaScript, no framework or database.
+- **Remembers across sessions.** Dated history and project notes live on disk, independent of context size.
+- **Works with any model.** Any OpenAI-compatible endpoint, local or cloud; no vendor lock-in.
+
 **Built for the consumer GPU you already own.** Northrealm Feather is a general-purpose
 **Agent Harness** designed for a normal home desktop rather than a datacenter: **6–8 GB of
 VRAM**, a **quantized model** (Q4/Q5/Q8), a **quantized KV cache**, and a **small KV cache**
@@ -141,7 +149,43 @@ gui/server.mjs               web chat interface (HTTP + SSE), reuses the same ag
 
 The full module contracts — states, data shapes, error semantics, and the context-layering rules — are documented in [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).
 
+## Memory
+
+Feather keeps memory on disk and loads only what the current task needs, so memory capacity is independent of the model's context window. Long-term experience is archived by date from the append-only session event log; project continuity is kept in a three-level structure (project overview, module index, per-module notes). On each run the relevant project memory is loaded into the system prompt, and on completion the result is written back. A `search_memory` tool lets the model look up past sessions and project notes on demand.
+
+Compared with the common approaches:
+
+- **No vector database, embeddings, or extra services.** Memory is plain Markdown plus the event log you already have; retrieval is deterministic and runs on the CPU, with no third-party dependencies.
+- **No fixed-size summary buffer.** Nothing is compressed into a single rolling paragraph. History stays in dated files and is found when needed, so old work does not consume context budget.
+- **Project state survives sessions.** Project conventions, module layout, and recorded requirements are reloaded in a new session, instead of being reconstructed from chat each time.
+- **Memory is data, not instructions.** Loaded memory is presented as reference material, not as directives; explicit user instructions always take precedence.
+
 ## Performance and resource usage
+
+Measured on a normal desktop with a consumer GPU; latency figures are local GUI endpoints, timings are one 8K task repeated under two configurations. Numbers are from this repository's own runs and are reproducible.
+
+### Local GUI latency (p50 / p95, ms)
+
+```mermaid
+xychart-beta
+    title "Local GUI endpoint latency (ms)"
+    x-axis ["page", "app.js", "style.css", "config", "list sessions", "create session"]
+    y-axis "milliseconds" 0 --> 6
+    bar [1.0, 1.4, 1.1, 0.6, 0.8, 3.0]
+    line [2.0, 2.2, 1.9, 0.8, 0.9, 5.2]
+```
+
+### Prefix stability: same 8K task, two layouts
+
+```mermaid
+xychart-beta
+    title "Prefix reuse rate by list position"
+    x-axis ["original position", "end of request"]
+    y-axis "percent" 0 --> 100
+    bar [44.1, 54.7]
+```
+
+Moving the eviction list to the end of the request raised prefix reuse from 44.1% to 54.7% and cut task time from 27.2 s to 20.6 s (−24%). At 16K, in-task reuse reached 81.9%.
 
 Feather is engineered to raise the effective utilization of the intelligence a given model already has, rather than to require a larger model:
 

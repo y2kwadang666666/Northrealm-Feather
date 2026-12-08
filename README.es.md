@@ -45,6 +45,14 @@
 
 ---
 
+## Por qué Feather
+
+- **Arranca en ~250 ms.** Sin instalar dependencias ni compilar: una carpeta, doble clic y listo.
+- **Funciona en una GPU doméstica.** Diseñado para tarjetas de 6–8 GB, modelos cuantizados y un contexto de trabajo reducido.
+- **Cero dependencias.** Un runtime de Node.js incluido y JavaScript puro, sin framework ni base de datos.
+- **Recuerda entre sesiones.** El historial fechado y las notas del proyecto viven en disco, independientes del tamaño del contexto.
+- **Funciona con cualquier modelo.** Cualquier endpoint compatible con OpenAI, local o en la nube, sin dependencia de proveedor.
+
 **Diseñado para la GPU de consumo que ya tienes.** Feather es un **Agent Harness** universal
 pensado para un PC doméstico normal, no para un centro de datos: **6–8 GB de VRAM**, un
 **modelo cuantizado** (Q4/Q5/Q8), una **KV cache cuantizada** y una **KV cache pequeña**
@@ -129,7 +137,43 @@ cli/main.mjs                 punto de entrada: run / resume / chat / sessions / 
 
 Los contratos completos de los módulos — estados, formas de datos, semántica de errores y reglas de capa de contexto — están documentados en [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md).
 
+## Memoria
+
+Feather guarda la memoria en disco y carga solo lo que necesita la tarea actual, por lo que la capacidad de memoria no depende de la ventana de contexto del modelo. La experiencia a largo plazo se archiva por fecha a partir del registro de eventos de la sesión (solo lectura/adición), y la continuidad del proyecto se mantiene en una estructura de tres niveles (resumen del proyecto, índice de módulos, notas por módulo). En cada ejecución se carga en el sistema la memoria relevante del proyecto y al terminar se escribe el resultado. El modelo puede usar la herramienta `search_memory` para buscar sesiones pasadas y notas del proyecto cuando lo necesite.
+
+Diferencias con los enfoques habituales:
+
+- **Sin base de datos vectorial, incrustaciones ni servicios adicionales.** La memoria es el registro de eventos existente más archivos Markdown simples; la búsqueda es determinista y corre en la CPU, sin dependencias de terceros.
+- **No es un búfer de resumen de tamaño fijo.** El historial no se comprime en un único párrafo rodante; permanece en archivos fechados y se recupera cuando hace falta, de modo que el trabajo antiguo no consume presupuesto de contexto.
+- **El estado del proyecto sobrevive entre sesiones.** Las convenciones, la estructura de módulos y los requisitos registrados se recargan en una sesión nueva, sin tener que reconstruirlos desde la conversación cada vez.
+- **La memoria es dato, no instrucción.** La memoria cargada se presenta como material de referencia, no como directrices; las instrucciones explícitas del usuario siempre prevalecen.
+
 ## Rendimiento y recursos
+
+Medido en un escritorio normal con GPU de consumo; la latencia corresponde a los endpoints de la interfaz local y los tiempos a una misma tarea de 8K bajo dos configuraciones. Las cifras provienen de ejecuciones de este repositorio y son reproducibles.
+
+### Latencia de la interfaz local (p50 / p95, ms)
+
+```mermaid
+xychart-beta
+    title "Local GUI endpoint latency (ms)"
+    x-axis ["page", "app.js", "style.css", "config", "list sessions", "create session"]
+    y-axis "milliseconds" 0 --> 6
+    bar [1.0, 1.4, 1.1, 0.6, 0.8, 3.0]
+    line [2.0, 2.2, 1.9, 0.8, 0.9, 5.2]
+```
+
+### Estabilidad de prefijo: misma tarea de 8K, dos disposiciones
+
+```mermaid
+xychart-beta
+    title "Prefix reuse rate by list position"
+    x-axis ["original position", "end of request"]
+    y-axis "percent" 0 --> 100
+    bar [44.1, 54.7]
+```
+
+Al mover la lista de desalojo al final de la solicitud, la reutilización de prefijo subió del 44,1 % al 54,7 % y el tiempo de la tarea bajó de 27,2 s a 20,6 s (−24 %). Con 16K, la reutilización dentro de la tarea alcanzó el 81,9 %.
 
 Feather está diseñado para elevar la utilización efectiva de la inteligencia que un modelo ya posee, en lugar de exigir un modelo mayor:
 

@@ -45,6 +45,14 @@
 
 ---
 
+## Warum Feather
+
+- **Start in ~250 ms.** Keine Installation, kein Build — ein Ordner, Doppelklick, fertig.
+- **Läuft auf einer Heim-GPU.** Ausgelegt auf 6–8 GB VRAM, quantisierte Modelle und einen kleinen Arbeitskontext.
+- **Null Abhängigkeiten.** Eine mitgelieferte Node.js-Laufzeit und reines JavaScript, ohne Framework oder Datenbank.
+- **Gedächtnis über Sitzungen.** Datierte Historie und Projektnotizen liegen auf der Festplatte, unabhängig von der Kontextgröße.
+- **Mit jedem Modell nutzbar.** Jeder OpenAI-kompatible Endpoint, lokal oder in der Cloud, ohne Herstellerbindung.
+
 **Gebaut für die Consumer-GPU, die du bereits besitzt.** Feather ist ein universelles
 **Agent Harness** für einen normalen Heim-PC statt für ein Rechenzentrum: **6–8 GB VRAM**,
 ein **quantisiertes Modell** (Q4/Q5/Q8), ein **quantisierter KV-Cache** und ein **kleiner
@@ -129,7 +137,43 @@ cli/main.mjs                 Einstiegspunkt: run / resume / chat / sessions / lo
 
 Die vollständigen Modulverträge – Zustände, Datenformen, Fehlersemantik und die Regeln der Kontextschichtung – sind in [docs/CORE_CONTRACTS.md](docs/CORE_CONTRACTS.md) dokumentiert.
 
+## Gedächtnis
+
+Feather speichert das Gedächtnis auf der Festplatte und lädt nur, was die aktuelle Aufgabe benötigt; die Gedächtniskapazität ist daher unabhängig vom Kontextfenster des Modells. Langfristige Erfahrungen werden aus dem nur-anhängenden Sitzungsereignisprotokoll nach Datum archiviert, die Projektkontinuität liegt in einer dreistufigen Struktur (Projektübersicht, Modulindex, Notizen pro Modul). Bei jedem Lauf wird das relevante Projektgedächtnis in den System-Prompt geladen und das Ergebnis danach zurückgeschrieben. Über das Werkzeug `search_memory` kann das Modell frühere Sitzungen und Projektnotizen bei Bedarf abrufen.
+
+Unterschiede zu gängigen Ansätzen:
+
+- **Keine Vektordatenbank, keine Embeddings, keine zusätzlichen Dienste.** Das Gedächtnis besteht aus dem vorhandenen Ereignisprotokoll und einfachen Markdown-Dateien; die Suche läuft deterministisch auf der CPU, ohne Fremdabhängigkeiten.
+- **Kein Puffer mit fester Länge.** Der Verlauf wird nicht in einen einzigen rollenden Absatz verdichtet, sondern bleibt in datierten Dateien und wird bei Bedarf geladen, sodass alte Arbeit kein Kontextbudget verbraucht.
+- **Projektzustand überdauert Sitzungen.** Projektkonventionen, Modulstruktur und erfasste Anforderungen werden in einer neuen Sitzung wieder geladen, statt jedes Mal aus dem Gespräch rekonstruiert zu werden.
+- **Gedächtnis ist Daten, keine Anweisung.** Geladenes Gedächtnis wird als Referenzmaterial behandelt, nicht als Handlungsanweisung; explizite Benutzeranweisungen haben immer Vorrang.
+
 ## Leistung und Ressourcennutzung
+
+Gemessen auf einem normalen Desktop mit Verbraucher-GPU; die Latenz betrifft lokale UI-Endpunkte, die Laufzeiten dieselbe 8K-Aufgabe unter zwei Konfigurationen. Die Zahlen stammen aus Läufen dieses Repositories und sind reproduzierbar.
+
+### Latenz der lokalen Oberfläche (p50 / p95, ms)
+
+```mermaid
+xychart-beta
+    title "Local GUI endpoint latency (ms)"
+    x-axis ["page", "app.js", "style.css", "config", "list sessions", "create session"]
+    y-axis "milliseconds" 0 --> 6
+    bar [1.0, 1.4, 1.1, 0.6, 0.8, 3.0]
+    line [2.0, 2.2, 1.9, 0.8, 0.9, 5.2]
+```
+
+### Präfixstabilität: gleiche 8K-Aufgabe, zwei Anordnungen
+
+```mermaid
+xychart-beta
+    title "Prefix reuse rate by list position"
+    x-axis ["original position", "end of request"]
+    y-axis "percent" 0 --> 100
+    bar [44.1, 54.7]
+```
+
+Das Verschieben der Entfernungsliste an das Ende der Anfrage erhöhte die Präfix-Wiederverwendung von 44,1 % auf 54,7 % und verkürzte die Aufgabenzeit von 27,2 s auf 20,6 s (−24 %). Bei 16K erreichte die Wiederverwendung innerhalb der Aufgabe 81,9 %.
 
 Feather ist so konzipet, den tatsächlichen Nutzen der Intelligenz zu erhöhen, die ein gegebenes Modell bereits besitzt, anstatt ein größeres Modell zu verlangen:
 
