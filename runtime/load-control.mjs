@@ -95,6 +95,89 @@ export function isKnownOllama(baseURL, name) {
 }
 
 /**
+ * §NRF-WO-034 §三/§四 识别 llama.cpp 后端（OpenAI 兼容，中高压力敏感）。
+ * 【为什么】llama.cpp 常以 `llama-server` 或手动端口（默认 8080）暴露 OpenAI 兼容 /v1 端点，
+ * 本地消费级 GPU 跑时压力敏感——连续请求易掉速/死区（发起人观察）。采用保守起步，
+ * 与 Ollama 同档（CONSERVATIVE），避免把后端压垮。
+ * 【识别策略】不单独凭端口（8080 太通用），综合 baseURL 路径/端口 + name 特征：
+ *   name 含 llama / llamacpp / llama.cpp（大小写不敏感），或 baseURL 含 /llama 路径特征。
+ * @param {string} baseURL
+ * @param {string} [name]
+ * @returns {boolean}
+ */
+export function isKnownLlamaCpp(baseURL, name) {
+  const url = String(baseURL ?? '').toLowerCase();
+  const nameLc = String(name ?? '').toLowerCase();
+  // 名称特征：用户命名指向 llama.cpp
+  const nameHint = nameLc.includes('llama') || nameLc.includes('llamacpp');
+  // 路径特征：baseURL 里带 /llama（如 http://127.0.0.1:8080/llama/v1）
+  const pathHint = url.includes('/llama');
+  // 必须 name 命中（端口 8080 太通用不能单独判），或路径特征命中
+  return nameHint || pathHint;
+}
+
+/**
+ * §NRF-WO-034 §三/§四 识别 vLLM 后端（OpenAI 兼容，高吞吐）。
+ * 【为什么】vLLM 是为高并发推理设计的引擎（PagedAttention + continuous batching），
+ * 能承受明显更高的并发——默认 NORMAL 起步（不保守），让灵羽用满其吞吐能力，
+ * 同时仍受三档控制器与后端级共享冷却保护（异常时照样降档）。
+ * 【识别策略】name 含 vllm（大小写不敏感）。vLLM 常用端口 8000/8080/8085 不固定，
+ * 故以 name 为准。
+ * @param {string} baseURL
+ * @param {string} [name]
+ * @returns {boolean}
+ */
+export function isKnownVLLM(baseURL, name) {
+  const nameLc = String(name ?? '').toLowerCase();
+  return nameLc.includes('vllm');
+}
+
+/**
+ * §NRF-WO-034-R1 §四 后端类型画像：返回后端识别类型 + 建议的初始保守策略 + 调度策略标签。
+ * 【做什么】把"后端类型识别"收口成一个函数，供 core/loop 的 getLoadController 统一调用。
+ * 【识别优先级（§四 不允许仅凭 URL 字符串推断）】
+ *   1. 用户明确配置（name 字段）—— 最可靠，name 含 ollama/llama/vllm 是用户的显式声明。
+ *   2. 端口特征 + name 双重确认（Ollama 11434/11435 + name 含 ollama）。
+ *   3. 无法确认 → unknown，采用保守调度（§四 保守默认）。
+ *   不单独凭 /v1 或端口推断（8080/8085 太通用，可能是任意 OpenAI 兼容服务）。
+ * 【调度策略标签（§四 画像表）】
+ *   - ollama     = conservative（本地消费级 GPU 压力敏感，连续请求易掉速）
+ *   - llama-cpp  = moderate（本地并行槽位有限，保守起步但比 Ollama 略高）
+ *   - vllm       = high-throughput（高吞吐引擎，正常起步用满吞吐）
+ *   - cloud      = quota-aware（云端配额感知，RPM/TPM/429 退避）
+ *   - unknown    = conservative（无法确认时保守，避免压垮未知后端）
+ * 【与谁关联】被 core/loop.mjs 的 getLoadController 调用，决定 consultConservative + backendType。
+ * @param {string} baseURL
+ * @param {string} [name] 用户配置的模型显示名（最可靠的类型信号）
+ * @returns {{type: 'ollama'|'llama-cpp'|'vllm'|'cloud'|'unknown', consultConservative: boolean, policy: 'conservative'|'moderate'|'high-throughput'|'quota-aware'}}
+ */
+export function detectBackendProfile(baseURL, name) {
+  const url = String(baseURL ?? '').toLowerCase();
+  const nameLc = String(name ?? '').toLowerCase();
+  // 1. Ollama：端口 11434/11435 + name 含 ollama（双重确认，§9.1）
+  if (isKnownOllama(baseURL, name)) {
+    return { type: 'ollama', consultConservative: true, policy: 'conservative' };
+  }
+  // 2. llama.cpp：name 含 llama / 路径含 /llama
+  if (isKnownLlamaCpp(baseURL, name)) {
+    return { type: 'llama-cpp', consultConservative: true, policy: 'moderate' };
+  }
+  // 3. vLLM：name 含 vllm
+  if (isKnownVLLM(baseURL, name)) {
+    return { type: 'vllm', consultConservative: false, policy: 'high-throughput' };
+  }
+  // 4. 云端 API：name/baseURL 含常见云厂商特征（OpenAI/Anthropic/Azure 等），配额感知
+  const cloudHint = /openai|anthropic|azure|google|cohere|mistral|replicate|huggingface|together|groq/i.test(url) ||
+                   /openai|anthropic|azure|gpt-|claude|llama-?[0-9]|qwen|gemini/i.test(nameLc);
+  if (cloudHint) {
+    // 云端配额感知：不强制保守（云端通常能承受并发），但受 429/Retry-After 退避保护
+    return { type: 'cloud', consultConservative: false, policy: 'quota-aware' };
+  }
+  // 5. 未知：保守默认（§四 无法确认时保守调度，避免压垮未知后端）
+  return { type: 'unknown', consultConservative: true, policy: 'conservative' };
+}
+
+/**
  * 经验文件路径（§10）。放在 dataDir 下，与 config 分离、与长期记忆分离。
  * @param {string} [dataDir] 显式指定（测试用）；默认用 homePaths().dataDir
  */

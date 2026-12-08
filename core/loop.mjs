@@ -32,7 +32,7 @@ import { createMemoryStore } from './memory.mjs';
 import { estimateText, estimateMessages } from './budget.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
-import { loadControllerFor, isKnownOllama, loadExperience, experienceKey } from '../runtime/load-control.mjs';
+import { loadControllerFor, isKnownOllama, detectBackendProfile, loadExperience, experienceKey } from '../runtime/load-control.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -85,10 +85,18 @@ function getLoadController(config, session) {
   const baseURL = session?.meta?.model?.baseURL ?? config?.model?.baseURL ?? config?.baseURL ?? '';
   const modelId = session?.meta?.model?.model ?? config?.model?.model ?? config?.modelId ?? '';
   if (!baseURL) return null;
-  const consultConservative = isKnownOllama(baseURL, config?.model?.name ?? config?.modelName);
+  // §NRF-WO-034-R1 §四 后端类型画像：统一识别 Ollama/llama.cpp/vLLM/云端/未知，
+  // 按画像给初始保守策略（Ollama/llama.cpp/未知=保守，vLLM/云端=正常）。
+  // 识别优先级：用户配置 name（最可靠）> 端口+name 双重确认 > 云端特征 > unknown 保守默认。
+  // 不单独凭 /v1 或端口推断（§四 不允许仅凭 URL 字符串推断）。
+  const { type, consultConservative, policy } = detectBackendProfile(baseURL, config?.model?.name ?? config?.modelName);
   // 经验只在控制器首次创建时加载（loadControllerFor 缓存命中则不重复读盘，§10.3）
   const experience = loadExperience(config?.dataDir);
-  return loadControllerFor(baseURL, modelId, { consultConservative, experience, dataDir: config?.dataDir });
+  const controller = loadControllerFor(baseURL, modelId, { consultConservative, experience, dataDir: config?.dataDir });
+  // 记录后端画像，供 GUI 状态展示（§22 后端画像可观测：类型 + 调度策略）
+  controller.backendType = type;
+  controller.backendPolicy = policy;
+  return controller;
 }
 
 /**

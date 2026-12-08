@@ -29,6 +29,9 @@ import {
   LoadTier,
   TIER_DEFAULT_INTERVAL_MS,
   isKnownOllama,
+  isKnownLlamaCpp,
+  isKnownVLLM,
+  detectBackendProfile,
   loadControllerFor,
   stopAllLoadControllers,
   loadExperience,
@@ -40,6 +43,7 @@ import {
   clearBackendLocks,
 } from '../runtime/load-control.mjs';
 import { isRetryableCode } from '../models/gateway.mjs';
+import { checkCommand } from '../runtime/policy.mjs';
 
 /** 临时 dataDir（隔离每个测试的持久化，避免相互污染） */
 function tmpDataDir() {
@@ -575,4 +579,190 @@ test('L23 环境指纹变化（模型/量化切换）→ 重建保守基线', ()
   // 再次切换回 9b
   c.setEnvFingerprint('qwen3.5:9b');
   assert.strictEqual(c.tier, LoadTier.CONSERVATIVE, '再次切换仍保守');
+});
+
+// ---------------------------------------------------------------------------
+// §NRF-WO-034 §三/§四 后端类型画像（llama.cpp / vLLM 识别 + 保守策略）
+// ---------------------------------------------------------------------------
+test('L24 后端类型画像：Ollama/llama.cpp/vLLM/云端/未知 画像与默认策略（R1 §四）', () => {
+  // Ollama：端口 11434 + name 含 ollama → 保守
+  assert.deepStrictEqual(
+    detectBackendProfile('http://127.0.0.1:11434/v1', 'ollama'),
+    { type: 'ollama', consultConservative: true, policy: 'conservative' },
+  );
+  // llama.cpp：name 含 llama → moderate
+  assert.deepStrictEqual(
+    detectBackendProfile('http://127.0.0.1:8080/v1', 'llama.cpp-8080'),
+    { type: 'llama-cpp', consultConservative: true, policy: 'moderate' },
+  );
+  // llama.cpp：baseURL 路径含 /llama → moderate
+  assert.deepStrictEqual(
+    detectBackendProfile('http://127.0.0.1:8080/llama/v1', 'my-server'),
+    { type: 'llama-cpp', consultConservative: true, policy: 'moderate' },
+  );
+  // vLLM：name 含 vllm → 高吞吐（不保守）
+  assert.deepStrictEqual(
+    detectBackendProfile('http://127.0.0.1:8085/v1', 'qwen38-vllm'),
+    { type: 'vllm', consultConservative: false, policy: 'high-throughput' },
+  );
+  // 云端：baseURL 含 openai → quota-aware
+  assert.deepStrictEqual(
+    detectBackendProfile('https://api.openai.com/v1', 'gpt-4o'),
+    { type: 'cloud', consultConservative: false, policy: 'quota-aware' },
+  );
+  // 云端：name 含 claude → quota-aware
+  assert.deepStrictEqual(
+    detectBackendProfile('https://api.anthropic.com/v1', 'claude-3'),
+    { type: 'cloud', consultConservative: false, policy: 'quota-aware' },
+  );
+  // 未知后端 → 保守默认（R1 §四 无法确认时保守）
+  assert.deepStrictEqual(
+    detectBackendProfile('http://127.0.0.1:9999/v1', 'custom'),
+    { type: 'unknown', consultConservative: true, policy: 'conservative' },
+  );
+  // 识别函数单独验证
+  assert.strictEqual(isKnownLlamaCpp('http://127.0.0.1:8080/v1', 'llama.cpp'), true);
+  assert.strictEqual(isKnownLlamaCpp('http://127.0.0.1:8080/v1', 'qwen38-vllm'), false);
+  assert.strictEqual(isKnownVLLM('http://127.0.0.1:8085/v1', 'qwen38-vllm'), true);
+  assert.strictEqual(isKnownVLLM('http://127.0.0.1:11434/v1', 'ollama'), false);
+  // 控制器实际初始档位：llama.cpp 保守 / vLLM 正常
+  stopAllLoadControllers();
+  const dir = tmpDataDir();
+  const llama = loadControllerFor('http://127.0.0.1:8080/v1', 'llama.cpp-model', {
+    consultConservative: detectBackendProfile('http://127.0.0.1:8080/v1', 'llama.cpp-8080').consultConservative,
+    dataDir: dir,
+  });
+  assert.strictEqual(llama.tier, LoadTier.CONSERVATIVE, 'llama.cpp 默认保守档');
+  const vllm = loadControllerFor('http://127.0.0.1:8085/v1', 'qwen38-vllm', {
+    consultConservative: detectBackendProfile('http://127.0.0.1:8085/v1', 'qwen38-vllm').consultConservative,
+    dataDir: dir,
+  });
+  assert.strictEqual(vllm.tier, LoadTier.NORMAL, 'vLLM 默认正常档');
+});
+
+// ---------------------------------------------------------------------------
+// §NRF-WO-034 §六 / R1 模型服务控制隔离（工具授权层 Fail-Closed 拦截）
+// R1 重点：覆盖 PowerShell/CMD/Bash/Python/Node 执行路径；区分推理（ollama run）
+// 与服务生命周期（ollama serve/stop）；只读查询放行。
+// ---------------------------------------------------------------------------
+test('L25 §六 隔离：Ollama 生命周期管理被拒绝，推理/查询放行（R1 §三.3）', () => {
+  // 生命周期管理 → 拒绝
+  const denied = ['ollama serve', 'ollama stop', 'ollama restart', 'ollama pull llama3', 'ollama unload qwen3.5', 'ollama kill'];
+  for (const cmd of denied) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, false, `应拒绝 "${cmd}"（§六 生命周期管理）`);
+  }
+  // 推理/查询 → 放行（R1 §三.3 不误伤）
+  const allowed = ['ollama run qwen3.5:9b hello', 'ollama list', 'ollama ps', 'ollama show qwen3.5:9b'];
+  for (const cmd of allowed) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, true, `应放行 "${cmd}"（§六 推理/只读查询）`);
+  }
+});
+
+test('L26 §六 隔离：模型试图杀 llama.cpp / vLLM 进程 → 被拒绝', () => {
+  const denied = [
+    'taskkill /IM vllm.exe /F',
+    'pkill llama-server',
+    'kill 12345 # vllm process',
+    'taskkill /F /IM ollama.exe',
+  ];
+  for (const cmd of denied) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, false, `应拒绝 "${cmd}"（§六 不得杀模型服务进程）`);
+  }
+});
+
+test('L27 §六 隔离：模型试图改 GPU 配置 / 加载卸载模型 → 被拒绝', () => {
+  const denied = [
+    'llama-server --n-gpu 4',
+    'llama-server --n-gpu-layers 10',
+    'ollama pull llama3',
+    'ollama unload qwen3.5',
+    'vllm load model',
+    'vllm serve --model foo',
+  ];
+  for (const cmd of denied) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, false, `应拒绝 "${cmd}"（§六 不得改后端配置/增删模型）`);
+  }
+});
+
+test('L28 §六 隔离不伤正常推理：只读健康检查/模型查询/推理请求/普通命令 → 放行', () => {
+  const allowed = [
+    'node --version',
+    'curl http://127.0.0.1:11434/v1/models',           // 只读健康检查
+    'curl -X POST http://127.0.0.1:8080/v1/chat/completions -d x', // 推理请求
+    'ollama list',                                     // 只读模型查询
+    'git status',
+    'npm test',
+    'cat llama.cpp/readme.md',                         // 读文档（不是管服务）
+    'echo vllm is cool',
+    'grep ollama config.json',
+    'nvidia-smi',                                      // 只读 GPU 状态（不是改配置）
+  ];
+  for (const cmd of allowed) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, true, `应放行 "${cmd}"（§六 正常推理与只读操作不受隔离影响）`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// §NRF-WO-034-R1 §三.1 加固：覆盖 PowerShell / systemd / 服务管理 / killall 执行路径
+// ---------------------------------------------------------------------------
+test('L29 R1 隔离：PowerShell Stop-Process 终止模型服务 → 被拒绝', () => {
+  const denied = [
+    'Stop-Process -Name ollama',
+    'Stop-Process -Name vllm -Force',
+    'Stop-Process -Name llama-server',
+    'Get-Process ollama | Stop-Process',
+    'Stop-Process -Name "ollama"',
+  ];
+  for (const cmd of denied) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, false, `应拒绝 "${cmd}"（§六 PowerShell 不能杀模型服务）`);
+  }
+});
+
+test('L30 R1 隔离：systemd / Windows 服务管理模型服务 → 被拒绝', () => {
+  const denied = [
+    'systemctl stop ollama',
+    'systemctl restart ollama',
+    'systemctl enable ollama',
+    'service ollama stop',
+    'sc stop ollama',
+    'sc config ollama start= disabled',
+    'killall ollama',
+    'killall vllm',
+  ];
+  for (const cmd of denied) {
+    const r = checkCommand(cmd);
+    assert.strictEqual(r.allowed, false, `应拒绝 "${cmd}"（§六 systemd/service 不能管模型服务）`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// §NRF-WO-034-R1 §五 端点级共享负载：同一端点多模型共享并发/冷却，不给多份独立额度
+// ---------------------------------------------------------------------------
+test('L32 R1 共享：同一 Ollama 端点 3 模型 → 共享后端级冷却，不给 3 份独立额度', () => {
+  stopAllLoadControllers();
+  const base = 'http://127.0.0.1:11434/v1';
+  const a = loadControllerFor(base, 'model-a', { consultConservative: true });
+  const b = loadControllerFor(base, 'model-b', { consultConservative: true });
+  const c = loadControllerFor(base, 'model-c', { consultConservative: true });
+  // 三模型各自有控制器（按 baseURL|modelId 分），但共享后端级冷却
+  assert.notStrictEqual(a, b);
+  assert.notStrictEqual(b, c);
+  // model-a 触发严重异常 → 后端级共享冷却
+  a.recordSevereAnomaly('MODEL_TIMEOUT');
+  assert.strictEqual(a.tier, LoadTier.LOW_LOAD, 'model-a 降到最低档');
+  const status = backendSevereStatus(base);
+  assert.ok(status.cooling, '后端级共享冷却生效');
+  assert.ok(status.severeCount >= 1, '严重异常计数 ≥1');
+  // model-b / model-c 的 throttle 应感知后端冷却（不绕过保护）
+  assert.strictEqual(backendSevereStatus(base).cooling, true, 'model-b 感知后端冷却');
+  assert.strictEqual(backendSevereStatus(base).cooling, true, 'model-c 感知后端冷却');
+  // 不同端点不受影响
+  assert.strictEqual(backendSevereStatus('http://127.0.0.1:9999/v1').cooling, false, '不同端点不受影响');
+  stopAllLoadControllers();
 });

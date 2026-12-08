@@ -33,9 +33,14 @@
 
 <div align="center">
 
-## The fastest Agent, built for the GPU you already own.
+## A lightweight local Agent foundation, built for the GPU you already own.
 
 </div>
+
+**Northrealm Feather is a local AI Agent foundation** — a clean, fast, stable, and extensible
+runtime that handles understanding, planning, memory, scheduling, and execution. It is
+**not** a collection of built-in features; it is the *base* that developers and power users
+extend with their own tools and domain capabilities through a unified extension interface.
 
 **Optimized end-to-end for low-precision models (Q4/Q5/Q8), consumer-grade GPUs (6–8 GB VRAM),
 and small KV caches (4K–8K working context).** No datacenter, no 128K window, no vendor lock-in.
@@ -64,9 +69,12 @@ seconds — not minutes.
 - **Remembers across sessions.** Dated history and project notes live on disk, independent of context size.
 - **Works with any model.** Any OpenAI-compatible endpoint, local or cloud; no vendor lock-in.
 
-**The fastest Agent for the hardware you own.** Northrealm Feather is a general-purpose
-**Agent Harness** whose entire engineering budget is spent making a **quantized 4B–9B model on a
-6–8 GB consumer GPU** do real work as fast as the hardware allows. The design targets are
+**The Agent foundation for the hardware you own.** Northrealm Feather is a general-purpose
+**local AI Agent foundation** whose entire engineering budget is spent making a **quantized
+4B–9B model on a 6–8 GB consumer GPU** do real work as fast as the hardware allows. The core
+handles *understanding, planning, memory, scheduling, and execution*; domain capabilities
+(Office, data processing, engineering tools, custom business logic) are added by developers
+through a unified extension interface — not baked into the core. The design targets are
 explicit and non-negotiable: **low-precision weights** (Q4/Q5/Q8), **small KV cache** (4K–8K
 working context, not a nominal 128K), **one consumer GPU**, **zero extra services**. Every
 optimization in the harness — prefix stability for KV reuse, budget-aware tool output, dynamic
@@ -83,7 +91,7 @@ plain JavaScript. Nothing else ships — no plugins, no telemetry, no background
 
 ## Features
 
-- **Independent Agent core.** A complete model-calling loop with streaming, tool execution, and task state management — no external agent framework required.
+- **Independent Agent core.** A complete model-calling loop with streaming, tool execution, and task state management — no external agent framework required. The core is the foundation; extensions plug in through a unified tool interface.
 - **Model-agnostic.** Works with any OpenAI-compatible model endpoint (local or cloud); local models are a first-class use case, not an afterthought.
 - **Task delegation.** Decomposes complex work into subtasks that run in isolated contexts, keeping a single window free of unrelated detail. Subtasks inherit the parent's permissions, cancellation signal, and budget, and report results back to the parent.
 - **Attention control.** Builds every model request through a single context builder that enforces a token budget, protects user goals and constraints, deduplicates repeated tool output, and — only when deterministic trimming is insufficient — falls back to a semantic summary.

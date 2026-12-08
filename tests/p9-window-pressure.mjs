@@ -9,6 +9,15 @@
  * 观察：实际上下文预算 / 最大请求 Token / 裁剪压缩次数 / 早期约束保留 / 已完成工作不重复 / 最终正确率 / 总 Token / cached_tokens。
  * 严格区分：这是逻辑 16K 窗口测试，非物理 KV 配置测试。
  */
+// §NRF-WO-034-R1 §七 E：整体超时保护——环境依赖测试（真实模型端点）在模型服务不可用时
+// 不得无限等待。本文件是脚本式（非 node:test），用顶层看门狗兜底：
+// 若三轮任务超过 600s 仍未完成（真实模型服务全部离线），强制退出，
+// 避免挂死整个测试套件。各轮仍有自己的 timeoutMs（180s）。
+setTimeout(() => {
+  console.error('P9 窗口压力整体超时（600s）——真实模型服务不可用，强制退出（§七 E 不无限等待）');
+  process.exit(1);
+}, 600000).unref?.();
+
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
