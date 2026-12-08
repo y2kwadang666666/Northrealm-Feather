@@ -20,7 +20,9 @@ import { transitionTask } from '../core/state.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MODEL = 'ALI QWEN4';
+// §NRF-WO-023 §15: 模型端点参数化——默认 8080 基线，可用 FEATHER_TEST_MODEL_BASE/FEATHER_TEST_MODEL 覆盖
+const MODEL_BASE = process.env.FEATHER_TEST_MODEL_BASE || 'http://127.0.0.1:8080/v1';
+const MODEL = process.env.FEATHER_TEST_MODEL || 'ALI QWEN4';
 
 //  故障注入代理
 let faultMode = 'none'; // none | reset | 503 | auth | rate
@@ -44,10 +46,11 @@ const proxy = http.createServer((req, res) => {
     res.end(JSON.stringify({ error: { message: 'Rate limited' } }));
     return;
   }
- // 正常转发到真实模型
+ // 正常转发到真实模型（端点可配置）
+  const u = new URL(MODEL_BASE);
   const fwd = http.request({
-    host: '127.0.0.1', port: 8080, path: req.url, method: req.method,
-    headers: { ...req.headers, host: '127.0.0.1:8080' },
+    host: u.hostname, port: u.port, path: req.url, method: req.method,
+    headers: { ...req.headers, host: `${u.hostname}:${u.port}` },
   }, (up) => { res.writeHead(up.statusCode, up.headers); up.pipe(res); });
   req.pipe(fwd);
 });

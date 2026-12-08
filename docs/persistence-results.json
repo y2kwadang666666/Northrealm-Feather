@@ -1,0 +1,40 @@
+{
+  "model": "qwen3.5:9b",
+  "results": [
+    {
+      "scenario": "P01",
+      "pass": true,
+      "detail": "task=COMPLETED"
+    },
+    {
+      "scenario": "P02",
+      "pass": false,
+      "detail": "task=undefined"
+    },
+    {
+      "scenario": "P03",
+      "pass": true,
+      "detail": "task=COMPLETED"
+    },
+    {
+      "scenario": "P04",
+      "pass": true,
+      "detail": "task=COMPLETED"
+    }
+  ],
+  "log": [
+    "[04:03:26] P01: 正常关停测试开始",
+    "[04:03:27] P01: 服务器启动 http://127.0.0.1:18432",
+    "[04:03:29] P01: 任务 sessionId=20261208 state=COMPLETED",
+    "[04:03:32] P01: 重启后 task=COMPLETED",
+    "[04:03:33] P02: 异常退出测试开始",
+    "[04:04:37] P02: SIGKILL 异常退出",
+    "[04:04:38] P02: 重启后 task=undefined",
+    "[04:04:39] P03: 历史证据恢复测试开始",
+    "[04:04:45] P03: sid1=20261208 sid2=20261208",
+    "[04:04:48] P03: task=COMPLETED",
+    "[04:04:49] P04: 前端断开测试开始",
+    "[04:04:52] P04: 模拟前端断开（服务器关闭）",
+    "[04:04:53] P04: 重连后 task=COMPLETED"
+  ]
+}

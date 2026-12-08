@@ -30,8 +30,9 @@ function runTestFile(ws) {
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BASE = 'http://127.0.0.1:8080/v1';
-const MODEL = 'ALI QWEN4';
+// §NRF-WO-023 §15: 模型端点参数化——默认 8080 基线，可用 FEATHER_TEST_MODEL_BASE/FEATHER_TEST_MODEL 覆盖
+const BASE = process.env.FEATHER_TEST_MODEL_BASE || 'http://127.0.0.1:8080/v1';
+const MODEL = process.env.FEATHER_TEST_MODEL || 'ALI QWEN4';
 const WINDOW = 16384; // 16K 逻辑窗口
 
 const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-p9-'));

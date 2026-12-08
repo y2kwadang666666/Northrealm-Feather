@@ -71,6 +71,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rssNow = () => process.memoryUsage.rss();
 
 const N_TASKS = Number(args.tasks || 10);
+// §NRF-WO-023 L02/L03/L04：支持按持续时间运行（如 --duration 3600000 = 60 分钟）。
+// 时间到达前循环执行任务；超时后停止并报告实际运行时长。
+const DURATION_MS = Number(args.duration || 0);
 const stats = {
   tasksCompleted: 0, tasksBusinessOk: 0, tasksFailed: 0,
   autoResumes: 0, autoResumeSuccess: 0,
@@ -79,6 +82,8 @@ const stats = {
   failures: [], rssSamples: [],
 };
 const tStart = Date.now();
+const isDurationMode = DURATION_MS > 0;
+const deadline = tStart + DURATION_MS;
 const log = [];
 const record = (line) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${line}`);
 
@@ -153,24 +158,45 @@ async function runTaskWithRecovery(goal, label) {
   return { ok };
 }
 
-record(`NRF-WO-022 阶段 D 稳定性测试开始: model=${MODEL} tasks=${N_TASKS} ws=${tmpWs}`);
+if (isDurationMode) {
+  record(`NRF-WO-023 长周期稳定性测试开始: model=${MODEL} duration=${DURATION_MS}ms ws=${tmpWs}`);
+} else {
+  record(`NRF-WO-022 阶段 D 稳定性测试开始: model=${MODEL} tasks=${N_TASKS} ws=${tmpWs}`);
+}
 
 // 连续任务：第 5 个任务前注入一次模型中断（持续 8s，确保任务进入 WAITING）
 const FAULT_AT = 4; // 第 5 个任务
 const FAULT_DURATION_MS = 8000;
 let faultTimer = null;
-for (let i = 0; i < Math.min(N_TASKS, TASKS.length); i++) {
-  const label = `T${i + 1}`;
-  if (i === FAULT_AT) {
-    faultMode = 'reset'; // 中断模型服务
-    record(`${label} 前注入模型中断（reset，持续 ${FAULT_DURATION_MS}ms）`);
-    // 定时器在故障窗口结束后自动恢复
-    faultTimer = setTimeout(() => {
-      faultMode = 'none';
-      record(`故障窗口结束，模型服务已恢复`);
-    }, FAULT_DURATION_MS);
+// 长周期模式：循环执行任务直到 deadline；短周期模式：执行 N_TASKS 个
+let i = 0;
+while (true) {
+  if (isDurationMode) {
+    if (Date.now() >= deadline) {
+      record(`达到持续时间 ${DURATION_MS}ms，停止执行`);
+      break;
+    }
+    // 每 10 个任务采样一次 RSS（防止样本过多）
+    if (i % 10 === 0) stats.rssSamples.push(rssNow());
+  } else {
+    if (i >= Math.min(N_TASKS, TASKS.length)) break;
   }
-  await runTaskWithRecovery(TASKS[i], label);
+  const label = `T${i + 1}`;
+  // 长周期模式下每隔 5 个任务注入一次故障（模拟间歇性服务中断）
+  if (isDurationMode && i > 0 && i % 5 === 0) {
+    faultMode = 'reset';
+    record(`${label} 前注入模型中断（reset，持续 ${FAULT_DURATION_MS}ms）`);
+    faultTimer = setTimeout(() => { faultMode = 'none'; record(`故障窗口结束`); }, FAULT_DURATION_MS);
+  } else if (!isDurationMode && i === FAULT_AT) {
+    faultMode = 'reset';
+    record(`${label} 前注入模型中断（reset，持续 ${FAULT_DURATION_MS}ms）`);
+    faultTimer = setTimeout(() => { faultMode = 'none'; record(`故障窗口结束，模型服务已恢复`); }, FAULT_DURATION_MS);
+  }
+  // 任务目标循环（长周期模式下重复 10 个任务模板）
+  const goal = TASKS[i % TASKS.length];
+  await runTaskWithRecovery(goal, label);
+  i++;
+  if (!isDurationMode) break; // 短模式只跑一次
 }
 if (faultTimer) clearTimeout(faultTimer);
 
@@ -181,6 +207,9 @@ record(`稳定性测试完成: 总耗时=${totalDur}ms 工作=${stats.workMs}ms 
 record(`RSS: 首=${stats.rssSamples[0]} 末=${stats.rssSamples[stats.rssSamples.length - 1]} Δ=${stats.rssSamples[stats.rssSamples.length - 1] - stats.rssSamples[0]}`);
 record(`任务: 完成=${stats.tasksCompleted} 业务成功=${stats.tasksBusinessOk} 失败=${stats.tasksFailed} 自动恢复=${stats.autoResumes}/${stats.autoResumeSuccess}`);
 record(`Token: 总=${stats.totalTokens} 请求=${stats.totalRequests}`);
+if (isDurationMode) {
+  record(`长周期: 实际运行=${totalDur}ms (目标=${DURATION_MS}ms) 完成率=${(totalDur / DURATION_MS * 100).toFixed(1)}%`);
+}
 if (stats.failures.length) record(`失败详情: ${JSON.stringify(stats.failures)}`);
 
 // 最终文件验收
@@ -195,13 +224,26 @@ record(`最终文件验收: files=${finalOk} test=${finalTest}`);
 
 stopAllMonitors();
 proxy.close();
-const report = { model: MODEL, base: DIRECT, tasks: N_TASKS, stats, totalDur, finalOk, finalTest, log,
+const report = {
+  model: MODEL, base: DIRECT, tasks: N_TASKS,
+  durationMs: isDurationMode ? DURATION_MS : 0,
+  actualDurMs: totalDur,
+  stats, finalOk, finalTest, log,
   rssStart: stats.rssSamples[0], rssEnd: stats.rssSamples[stats.rssSamples.length - 1],
   rssDelta: stats.rssSamples[stats.rssSamples.length - 1] - stats.rssSamples[0],
-  businessRate: stats.tasksCompleted ? (stats.tasksBusinessOk / stats.tasksCompleted).toFixed(3) : '0' };
+  businessRate: stats.tasksCompleted ? (stats.tasksBusinessOk / stats.tasksCompleted).toFixed(3) : '0',
+  passRate: stats.tasksCompleted ? (stats.tasksBusinessOk / stats.tasksCompleted * 100).toFixed(1) : '0',
+};
 fs.mkdirSync(DOCS, { recursive: true });
-const outFile = path.join(DOCS, 'stability-results.json');
+// 长周期模式用独立文件名（避免覆盖短周期结果）
+const outFile = isDurationMode
+  ? path.join(DOCS, `stability-${MODEL.replace(/:/g, '_')}-${Math.round(DURATION_MS / 60000)}min.json`)
+  : path.join(DOCS, 'stability-results.json');
 fs.writeFileSync(outFile, JSON.stringify(report, null, 2));
 console.log(log.join('\n'));
-console.log(`\n=== 业务成功率: ${report.businessRate} 最终验收: files=${finalOk} test=${finalTest} RSSΔ=${report.rssDelta} ===`);
+if (isDurationMode) {
+  console.log(`\n=== 长周期 ${Math.round(DURATION_MS / 60000)}min: 实际=${Math.round(totalDur / 60000)}min 任务=${stats.tasksCompleted} 业务成功=${stats.tasksBusinessOk} 失败=${stats.tasksFailed} 通过率=${report.passRate}% RSSΔ=${report.rssDelta}KB ===`);
+} else {
+  console.log(`\n=== 业务成功率: ${report.businessRate} 最终验收: files=${finalOk} test=${finalTest} RSSΔ=${report.rssDelta} ===`);
+}
 console.log(`报告: ${outFile}`);
