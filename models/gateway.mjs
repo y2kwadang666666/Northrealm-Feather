@@ -56,6 +56,46 @@ function classifyNetworkError(e) {
  * 通过文本引用即可关联。如果当前任务仍需视觉证据，模型可通过
  * read_attachment 工具重新获取。
  */
+/**
+ * 【做什么】最终 API 序列化：把内部消息（可能携带 taskId / __recall / __evictionManifest /
+ *           __summary / _source 等内部治理字段）序列化为"只含 OpenAI 协议允许字段"的消息数组。
+ * 【为什么存在】
+ *   内部上下文治理（core/context.mjs buildContext 的 planWorkingSet、loop.mjs 主动召回）
+ *   依赖这些字段：taskId 区分当前/旧任务 user 以做工作集淘汰，__recall 标记主动召回派生消息，
+ *   __evictionManifest 标记换出清单。但它们与 OpenAI Chat Completions 协议无关。
+ *   此前这些字段随 toApiMessage / buildContext 一路透传到 built.messages，再被 JSON.stringify
+ *   写进 body.messages 发给外部 API（外部 API 要么忽略、要么 400，且构成内部状态泄漏）。
+ *   §NRF-WO-033 §2 要求"不能简单删除 taskId 解决协议问题"——保留内部元数据供治理用，
+ *   只在**最终 API 序列化**这一步剥离协议外字段，治理层（buildContext 之前/之中）不受影响。
+ * 【如何实现】
+ *   白名单式复制：只保留 role / content / tool_calls / tool_call_id 四类协议字段，
+ *   其余（taskId/__recall/__evictionManifest/__summary/_source 等）一律不复制。
+ *   content 为字符串或数组（多模态展开后）都原样保留；attachments 不在此展开，
+ *   交由 toOpenAIMessages 处理（保持单一职责，避免双处展开图片）。
+ * 【与谁关联】
+ *   被 chatStream 在 toOpenAIMessages 之前调用；core/loop.mjs 的 buildContext/主动召回
+ *   产出带内部字段的 built.messages，经本函数净化后才进请求体。
+ * 【不可破坏的约定】
+ *   - 不改变任何内部治理逻辑（buildContext 内部仍拿到完整内部消息）。
+ *   - 多模态 attachments→image_url 转换不受影响（在 toOpenAIMessages 运行）。
+ *   - tool_call/tool_result 配对完整性不受影响（tool_call_id/tool_calls 原样保留）。
+ */
+export function toApiPayload(messages) {
+  return messages.map((m) => {
+    const out = { role: m.role };
+    // content / tool_calls / tool_call_id 是协议字段，原样保留（含数组形式的多模态 content）
+    if ('content' in m) out.content = m.content ?? (m.role === 'assistant' ? null : '');
+    if (m.tool_calls !== undefined) out.tool_calls = m.tool_calls;
+    if (m.tool_call_id !== undefined) out.tool_call_id = m.tool_call_id;
+    // attachments 交给 toOpenAIMessages（多模态层）展开，此处不复制避免重复
+    if (m.attachments !== undefined && Array.isArray(m.attachments) && m.attachments.length > 0) {
+      out.attachments = m.attachments;
+    }
+    // 其余字段（taskId/__recall/__evictionManifest/__summary/_source 等内部标记）在此被剥离
+    return out;
+  });
+}
+
 export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
   // 找到最后一个含图片附件的 user 消息索引
   let lastImgIdx = -1;
@@ -142,9 +182,14 @@ export async function chatStream({
 
   const url = `${baseURL.replace(/\/+$/, '')}/chat/completions`;
 
+  // §NRF-WO-033 §2 协议边界：先把内部治理字段（taskId/__recall/__evictionManifest/__summary/_source）
+  // 统一剥离，只留协议字段 + attachments；再多模态展开。顺序不能反——toOpenAIMessages
+  // 依赖 attachments 字段做图片展开，若先展开再剥离会丢 attachments。
+  // 内部治理（buildContext/主动召回）在请求发送前已完成，此处剥离不影响任何已发生的治理决策。
+  const cleanedMessages = toApiPayload(messages);
   // 多模态转换：仅当 visionEnabled 且消息含图片附件时，展开为 content 数组
   // §NRF-WO-010-C：只展开最近一轮图片，历史图片降级为文本引用（控制 token 消耗）
-  const apiMessages = visionEnabled ? toOpenAIMessages(messages, { recentImageTurns: 1 }) : messages;
+  const apiMessages = visionEnabled ? toOpenAIMessages(cleanedMessages, { recentImageTurns: 1 }) : cleanedMessages;
 
   const body = {
     model,

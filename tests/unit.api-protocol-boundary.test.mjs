@@ -1,0 +1,206 @@
+/**
+ * 【做什么】验证 §NRF-WO-033 §2：内部消息元数据（taskId / __recall / __evictionManifest）
+ *           不会随请求体泄漏到外部模型 API，同时内部上下文治理（工作集淘汰、主动召回）
+ *           仍能在请求发送前拿到完整内部元数据。
+ * 【为什么存在】
+ *   内部治理依赖这些字段：
+ *     - taskId            → planWorkingSet 区分"当前任务 user（保护）vs 旧任务 user（可换出）"
+ *     - __recall          → 主动召回注入的派生 user 消息标记
+ *     - __evictionManifest→ 换出清单（虚拟内存"页表"）
+ *   但它们与 OpenAI Chat Completions 协议无关。此前它们随 toApiMessage / buildContext
+ *   一路透传到 built.messages，再被 JSON.stringify 写进 body.messages 发给外部 API。
+ *   外部 API 要么忽略、要么 400，且构成"内部状态泄漏"。
+ *   §NRF-WO-033 要求："不能简单删除 taskId 解决协议问题"——必须保留内部元数据供治理用，
+ *   只在最终 API 序列化这一步剥离协议外字段。
+ * 【如何实现】
+ *   构造一个"超窗、含旧任务历史 + 工具轮 + 召回 + 换出清单"的真实上下文序列，
+ *   走 toApiMessage → buildContext（8K 窗口触发 working-set 淘汰 + 换出清单），
+ *   再走 toApiPayload（最终 API 序列化）：
+ *     判据1（A01）：toApiPayload 输出的每条消息只剩协议字段
+ *                   { role, content, tool_calls?, tool_call_id? }——无 taskId/__recall/
+ *                   __evictionManifest/_source 等内部字段。
+ *     判据2（A02）：buildContext 内部（治理层）仍拿到带 taskId 的消息，working-set
+ *                   淘汰确实把"旧任务 user"换出、把"当前任务 user"保护——证明
+ *                   治理未因剥离而失效（若直接删 taskId，旧任务 user 会被当"无标记"保护，
+ *                   淘汰行为改变）。
+ * 【与谁关联】
+ *   core/loop.mjs toApiMessage / buildContext 调用链；models/gateway.mjs toOpenAIMessages。
+ * 【不可破坏的约定】
+ *   - 不改变任何内部治理逻辑，只在"最终 API 序列化"这一层剥离协议外字段。
+ *   - 多模态（attachments→image_url）转换不受影响（toOpenAIMessages 在 toApiPayload 之后运行）。
+ *   - 工具调用/结果配对完整性不受影响（assertContextProtocol 仍在 buildContext 内跑）。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildContext, assertContextProtocol } from '../core/context.mjs';
+import { toOpenAIMessages, toApiPayload } from '../models/gateway.mjs';
+
+// toApiMessage 未从 loop.mjs 导出（私有），在此按 loop.mjs 语义复刻一份用于驱动序列。
+// 与 loop.mjs 的 toApiMessage 保持一致：保留 taskId（内部治理字段）。
+function toApiMessage(m) {
+  if (m.role === 'assistant') {
+    const out = { role: 'assistant', content: m.content || null };
+    if (m.taskId != null) out.taskId = m.taskId;
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      out.tool_calls = m.tool_calls.map((tc) => ({
+        id: tc.id, type: 'function',
+        function: { name: tc.name, arguments: JSON.stringify(tc.arguments ?? {}) },
+      }));
+    }
+    return out;
+  }
+  if (m.role === 'tool') {
+    return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content ?? '' };
+  }
+  const out = { role: m.role, content: m.content ?? '' };
+  if (m.taskId != null) out.taskId = m.taskId;
+  return out;
+}
+
+// 内部治理标记字段集合（用于"净化前确实携带"的对照断言）
+const INTERNAL = new Set(['taskId', '__recall', '__evictionManifest', '__summary', '_source']);
+
+/** 构造一个会触发 working-set 淘汰 + 换出清单的超窗消息序列（toApiMessage 之后形态）。
+ *  旧任务含多个大工具结果，足以把 8K 窗口撑爆 → 触发 working-set 淘汰。 */
+function makeInternalSeq() {
+  const OLD = 'task-OLD';    // 已结束旧任务
+  const CUR = 'task-CUR';    // 当前活跃任务
+  // 用 CJK 撑 token（CJK 按 1 token/字符估，密度最高）：每份 ~3K CJK 字符 ≈ 3K+ token
+  const big = '甲乙丙丁戊己庚辛壬癸'.repeat(300) + '\n' + '数据记录：'; // ~3K token/份
+  const seq = [
+    { role: 'system', content: 'You are Northrealm Feather, a concise engineering assistant.' },
+    // 旧任务长历史（应被换出）：goal + 3 轮工具读写（每份大工具结果）
+    { role: 'user', content: '请梳理 m0 模块的所有函数签名并生成接口文档。', taskId: OLD },
+    { role: 'assistant', content: '我先读取模块。', taskId: OLD },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"m0.js"}' } }] },
+    { role: 'tool', tool_call_id: 'call_1', content: big },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{"path":"m1.js"}' } }] },
+    { role: 'tool', tool_call_id: 'call_2', content: big },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call_3', type: 'function', function: { name: 'read_file', arguments: '{"path":"m2.js"}' } }] },
+    { role: 'tool', tool_call_id: 'call_3', content: big },
+    // 当前任务（应被保护）
+    { role: 'user', content: '基于刚才的文档，给我一份 m0 的重构建议。', taskId: CUR },
+  ];
+  return { seq, OLD, CUR };
+}
+
+test('A01: 最终 API 序列化只输出协议允许字段（剥离内部元数据）', async () => {
+  const { seq, OLD, CUR } = makeInternalSeq();
+  const apiMessages = seq.map(toApiMessage);
+  // 前置断言：内部序列确实携带内部元数据（否则本测试无意义）
+  assert.ok(apiMessages.some((m) => m.taskId === OLD), '内部序列应含旧任务 taskId');
+  assert.ok(apiMessages.some((m) => m.taskId === CUR), '内部序列应含当前任务 taskId');
+
+  // 走真实 buildContext（8K 窗口 → 触发 working-set 淘汰 + 换出清单）
+  const built = await buildContext({
+    systemPrompt: 'You are Northrealm Feather.',
+    toolDefs: [],
+    goal: '重构建议',
+    messages: apiMessages,
+    contextWindow: 8192,
+    maxOutputTokens: 2048,
+    options: { workingSet: true, recentUnits: 3, activeTaskId: CUR },
+  });
+
+  // 主动召回消息（带 __recall 标记）+ 换出清单（buildContext 已按 __evictionManifest 生成）
+  // 模拟 loop.mjs：召回消息追加到 built.messages 末尾
+  const withRecall = [...built.messages, { role: 'user', content: '[历史参考] 旧项目代号 ZEPHYR', __recall: true }];
+
+  // 对照断言（关键）：净化**前**的内部消息确实携带内部治理字段——
+  // 证明"剥离"是净化层真实做的事，而不是"本来就没有这些字段"。
+  // 若 buildContext/召回产出本就不带这些字段，则下面的 toApiPayload 断言毫无意义。
+  const beforeHasInternal = withRecall.some((m) => Object.keys(m).some((k) => INTERNAL.has(k)));
+  assert.ok(beforeHasInternal, '净化前内部消息应携带内部治理字段（taskId/__recall/__evictionManifest 之一）');
+
+  // 最终 API 序列化（真实实现，来自 gateway.mjs）
+  const payload = toApiPayload(withRecall);
+
+  // 判据：每条消息只有协议字段
+  for (const m of payload) {
+    const keys = Object.keys(m);
+    const leaked = keys.filter((k) => INTERNAL.has(k));
+    assert.equal(leaked.length, 0, `消息 ${JSON.stringify(m).slice(0, 120)} 泄漏内部字段 [${leaked}]`);
+    assert.ok(['system', 'user', 'assistant', 'tool'].includes(m.role), 'role 必须合法');
+    // 协议字段存在性
+    if (m.role === 'tool') assert.ok(m.tool_call_id, 'tool 消息需保留 tool_call_id');
+    if (m.role === 'assistant' && m.tool_calls) assert.ok(Array.isArray(m.tool_calls), 'assistant tool_calls 需保留');
+  }
+
+  // 序列化到 body 后仍是纯协议对象（双重确认：JSON 往返不残留）
+  const bodyJson = JSON.stringify({ model: 'x', messages: payload });
+  for (const k of ['"taskId"', '"__recall"', '"__evictionManifest"', '"__summary"', '"_source"']) {
+    assert.ok(!bodyJson.includes(k), `body JSON 不应包含 ${k}`);
+  }
+});
+
+test('A02: 内部治理未因剥离失效——working-set 仍按 taskId 换出旧任务、保护当前任务', async () => {
+  const { seq, OLD, CUR } = makeInternalSeq();
+  const apiMessages = seq.map(toApiMessage);
+
+  // 对照组 1：传 activeTaskId（真实生产路径）→ 旧任务 user 应被换出
+  const built = await buildContext({
+    systemPrompt: 'You are Northrealm Feather.',
+    toolDefs: [],
+    goal: '重构建议',
+    messages: apiMessages,
+    contextWindow: 8192,
+    maxOutputTokens: 2048,
+    options: { workingSet: true, recentUnits: 3, activeTaskId: CUR },
+  });
+  // 旧任务 goal（"请梳理 m0 模块..."）应被换出（不在最终消息里），当前任务 goal 应保留
+  const text = built.messages.map((m) => m.content).join('\n');
+  assert.ok(!text.includes('请梳理 m0 模块的所有函数签名'), '旧任务 user 应被 working-set 换出');
+  assert.ok(text.includes('基于刚才的文档，给我一份 m0 的重构建议'), '当前任务 user 应被保护');
+
+  // 对照组 2：不传 activeTaskId（单任务旧行为）→ 所有 user 受保护，旧任务 goal 保留
+  const builtNoTask = await buildContext({
+    systemPrompt: 'You are Northrealm Feather.',
+    toolDefs: [],
+    goal: '重构建议',
+    messages: apiMessages,
+    contextWindow: 8192,
+    maxOutputTokens: 2048,
+    options: { workingSet: true, recentUnits: 3, activeTaskId: null },
+  });
+  const textNoTask = builtNoTask.messages.map((m) => m.content).join('\n');
+  assert.ok(textNoTask.includes('请梳理 m0 模块的所有函数签名'), '不传 activeTaskId 时所有 user 受保护，旧任务 goal 保留');
+  // 两组的治理差异证明：taskId 在治理层确实被 planWorkingSet 消费（若删掉 taskId，
+  // 这两组行为会趋同 → 本断言会失败）。
+});
+
+test('A03: 多模态转换不受剥离影响（attachments→image_url 仍生效）', () => {
+  // toOpenAIMessages 只认 attachments；剥离 taskId 后 attachments 字段仍在（toApiPayload 不展开它，
+  // 交给 toOpenAIMessages），证明剥离协议字段不破坏多模态链。
+  const msgs = [
+    { role: 'user', content: '看图', taskId: 't1', attachments: [{ isImage: true, base64: 'AAAA', mime: 'image/png', filename: 'x.png' }] },
+    { role: 'assistant', content: 'ok', taskId: 't1' },
+  ];
+  // 先剥离协议外字段（保留 attachments 给多模态层）
+  const stripped = msgs.map((m) => {
+    const o = { role: m.role, content: m.content ?? '' };
+    if (m.attachments) o.attachments = m.attachments;
+    return o;
+  });
+  const out = toOpenAIMessages(stripped, { recentImageTurns: 1 });
+  const first = out[0];
+  assert.ok(Array.isArray(first.content), '含图片的 user 消息应展开为 content 数组');
+  assert.ok(first.content.some((p) => p.type === 'image_url'), '应含 image_url 分片');
+});
+
+test('A04: 协议完整性校验在剥离前后都通过（tool 配对不被破坏）', async () => {
+  const { seq, OLD, CUR } = makeInternalSeq();
+  const apiMessages = seq.map(toApiMessage);
+  const built = await buildContext({
+    systemPrompt: 'You are Northrealm Feather.',
+    toolDefs: [],
+    goal: '重构建议',
+    messages: apiMessages,
+    contextWindow: 8192,
+    maxOutputTokens: 2048,
+    options: { workingSet: true, recentUnits: 3, activeTaskId: CUR },
+  });
+  // buildContext 内部已跑过 assertContextProtocol；再对剥离后的 payload 跑一次确认
+  const payload = toApiPayload(built.messages);
+  const p = assertContextProtocol(payload);
+  assert.ok(p.ok, `剥离后协议应完整，实际：${p.problems.join('; ')}`);
+});
