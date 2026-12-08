@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.1.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.2.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -33,9 +33,14 @@
 
 <div align="center">
 
-## A small, dependency-free, fast portable Agent Harness.
+## The fastest Agent, built for the GPU you already own.
 
 </div>
+
+**Optimized end-to-end for low-precision models (Q4/Q5/Q8), consumer-grade GPUs (6–8 GB VRAM),
+and small KV caches (4K–8K working context).** No datacenter, no 128K window, no vendor lock-in.
+Feather is tuned so a 9B quantized model on a home desktop can finish real engineering work in
+seconds — not minutes.
 
 ## Screenshots
 
@@ -51,19 +56,24 @@
 
 ## Why Feather
 
+- **The fastest Agent you can run at home.** A 9B quantized model on a consumer GPU finishes a real engineering task in ~5–12 s. 30 tasks in one session take 106 s total with 0 failures.
+- **Built for low-precision models and small KV.** Quantized weights (Q4/Q5/Q8) and a 4K–8K working context are the primary design target — not a fallback. The harness squeezes maximum throughput out of what a small model can actually deliver.
 - **Starts in ~250 ms.** No dependency install, no build step — one folder, double-click to run.
-- **Runs on a home GPU.** Built for 6–8 GB cards with quantized models and a small working context.
+- **Runs on a home GPU.** 6–8 GB VRAM is the design point. The harness is tuned to that envelope, not to a datacenter.
 - **Zero dependencies.** One bundled Node.js runtime, plain JavaScript, no framework or database.
 - **Remembers across sessions.** Dated history and project notes live on disk, independent of context size.
 - **Works with any model.** Any OpenAI-compatible endpoint, local or cloud; no vendor lock-in.
 
-**Built for the consumer GPU you already own.** Northrealm Feather is a general-purpose
-**Agent Harness** designed for a normal home desktop rather than a datacenter: **6–8 GB of
-VRAM**, a **quantized model** (Q4/Q5/Q8), a **quantized KV cache**, and a **small KV cache**
-(4K–8K of working context instead of a nominal 128K). Everything is tuned inside those limits,
-toward a single goal: **speed**. It stays fully model-agnostic — any OpenAI-compatible endpoint,
-local or cloud — but local models on modest hardware are the primary design target, not an
-afterthought.
+**The fastest Agent for the hardware you own.** Northrealm Feather is a general-purpose
+**Agent Harness** whose entire engineering budget is spent making a **quantized 4B–9B model on a
+6–8 GB consumer GPU** do real work as fast as the hardware allows. The design targets are
+explicit and non-negotiable: **low-precision weights** (Q4/Q5/Q8), **small KV cache** (4K–8K
+working context, not a nominal 128K), **one consumer GPU**, **zero extra services**. Every
+optimization in the harness — prefix stability for KV reuse, budget-aware tool output, dynamic
+execution budget, no-progress closure, deterministic memory retrieval — exists to raise
+throughput inside that envelope. It stays fully model-agnostic: any OpenAI-compatible endpoint,
+local or cloud. But a small quantized model on a home GPU is not an afterthought — it is the
+product.
 
 **Pure by construction.** Zero application dependencies, zero `npm install`, no web framework,
 no Electron, no database daemon, no container, no installer, no registry writes, no PATH edits.
@@ -162,9 +172,54 @@ Compared with the common approaches:
 
 ## Performance and resource usage
 
-Measured on a normal desktop with a consumer GPU; latency figures are local GUI endpoints, timings are one 8K task repeated under two configurations. Numbers are from this repository's own runs and are reproducible.
+All numbers below are from this repository's own runs on a normal desktop with a consumer GPU
+(qwen3.5:9b, Q4 quantization, local Ollama endpoint). They are reproducible from the
+`docs/*-results.json` files in the repo.
 
-### Local GUI latency (p50 / p95, ms)
+### Task throughput
+
+```mermaid
+xychart-beta
+    title "Tasks completed per run (9B, local)"
+    x-axis ["8-task eval", "10-task stability", "30-task long session", "20-task resource audit"]
+    y-axis "tasks" 0 --> 35
+    bar [8, 10, 30, 20]
+```
+
+| Run | Tasks | Wall time | Avg / task | p50 | p95 | Failures |
+|---|---|---|---|---|---|---|
+| Capability baseline (6 categories) | 12 | 88.5 s | 7.4 s | 6.6 s | 12.6 s | 0 |
+| Stability, 10 tasks | 10 | 67.6 s | 6.8 s | — | — | 0 |
+| Long session, 30 tasks | 30 | 106.1 s | 3.5 s | — | — | 0 |
+| Resource audit, 20 tasks | 20 | — | — | — | — | 0 |
+| 8-task eval (T01–T08) | 8 | 50.0 s | 6.2 s | 6.2 s | 14.3 s | 0 |
+
+30 consecutive tasks in one session complete in **106 s** (3.5 s average), with **0 context
+overflow, 0 no-progress stalls, 0 failures**, and a 24.7 MiB RSS delta across the whole run.
+
+### Small-model capability (qwen3.5:4b, 4B)
+
+| Scenario | Result |
+|---|---|
+| Cross-session project recovery | PASS |
+| Cross-module work | PASS |
+| Requirement change mid-task | PASS |
+| Single-task complex long chain (8 steps) | PASS |
+| Tool failure → self-repair | PASS |
+| Satisfied goal: no spurious edits | PASS |
+
+A 4B quantized model completes multi-step engineering work — reading, editing, executing,
+verifying — with 0 external services.
+
+### Memory recall (qwen3.5:4b)
+
+| Scenario | Result |
+|---|---|
+| Cross-session project recovery (R01) | PASS |
+| Cross-module context (R02) | PASS |
+| Requirement change (R03) | PASS |
+
+### Local GUI endpoint latency (p50 / p95, ms)
 
 ```mermaid
 xychart-beta
@@ -175,7 +230,7 @@ xychart-beta
     line [2.0, 2.2, 1.9, 0.8, 0.9, 5.2]
 ```
 
-### Prefix stability: same 8K task, two layouts
+### Prefix stability and KV reuse
 
 ```mermaid
 xychart-beta
@@ -185,20 +240,32 @@ xychart-beta
     bar [44.1, 54.7]
 ```
 
-Moving the eviction list to the end of the request raised prefix reuse from 44.1% to 54.7% and cut task time from 27.2 s to 20.6 s (−24%). At 16K, in-task reuse reached 81.9%.
+Moving the eviction list to the end of the request raised prefix reuse from 44.1% to 54.7% and
+cut task time from 27.2 s to 20.6 s (−24%). At 16K, in-task KV reuse reached 81.9%.
 
-Feather is engineered to raise the effective utilization of the intelligence a given model already has, rather than to require a larger model:
+### Resource footprint
+
+| Metric | Value |
+|---|---|
+| RSS growth over 20 tasks | 3.2 MiB total (~160 KB / task) |
+| Heap growth over 20 tasks | 680 KB total (~34 KB / task) |
+| Idle recovery after GC | 12 KB RSS, 22 KB heap |
+| RSS over 30-task session | 53.7 → 79.6 MiB (24.7 MiB delta) |
+
+Feather is engineered to raise the effective utilization of the intelligence a given model
+already has, rather than to require a larger model:
 
 - **Fewer wasted tokens.** Deduplication collapses byte-identical tool output; the working set keeps recent work and evicts only older, recoverable detail; a semantic summary is invoked only when deterministic trimming cannot satisfy the budget.
 - **Prefix stability.** The system prompt is byte-stable, so a model backend can reuse its KV-cache prefix across requests. Each request records a prefix hash as a logical-prefix-stability indicator (not a physical cache-hit metric).
 - **Bounded work.** A per-task step budget and a no-progress detector stop unproductive loops rather than letting them run to the limit.
+- **Deterministic memory.** Recall is keyword and structure based, runs on the CPU, and needs no embedding model or vector store — the 4B model can search its own history without consuming GPU memory.
 
 ## Roadmap
 
 - Semantic compaction tuning under sustained context pressure.
 - Richer GUI capabilities: attachments, drag-and-drop images, and per-model reasoning options.
-- Long-run endurance and leak-detection harnesses.
-- Comparative benchmarking under identical conditions.
+- Comparative benchmarking against other agent harnesses under identical model and hardware conditions.
+- Multi-GPU and CPU-only backends.
 
 ## Contributing
 

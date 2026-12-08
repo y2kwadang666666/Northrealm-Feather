@@ -256,7 +256,7 @@ const server = http.createServer(async (req, res) => {
         arch: process.arch,
         dataDir: DATA_DIR,
         workspace: WORKSPACE,
-        version: '0.1.0', // 与发行包版本号保持一致（见 scripts/build-release.mjs）
+        version: '0.2.0', // 与发行包版本号保持一致（见 scripts/build-release.mjs）
       });
       return;
     }
