@@ -29,15 +29,23 @@ import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-int
 import { loadProjectDoc, formatProjectDoc } from '../runtime/project-doc.mjs';
 import { createProjectMemory } from './project-memory.mjs';
 import { createMemoryStore } from './memory.mjs';
-import { estimateText } from './budget.mjs';
+import { estimateText, estimateMessages } from './budget.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 import { loadControllerFor, isKnownOllama, loadExperience, experienceKey } from '../runtime/load-control.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
+  // §NRF-WO-032 §5 保留 taskId：buildContext 的 planWorkingSet 靠 taskId 区分
+  // "当前活跃任务"与"已结束旧任务"的 user 消息，从而把旧任务历史降级为可换出
+  // （§NRF-WO-025 长会话上下文治理，避免所有历史 user 被永久保护导致窗口溢出）。
+  // 此前 toApiMessage 丢弃 taskId，使 drive 路径里所有 user 消息 taskId==null，
+  // planWorkingSet 将其全部保护，旧任务历史无法被淘汰（§5 真实淘汰失效根因）。
+  // taskId 是内部治理字段（与 __recall/__evictionManifest/attachments 同类），
+  // 发给模型时由后端忽略未知字段（OpenAI/Ollama 兼容），不改变协议语义。
   if (m.role === 'assistant') {
     const out = { role: 'assistant', content: m.content || null };
+    if (m.taskId != null) out.taskId = m.taskId;
     if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
       out.tool_calls = m.tool_calls.map((tc) => ({
         id: tc.id,
@@ -50,7 +58,9 @@ function toApiMessage(m) {
   if (m.role === 'tool') {
     return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content ?? '' };
   }
-  return { role: m.role, content: m.content ?? '' };
+  const out = { role: m.role, content: m.content ?? '' };
+  if (m.taskId != null) out.taskId = m.taskId;
+  return out;
 }
 
 /**
@@ -440,28 +450,50 @@ function extractUserRequirements(goal) {
     /不要/,              // "不要..."
     /不得/,              // "不得..."
   ];
-  const hasSignal = REQUIREMENT_SIGNALS.some((re) => re.test(text));
-  if (!hasSignal) return [];
-
-  // 变更信号：取消/改用/替换/改为
+  // 变更信号：取消/改用/替换/改为/换成——这些本身即明确的强约束变更（"取消 X""改用 Y"），
+  // 必须独立触发记录，否则"请取消 REST 改用 GraphQL"这类关键失效变更不会落盘，
+  // supersedes 失效机制根本无法触发（NRF-WO-032 §7 漏记缺陷）。
   const CHANGE_SIGNALS = [/取消/, /改用/, /替换/, /改为/, /换成/];
   const hasChange = CHANGE_SIGNALS.some((re) => re.test(text));
+  const hasSignal = REQUIREMENT_SIGNALS.some((re) => re.test(text)) || hasChange;
+  if (!hasSignal) return [];
 
-  // 标准化要求文本：去掉"要求：/请记住/记住/必须"等前缀信号词 + 尾部标点，保留方案核心。
-  // 目的：让 A 阶段落的 text 与 B 阶段 supersedes 用同一标准化规则，可精确匹配（§14）。
-  // 去尾部标点（句号/逗号/引号）确保"REST"与"REST。"标准化后一致。
-  const normalize = (s) => s
-    .replace(/^(要求|请求|请|麻烦)\s*[：:]?\s*/, '')   // 去"要求：/请"
-    .replace(/^(请)?记住\s*/, '')                       // 去"请记住"
-    .replace(/^(必须|禁止|不要|不得)\s*/, '')           // 去"必须/禁止..."
-    .replace(/[。．.，,、；;！!？?]+$/, '')             // 去尾部标点
-    .trim();
-  const reqText = (normalize(text) || text).slice(0, 200);
+  // 标准化：去掉引导词（请/麻烦/要求/请求/记住/必须/禁止/不要/不得）及其后的冒号/空格/逗号，
+  // 可多次（处理"请记住："组合），再去尾部标点。A/B 阶段用同一规则，保证 supersedes 精确匹配（§14）。
+  const normalize = (s) => {
+    let out = String(s).trim();
+    let prev = null;
+    while (prev !== out) {
+      prev = out;
+      // 优先匹配更长的复合引导词（"请记住" 在 "请" 之前），避免"请记住："只去"请"留下"记住："
+      out = out
+        .replace(/^(请记住|请|要求|请求|麻烦|记住|必须|禁止|不要|不得)\s*[：:，,、]\s*/, '') // 引导词 + 冒号/逗号
+        .replace(/^(请记住|请|要求|请求|麻烦|记住|必须|禁止|不要|不得)\s+/, '')             // 引导词 + 空格
+        .trim();
+    }
+    return out.replace(/[。．.，,、；;！!？?]+$/, '').trim(); // 去尾部标点
+  };
+
+  // 【§7 防污染】按分句切分 goal，只保留含强信号或变更信号的"要求子句"，
+  // 不把整句（含任务描述/操作细节）存成长期规范。
+  //   例："帮我实现登录页面，记住密码必须用 bcrypt" → 只存"密码必须用 bcrypt"，
+  //       不存"帮我实现登录页面"。
+  // 切分符：逗号/句号/分号/换行（中英文）。分句内任一信号命中即整句保留（信号词常与方案
+  // 在同分句内）；若所有分句都无信号（理论上不会到这，因前面 hasSignal 已判整句），回退整句。
+  const clauses = text.split(/[，。；,;\n]/).map((c) => c.trim()).filter(Boolean);
+  const picked = clauses.filter((c) =>
+    REQUIREMENT_SIGNALS.some((re) => re.test(c)) || CHANGE_SIGNALS.some((re) => re.test(c))
+  );
+  const reqText = (picked.length > 0
+    ? picked.map((c) => normalize(c)).filter(Boolean).join('；')
+    : normalize(text)
+  ).slice(0, 200);
+  if (!reqText) return [];
 
   const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const req = {
     scope: 'project',
-    text: reqText, // 标准化后的要求文本
+    text: reqText, // 标准化后的要求文本（仅要求子句，不含任务描述）
     source: '用户',
     ts,
   };
@@ -873,9 +905,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       if (wantRecall) {
         try {
           const mem = createMemoryStore(config.dataDir);
-          // 预算：用 buildContext 返回的 available（窗口 - system - tools - goal - 已占历史 - 输出预留 - 安全余量），
-          // 取 30% 作召回上限（保守，§12 动态分配不固定比例只作上限）
-          const avail = built.budget?.available ?? 0;
+          // 预算：召回是"额外注入"的历史参考，占用历史预算里尚未使用的剩余部分。
+          //   available = buildContext 动态预算（窗口 - system - tools - goal - 输出预留 - 安全余量），
+          //     即当前请求还可容纳的总空间；取 30% 作召回上限（保守，§12 动态分配只作上限）。
+          //   注：WO-028 §10 此处原用 estimateMessages 但未导入（ReferenceError），导致整个召回
+          //       注入块每次抛异常被外层 catch 吞掉——主动召回从未真正生效（NRF-WO-031 R04
+          //       proactiveRecalls=0 的根因）。本轮补齐 import 后该路径才真实可用。
+          const avail = Number(built.budget?.available ?? 0);
           const budgetTokens = Math.max(0, Math.floor(avail * 0.3));
           const rec = mem.recallCandidates({ query: goal, budgetTokens, limit: 4 });
           if (rec.found && rec.text) {
