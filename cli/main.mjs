@@ -236,6 +236,12 @@ function buildRunConfig(cfg, workspace) {
     maxSteps: cfg.maxSteps,
     timeoutMs: cfg.timeoutMs,
     workspace,
+    // 【§NRF-WO-032 §8 CLI 记忆接线】把 dataDir 传入 runTask config，使真实聊天路径触发
+    // 运行期记忆能力（drive 内 recordTaskMemoryEnd 的归档/索引、主动召回 recallCandidates
+    // 都依赖 config.dataDir）。此前 buildRunConfig 不带 dataDir，导致 CLI 真实运行中
+    // 日期归档/月度索引/Harness 主动召回全部不触发（"灵羽必须记得走过的路"在真实路径断裂），
+    // 只有 search_memory 工具（独立 dataDir 注册）与项目记忆（靠 workspace）生效。
+    dataDir: cfg.dataDir,
     apiKey: cfg.apiKey,
     commandPolicy,
     // 用户个性化指令：传入 drive，追加到系统提示末尾

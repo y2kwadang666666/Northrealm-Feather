@@ -816,6 +816,9 @@ const server = http.createServer(async (req, res) => {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            // 【§NRF-WO-032 §8 GUI 记忆接线】传 dataDir 使 GUI 真实聊天路径触发
+            // 归档/索引/主动召回（drive 内这些能力依赖 config.dataDir）。
+            dataDir: DATA_DIR,
             persona: config.persona || '',
           },
           onEvent: (e) => {
@@ -911,6 +914,8 @@ const server = http.createServer(async (req, res) => {
               contextWindow: cfg.contextWindow,
               timeoutMs: cfg.timeoutMs || 120000,
               workspace: createWorkspaceGuard(WORKSPACE),
+              // 【§NRF-WO-032 §8 GUI 记忆接线】resume 同样传 dataDir（保持一致）
+              dataDir: DATA_DIR,
               apiKey: cfg.apiKey,
               persona: cfg.persona || '',
             },
@@ -1435,6 +1440,8 @@ async function autoResumeWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            // 【§NRF-WO-032 §8 GUI 记忆接线】自动恢复路径同样传 dataDir
+            dataDir: DATA_DIR,
             persona: config.persona || '',
           },
         onEvent: (e) => broadcastModelEvent(e),
@@ -1498,6 +1505,8 @@ async function startupRecoverWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
+            // 【§NRF-WO-032 §8 GUI 记忆接线】启动恢复路径同样传 dataDir
+            dataDir: DATA_DIR,
             persona: config.persona || '',
           },
           onEvent: (e) => broadcastModelEvent(e),
