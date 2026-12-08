@@ -24,9 +24,18 @@
 | 项目 | 值 | 来源 |
 |---|---|---|
 | 20 任务连续（9B） | RSS +3268KB / heap +680KB / external +2KB（30s 空闲无继续增长） | `docs/resource-audit-results.json` |
-| 60 分钟同进程（9B） | 运行中（L02） | `docs/stability-qwen3.5_9b-60min.json`（完成后） |
+| 60 分钟同进程（9B，L02 原始） | 368 任务，进程稳定（RSS 52→100MB 无泄漏趋势）；253 context 溢出 + 49 无进展 | `docs/stability-qwen3.5_9b-60min.json` |
+| 长会话治理修复后 30 任务（9B） | 100% 成功，0 context 溢出，RSS Δ24.69MiB | `docs/long-session-qwen3.5_9b-30tasks.json` |
 
-注：20 任务 100 秒级属短周期，RSS 变化是当前样本观测，不作"无泄漏"绝对结论。60 分钟/4 小时完成后才报告长期稳定。
+注：L02 原始 60 分钟暴露长会话上下文治理缺陷（旧任务 user 全部永久保护→溢出），已修复（activeTaskId 治理）。修复后 30 递增任务 100% 成功。60 分钟/4 小时长周期复验待执行。
+
+### 1.4 工具能力补偿（NRF-WO-025）
+| 模型 | 数据处理 C01-C05（程序复算） | 真实工具恢复 R03 | 已满足目标 |
+|---|---|---|---|
+| qwen3.5:9b | 5/5 PASS | PASS（测试失败→修复） | PASS（不乱改已满足文件） |
+| qwen3.5:4b | 5/5 PASS | PASS | PASS |
+
+来源：`docs/capability-compensation-results.json`、`docs/recovery-real-results.json`。注：小模型（含 4B）可通过 execute_command 工具运行 Node 程序完成精确数据处理（CSV 分组/JSON 转换/文件哈希/精确计算），推翻"精确计算=模型能力边界"假设。
 
 ## 2. 不允许公开的错误结论（§19.2）
 
