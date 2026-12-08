@@ -413,6 +413,77 @@ function makeCompactor(session, config) {
  * @param {string} reason 终止原因（用于记录真实失败位置）
  * @param {object} [env] { session, config } 用于长期记忆自动归档（§10.1）
  */
+/**
+ * §NRF-WO-031 §4 用户要求确定性提取（补齐生产路径接线）。
+ * 【背景】WO-030 实现了 recordUserRequirements + supersedes 机制，但 loop.mjs 调用
+ *   recordTaskEnd 时从不传 userRequirements → 生产任务结束时"用户要求"段从不落盘。
+ *   本函数从 goal 文本用确定性启发式提取显式用户要求，补齐生产路径。
+ * 【设计边界】
+ *   - 只提取**显式**强要求信号（要求/请记住/记住/必须/禁止/不要/取消/改用/替换/改用），
+ *     普通任务描述不提取（避免把每个 goal 都当永久要求）。
+ *   - 提取 kind='user_requirement'（默认），不提取模型建议（§5.6 防污染）。
+ *   - 若 goal 含"取消/改用/替换"且引用了旧方案关键词，设置 supersedes（§14 失效语义）。
+ *   - 纯 CPU 确定性判断，不调模型，不增加请求负载。
+ * @param {string} goal 任务目标文本
+ * @returns {Array<{scope, text, source, ts, supersedes?}>} 提取的用户要求（可能为空）
+ */
+function extractUserRequirements(goal) {
+  if (typeof goal !== 'string' || !goal.trim()) return [];
+  const text = goal.trim();
+  // 强要求信号：命中任一才视为"用户明确要求"
+  const REQUIREMENT_SIGNALS = [
+    /要求[：:：]/,        // "要求：xxx"
+    /请记住/,            // "请记住..."
+    /记住/,              // "记住..."
+    /必须/,              // "必须..."
+    /禁止/,              // "禁止..."
+    /不要/,              // "不要..."
+    /不得/,              // "不得..."
+  ];
+  const hasSignal = REQUIREMENT_SIGNALS.some((re) => re.test(text));
+  if (!hasSignal) return [];
+
+  // 变更信号：取消/改用/替换/改为
+  const CHANGE_SIGNALS = [/取消/, /改用/, /替换/, /改为/, /换成/];
+  const hasChange = CHANGE_SIGNALS.some((re) => re.test(text));
+
+  // 标准化要求文本：去掉"要求：/请记住/记住/必须"等前缀信号词 + 尾部标点，保留方案核心。
+  // 目的：让 A 阶段落的 text 与 B 阶段 supersedes 用同一标准化规则，可精确匹配（§14）。
+  // 去尾部标点（句号/逗号/引号）确保"REST"与"REST。"标准化后一致。
+  const normalize = (s) => s
+    .replace(/^(要求|请求|请|麻烦)\s*[：:]?\s*/, '')   // 去"要求：/请"
+    .replace(/^(请)?记住\s*/, '')                       // 去"请记住"
+    .replace(/^(必须|禁止|不要|不得)\s*/, '')           // 去"必须/禁止..."
+    .replace(/[。．.，,、；;！!？?]+$/, '')             // 去尾部标点
+    .trim();
+  const reqText = (normalize(text) || text).slice(0, 200);
+
+  const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const req = {
+    scope: 'project',
+    text: reqText, // 标准化后的要求文本
+    source: '用户',
+    ts,
+  };
+  // 若有变更信号，提取被替换/取消的旧方案作 supersedes（同样标准化，保证精确匹配）
+  if (hasChange) {
+    // "替换 X"（X 是被替换的旧方案，到逗号/句号/行尾为止）
+    // 兼容"替换 X 为/成/到 Y"与"替换 X"两种句式
+    const mReplace = text.match(/替换\s*([^，。,\n]{2,60})/);
+    // "取消 X"（X 是被取消的旧方案）
+    const mCancel = text.match(/取消\s*([^，。,\n]{2,60})/);
+    // 优先取 mReplace；若 mReplace 捕获到的是"X 为/成/到 Y"整句，需截到"为/成/到"前
+    let rawOld = mReplace ? mReplace[1] : (mCancel ? mCancel[1] : null);
+    if (rawOld) {
+      // 若捕获文本含"为/成/到"（即"替换 X 为 Y"），取"为/成/到"前的 X 作旧方案
+      const mTo = rawOld.match(/^([^为成到]{2,60})\s*(?:为|成|到)/);
+      if (mTo) rawOld = mTo[1];
+      req.supersedes = (normalize(rawOld) || rawOld).slice(0, 200);
+    }
+  }
+  return [req];
+}
+
 function recordTaskMemoryEnd(task, reason, env = {}) {
   // §NRF-WO-028 §15.1 正确幂等语义（修复 WO-027 布尔一刀切缺陷）：
   // WO-027 用 `if (task._memoryRecorded) return` 一刀切，导致 RUNNING→WAITING→RUNNING→COMPLETED
@@ -467,6 +538,8 @@ function recordTaskMemoryEnd(task, reason, env = {}) {
       failedAt: inProgress ? (reason || task.stopReason || '') : '',
       stepsDone: inProgress ? (task.stepIndex || 0) : 0,
       modules: task._projectMemory.modules,
+      // §NRF-WO-031 §4 补齐生产路径：从 goal 确定性提取显式用户要求（含 supersedes 失效语义）
+      userRequirements: extractUserRequirements(task.goal),
     }, { ts: new Date().toISOString() });
     if (isTerminal) task._memoryRecordedTerminal = true;
     else task._memoryRecorded = true;
@@ -569,10 +642,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         }
         if (finalText.trim()) {
           systemPrompt += `\n\n${finalText}`;
-          // 记录到 task 供任务结束时写回（modules = 显式指定或索引里已知模块）
-          task._projectMemory = { pm, modules: relevant.length ? relevant : pm.listModules() };
         }
       }
+      // §NRF-WO-031 §4 补齐：即使项目记忆为空（首次运行），也创建 _projectMemory，
+      // 让首次用户要求能落盘（修复"空记忆时 _projectMemory 不初始化 → 要求从不写回"缺口）。
+      task._projectMemory = { pm, modules: relevant.length ? relevant : pm.listModules() };
       // §NRF-WO-026 §12.4：无论项目记忆是否存在，都提示模型用 search_memory 检索长期经历记忆
       // （9B/4B 小模型不会自发检索，需明确指令；§7.1 检索流程）
       systemPrompt += `\nMemory retrieval: when the user references the past, prior decisions, project history, or asks "what did we do before", call the search_memory tool (kind="all") to retrieve long-term memory before answering. Do not invent history.`;
