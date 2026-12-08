@@ -1,0 +1,41 @@
+{
+  "model": "qwen3.5:4b",
+  "base": "http://127.0.0.1:11434/v1",
+  "results": {
+    "C01": {
+      "pass": true,
+      "detail": "{\"engAvg\":110000,\"topSalary\":120000,\"topName\":\"Carol\",\"deptCount\":3}",
+      "cliCode": 0
+    },
+    "C02": {
+      "pass": true,
+      "detail": "{\"Eng\":{\"count\":3,\"total\":330000},\"Sales\":{\"count\":2,\"total\":170000},\"HR\":{\"count\":1,\"total\":70000}}"
+    },
+    "C03": {
+      "pass": true,
+      "detail": "[{\"id\":2,\"name\":\"B\",\"tags\":[\"y\"],\"tagCount\":1},{\"id\":3,\"name\":\"C\",\"tags\":[],\"tagCount\":0}]"
+    },
+    "C04": {
+      "pass": true,
+      "detail": "dup1.txt\ndup2.txt"
+    },
+    "C05": {
+      "pass": true,
+      "detail": "got=26666664 expected=26666664"
+    }
+  },
+  "log": [
+    "[05:30:12] NRF-WO-025 数据处理工具补偿 model=qwen3.5:4b base=http://127.0.0.1:11434/v1",
+    "[05:30:12] === C01 精确数值计算 ===",
+    "[05:30:25] C01 CLI code=0 输出尾: ath\":\"result.json\",\"content\":\"{\\n  \\\"engAvg\\\": 110000,\\n  \\\"topSalary\\\": 120000,\\n  \\\"topName\\\": \\\"Carol\\\",\\n  \\\"deptCount\\\": 3\\n}\\n\"} \u001b[32m← 结果 COMPLETED 用时 2ms\u001b[0m  \u001b[90m[第 6 步]\u001b[0m   \u001b[32m=== 状态 已完成 · 步数=6 · 停止原因=completed ===\u001b[0m 会话: 20261208-133012-b5vjig 日志: feather log 20261208-133012-b5vjig ",
+    "[05:30:25] C01 PASS {\"engAvg\":110000,\"topSalary\":120000,\"topName\":\"Carol\",\"deptCount\":3}",
+    "[05:30:25] === C02 CSV 分组统计 ===",
+    "[05:30:30] C02 PASS {\"Eng\":{\"count\":3,\"total\":330000},\"Sales\":{\"count\":2,\"total\":170000},\"HR\":{\"count\":1,\"total\":70000}}",
+    "[05:30:30] === C03 JSON 结构转换 ===",
+    "[05:30:35] C03 PASS [{\"id\":2,\"name\":\"B\",\"tags\":[\"y\"],\"tagCount\":1},{\"id\":3,\"name\":\"C\",\"tags\":[],\"tagCount\":0}]",
+    "[05:30:35] === C04 文件哈希重复识别 ===",
+    "[05:30:50] C04 PASS dup1.txt\ndup2.txt",
+    "[05:30:50] === C05 精确数值计算 ===",
+    "[05:30:54] C05 PASS got=26666664 expected=26666664"
+  ]
+}
