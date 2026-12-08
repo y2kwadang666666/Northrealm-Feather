@@ -1,6 +1,6 @@
 {
   "name": "northrealm-feather",
-  "version": "0.4.0-dev",
+  "version": "0.5.0",
   "description": "Northrealm Feather — a general-purpose, resource-friendly open-source Agent Harness. Let your ideas take flight.",
   "type": "module",
   "license": "Apache-2.0",

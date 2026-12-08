@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.4.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.5.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -66,6 +66,9 @@
 - **零依赖。** 一个内置 Node.js 运行时加纯 JavaScript，无框架、无数据库。
 - **跨会话记忆。** 按日期归档的历史和项目笔记存在磁盘上，与上下文大小无关。
 - **兼容任意模型。** 任何 OpenAI 兼容端点，本地或云端，无厂商锁定。
+- **保护你的模型服务。** 灵羽把模型后端视为绝不能弄挂的外部能力。它识别每个后端的画像（Ollama / llama.cpp / vLLM / 云端 / 未知）并据此调节请求强度；它拒绝启动、停止、重启、杀死或改配任何模型服务——这个决定权属于用户。命令策略在执行前拦截模型服务生命周期操作，而普通推理和模型查询照常放行。
+- **保护你的环境。** 负载按后端节流：Ollama 从保守档起步，llama.cpp 跑中等档，vLLM 走高吞吐档，未知后端从保守档起步。降档要快，升档要慢且经观察；每个后端的运行经验持久化到一个小文件，进程重启后从谨慎姿态继续，而不是忘记刚观察到的异常。
+- **不偏离你的项目目标。** 项目约束放在系统提示（永久保护层，绝不被淘汰）和磁盘上（被取代的要求标记失效而非删除）。即使灌入 1 万条历史消息，项目目标依然保留——约束靠架构保护，不靠模型"记住"。
 
 **为你手上的硬件打造的 Agent 底座。** 北境灵羽是一个通用的 **本地 AI Agent 底座**，全部
 工程预算都花在让 **6–8 GB 消费级显卡上的量化 4B–9B 模型**尽可能快地完成真实工作上。核心
@@ -252,6 +255,62 @@ xychart-beta
 | 20 任务堆增长 | 共 680 KB（~34 KB/任务） |
 | 空闲后 GC 回收 | RSS 12 KB，堆 22 KB |
 | 30 任务会话 RSS | 53.7 → 79.6 MiB（24.7 MiB 增量） |
+
+### 多后端验收（v0.5.0）
+
+灵羽用自身 `chatStream` 链路（非裸 HTTP）实测了四个本地后端，每项都跑通：模型发现、画像识别、
+真实问答、工具调用、流式输出与健康检测。四后端全部通过，0 异常。
+
+| 后端 | 端点 | 模型 | 识别画像 | 问答 | 工具调用 | 健康 |
+|---|---|---|---|---|---|---|
+| Ollama | :11434 | qwen3.5:9b | ollama / 保守 | 4 / 1624 ms | get_weather / 1121 ms | 207 ms |
+| vLLM | :8085 | qwen38-27b | vllm / 高吞吐 | 4 / 317 ms | get_weather / 527 ms | 22 ms |
+| llama.cpp（MTP） | :8084 | bonsai25-mtp（27.3B，PQ2_0，240K 上下文） | llama-cpp / 中等 | 4 / 648 ms | get_weather / 607 ms | 75 ms |
+| llama.cpp（MoE） | :8080 | QWEN4 256K（MoE 8070 专家） | llama-cpp / 中等 | 4 / 1768 ms | get_weather / 4559 ms | 11 ms |
+
+MoE 后端冷启动首请求最慢（专家加载到显存），缓存后达到 111–127 tok/s；vLLM 最稳定
+（连续三次 108 / 115 / 115 ms，波动约 7 ms）。
+
+### 端到端 Agent 延迟（MoE 后端，v0.5.0）
+
+五个代表性任务，每个跑两次（R1 = 冷启动，R2 = 热缓存），走完整 AgentLoop
+（构建上下文 → 调用模型 → 执行工具 → 验证）：
+
+| 任务 | R1 总耗时 | R2 总耗时 | R2 TTFT | R2 tok/s | 结果 |
+|---|---|---|---|---|---|
+| 简单问答 | 163 ms | 46 ms | 30 ms | 43.5 | PASS |
+| 推理题 | 851 ms | 57 ms | 34 ms | 35.1 | PASS |
+| 代码生成 | 1178 ms | 161 ms | 27 ms | 111.8 | PASS |
+| 工具调用 | 1711 ms | 241 ms | 25 ms | 112.0 | PASS |
+| 长文输出（107 tok） | 2729 ms | 846 ms | 24 ms | 126.5 | PASS |
+
+10 / 10 全部成功；平均总耗时 798 ms，平均 TTFT 338 ms，聚合吞吐 40.5 tok/s。
+热缓存 TTFT 全部低于 35 ms，说明灵羽自身链路开销（流式、负载控制、工具收敛）相对模型
+推理时间可忽略。
+
+### 记忆不偏移（v0.5.0）
+
+项目目标放在两处淘汰层不会碰的地方：系统提示（永久保护层）和磁盘项目库（被取代的要求
+标记失效而非删除）。上下文构建压力测试证实这一保证：
+
+| 历史中的旧任务消息数 | 构建耗时 | 最终请求 | 淘汰量 | 项目目标保留 |
+|---|---|---|---|---|
+| 500 | 40 ms | 484 tok | 63K tok | 是 |
+| 1,000 | 59 ms | 485 tok | 127K tok | 是 |
+| 5,000 | 182 ms | 505 tok | 675K tok | 是 |
+| 10,000 | 354 ms | 507 tok | 1.36M tok | 是 |
+
+灌入 10,000 条历史消息后，发出的请求仍然只有约 507 token，项目约束完好无损——模型根本
+不需要"记住"目标，因为目标住在受保护层，而不是消息历史里。需求变更会把旧条目在磁盘上
+标记失效（下次读取不会复活），模型的反对建议也绝不会被升级为用户正式要求。31 项确定性
+测试覆盖这些路径；388 / 388 全部通过。
+
+### 模型服务自我保护（v0.5.0）
+
+灵羽从后端名称、端口和上报元数据识别画像，再施加匹配的负载策略。推理请求和模型查询始终
+放行；模型服务生命周期操作（启动 / 停止 / 重启 / 杀进程 / 改配，跨 shell、PowerShell 与
+服务命令）在执行前被拒绝。这是一个有限的命令解析边界，不是 OS 沙箱——真正的保证是灵羽
+没有任何会启动或停止模型服务的代码路径，因此它不会弄挂承载自己的那个模型。
 
 灵羽的设计目标是提高给定模型已有智能的**实际利用效率**，而不是要求更大的模型：
 

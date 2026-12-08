@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.4.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.5.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -68,6 +68,9 @@ seconds — not minutes.
 - **Zero dependencies.** One bundled Node.js runtime, plain JavaScript, no framework or database.
 - **Remembers across sessions.** Dated history and project notes live on disk, independent of context size.
 - **Works with any model.** Any OpenAI-compatible endpoint, local or cloud; no vendor lock-in.
+- **Protects your model service.** Feather treats the model backend as an external capability it must never take down. It detects each backend's profile (Ollama / llama.cpp / vLLM / cloud / unknown) and adapts request intensity to it; it refuses to start, stop, restart, kill, or reconfigure a model service — that decision belongs to the user. A command policy rejects model-service lifecycle operations before they run, while ordinary inference and model queries pass through.
+- **Protects your environment.** Load is paced per backend: Ollama starts conservative, llama.cpp runs moderate, vLLM uses high throughput, unknown backends start conservative. Demotion is fast, promotion is slow and observed; per-backend operating experience persists to a small local file, so a restart resumes cautiously instead of forgetting.
+- **Never drifts from your project's goals.** Project constraints live in the system prompt (a permanent, never-evicted layer) and on disk (superseded requirements are marked invalid, not deleted). Even after 10,000 messages of history, project goals are retained — constraints are protected by architecture, not by the model's memory.
 
 **The Agent foundation for the hardware you own.** Northrealm Feather is a general-purpose
 **local AI Agent foundation** whose entire engineering budget is spent making a **quantized
@@ -260,6 +263,70 @@ cut task time from 27.2 s to 20.6 s (−24%). At 16K, in-task KV reuse reached 8
 | Heap growth over 20 tasks | 680 KB total (~34 KB / task) |
 | Idle recovery after GC | 12 KB RSS, 22 KB heap |
 | RSS over 30-task session | 53.7 → 79.6 MiB (24.7 MiB delta) |
+
+### Multi-backend acceptance (v0.5.0)
+
+The harness was exercised against four local backends, each through Feather's own
+`chatStream` path (not raw HTTP): model discovery, profile detection, a real question,
+a tool call, streaming, and a health check. All four passed with 0 anomalies.
+
+| Backend | Endpoint | Model | Detected profile | Q&A | Tool call | Health |
+|---|---|---|---|---|---|---|
+| Ollama | :11434 | qwen3.5:9b | ollama / conservative | 4 / 1624 ms | get_weather / 1121 ms | 207 ms |
+| vLLM | :8085 | qwen38-27b | vllm / high-throughput | 4 / 317 ms | get_weather / 527 ms | 22 ms |
+| llama.cpp (MTP) | :8084 | bonsai25-mtp (27.3B, PQ2_0, 240K ctx) | llama-cpp / moderate | 4 / 648 ms | get_weather / 607 ms | 75 ms |
+| llama.cpp (MoE) | :8080 | QWEN4 256K (MoE 8070 experts) | llama-cpp / moderate | 4 / 1768 ms | get_weather / 4559 ms | 11 ms |
+
+The MoE backend is the slowest on a cold first request (experts load into VRAM) but reaches
+111–127 tok/s once cached; vLLM is the most stable (108 / 115 / 115 ms across three
+consecutive requests, ~7 ms spread).
+
+### End-to-end agent latency (MoE backend, v0.5.0)
+
+Five representative tasks, run twice each (R1 = cold, R2 = warm cache) through the full
+AgentLoop (context build → model call → tool execution → verification):
+
+| Task | R1 total | R2 total | R2 TTFT | R2 tok/s | Result |
+|---|---|---|---|---|---|
+| Simple question | 163 ms | 46 ms | 30 ms | 43.5 | PASS |
+| Reasoning | 851 ms | 57 ms | 34 ms | 35.1 | PASS |
+| Code generation | 1178 ms | 161 ms | 27 ms | 111.8 | PASS |
+| Tool call | 1711 ms | 241 ms | 25 ms | 112.0 | PASS |
+| Long output (107 tok) | 2729 ms | 846 ms | 24 ms | 126.5 | PASS |
+
+10 / 10 succeeded; average total 798 ms, average TTFT 338 ms, aggregate 40.5 tok/s.
+The warm-cache TTFT stays under 35 ms, so the harness overhead (streaming, load control,
+tool convergence) is negligible against model time.
+
+### Memory does not drift (v0.5.0)
+
+Project goals are kept in two places the eviction layer never touches: the system prompt
+(permanent) and the on-disk project store (superseded requirements are marked invalid, not
+deleted). A context-builder stress test confirms the guarantee:
+
+| Old-task messages in history | Build time | Final request | Evicted | Project goal retained |
+|---|---|---|---|---|
+| 500 | 40 ms | 484 tok | 63K tok | yes |
+| 1,000 | 59 ms | 485 tok | 127K tok | yes |
+| 5,000 | 182 ms | 505 tok | 675K tok | yes |
+| 10,000 | 354 ms | 507 tok | 1.36M tok | yes |
+
+After 10,000 messages of history, the outgoing request is still ~507 tokens and the project
+constraints are intact — the model is never asked to "remember" the goal, because the goal
+lives in the protected layer, not in the message history. A requirement change invalidates
+the old entry on disk (it does not come back on the next read), and a model's counter-
+suggestion is never promoted to a recorded user requirement. 31 deterministic tests cover
+these paths; 388 / 388 pass.
+
+### Model-service self-protection (v0.5.0)
+
+Feather detects each backend's profile from its name, port, and reported metadata, then
+applies the matching load policy. Inference requests and model queries always pass;
+model-service lifecycle operations (start / stop / restart / kill / reconfigure, across
+shell, PowerShell, and service commands) are denied before execution. This is a finite
+command-parsing boundary, not an OS sandbox — the real guarantee is that Feather has no
+code path that starts or stops a model service, so it cannot take the model that powers it
+down.
 
 Feather is engineered to raise the effective utilization of the intelligence a given model
 already has, rather than to require a larger model:
