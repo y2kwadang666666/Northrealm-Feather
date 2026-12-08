@@ -155,7 +155,7 @@ export function registerTerminalTools(registry) {
   registry.register({
     name: 'execute_command',
     description:
-      '执行终端命令并返回退出码与输出。用于运行测试、构建、git 等。无操作系统级沙箱，仅限工作空间目录内执行。',
+      '执行任意终端命令并返回退出码与输出。可用于运行测试、构建、git，以及运行 node/python 等脚本进行计算、数据处理、文件转换（如 node -e "..." 执行表达式或脚本文件）。无操作系统级沙箱，仅限工作空间目录内执行。',
     parameters: {
       type: 'object',
       properties: {
