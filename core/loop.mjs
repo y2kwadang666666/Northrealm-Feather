@@ -32,6 +32,7 @@ import { createMemoryStore } from './memory.mjs';
 import { estimateText } from './budget.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
+import { loadControllerFor, isKnownOllama, loadExperience, experienceKey } from '../runtime/load-control.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -50,6 +51,34 @@ function toApiMessage(m) {
     return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content ?? '' };
   }
   return { role: m.role, content: m.content ?? '' };
+}
+
+/**
+ * §NRF-WO-029 §9/§10 获取后端的自适应负载控制器（统一入口）。
+ * 【做什么】按 baseURL+modelId 取共享 LoadController；Ollama 后端采用保守初始策略（§9）。
+ * 【为什么存在】负载控制必须在统一请求入口生效（§11），主循环与摘要生成都经过这里，
+ *   避免某个辅助请求（如摘要）绕过保护。
+ * 【如何实现】
+ *  - isKnownOllama(baseURL, name) 识别 Ollama（端口特征 + 用户配置 name 双重确认，§9.1）
+ *  - loadExperience(dataDir) 读取持久化运行经验（§10.3 恢复后从保守档继续）
+ *  - loadControllerFor() 按 key 全局共享同一控制器（§11 同后端统一节奏，无需 per-task 缓存）
+ * 【与谁关联】被 drive() 主循环与摘要生成调用，作为 chatStreamWithRetry 的 load 参数。
+ * 【不可破坏的约定】
+ *  - 不修改 TaskState（档位≠任务状态，§8）。
+ *  - 经验文件损坏/缺失时回退保守初始策略，不崩溃。
+ *  - 经验只加载一次（控制器首次创建时），后续调用复用同一实例不重复读盘。
+ * @param {object} config 运行配置（含 model/dataDir）
+ * @param {object} session 会话
+ * @returns {import('../runtime/load-control.mjs').LoadController|null}
+ */
+function getLoadController(config, session) {
+  const baseURL = session?.meta?.model?.baseURL ?? config?.model?.baseURL ?? config?.baseURL ?? '';
+  const modelId = session?.meta?.model?.model ?? config?.model?.model ?? config?.modelId ?? '';
+  if (!baseURL) return null;
+  const consultConservative = isKnownOllama(baseURL, config?.model?.name ?? config?.modelName);
+  // 经验只在控制器首次创建时加载（loadControllerFor 缓存命中则不重复读盘，§10.3）
+  const experience = loadExperience(config?.dataDir);
+  return loadControllerFor(baseURL, modelId, { consultConservative, experience, dataDir: config?.dataDir });
 }
 
 /**
@@ -342,6 +371,8 @@ function makeCompactor(session, config) {
 
  // 非流式调用当前模型生成摘要（复用 gateway 的底层请求能力）
       const { chatStreamWithRetry } = await import('../models/gateway.mjs');
+      // §11 摘要生成也走统一负载保护（不绕过节流），避免辅助请求额外压低后端
+      const load = getLoadController(config, session);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), Math.min(config.timeoutMs ?? 60000, 60000));
       try {
@@ -357,7 +388,7 @@ function makeCompactor(session, config) {
             timeoutMs: Math.min(config.timeoutMs ?? 60000, 60000),
             signal: ctrl.signal,
           },
-          { maxRetries: 1 },
+          { maxRetries: 1, load },
         );
         return resp.content ?? '';
       } finally {
@@ -821,6 +852,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         prefixHash: pHash,
       });
 
+      // §NRF-WO-029 §11 主循环推理请求走统一自适应负载保护
+      const load = getLoadController(config, session);
+      // 档位变化时发事件，供 GUI 状态栏展示（§22 不显示无法观测的物理资源）
+      if (load) emit('load.tier', { taskId: task.id, step, tier: load.tier, intervalMs: load.requestIntervalMs });
       let resp;
       try {
         resp = await chatStreamWithRetry(
@@ -841,6 +876,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           },
           {
             maxRetries: 1,
+            load,
             onRetry: (r) => emit('model.retry', { taskId: task.id, step, reqId, ...r }),
           },
         );

@@ -14,6 +14,7 @@
  */
 
 import { FeatherError, ErrorCode, TokenSource } from '../core/contracts.mjs';
+import { LoadController } from '../runtime/load-control.mjs';
 
 /** 内部工具定义 → OpenAI tools 载荷 */
 export function toOpenAITools(defs) {
@@ -376,16 +377,34 @@ export function isRetryableCode(code, detail) {
 }
 
 /**
- * 带有限重试的包装：只对"可重试"错误重试，不对 4xx / 取消 / 参数错误重试。
+ * 带有限重试 + 自适应负载节流的包装。
  * 【请求冻结】重试直接复用同一个 opts（含不可变的 messages）——不重建上下文、不重新组装请求。
- * 【退避】优先尊重后端 Retry-After；否则 300ms × attempt。
+ * 【错误退避】优先尊重后端 Retry-After；否则 300ms × attempt。
+ * 【自适应负载（§NRF-WO-029）】若传入 load（LoadController），每次请求前按其当前档位节流，
+ *   请求成功 → load.recordSuccess()（缓慢升档），服务级异常 → load.recordFailure()（快速降档）。
+ *   节流等待可被 opts.signal 取消（用户停止不阻塞，§12.1）。
+ *   不传 load 时行为与原先完全一致（向后兼容，零新增开销）。
+ * @param {object} opts chatStream 参数
+ * @param {object} [r]
+ * @param {number} [r.maxRetries=1]
+ * @param {(r:{attempt:number,code:string,message:string,waitMs:number})=>void} [r.onRetry]
+ * @param {import('../runtime/load-control.mjs').LoadController} [r.load] 自适应负载控制器
  */
-export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}) {
+export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry, load } = {}) {
   let attempt = 0;
   while (true) {
+    // 【负载保护（§11）】请求前节流：当前档位要求间隔时，等待到允许时刻（可取消）
     try {
-      return await chatStream(opts);
+      await load?.throttle(opts.signal);
+      const result = await chatStream(opts);
+      // 成功 → 记录稳定性证据（连续成功累积，达阈值才缓慢升档，§7.2）
+      if (load) load.recordSuccess(result.durationMs ?? 0);
+      return result;
     } catch (e) {
+      // 服务级异常（不可达/超时/流中断/5xx）→ 降档；其他错误不降档（§7.3/L08/L09）
+      if (load && LoadController.isServiceAnomaly(e.code, e.detail)) {
+        load.recordFailure(e.code);
+      }
       if (!isRetryableCode(e.code, e.detail) || attempt >= maxRetries) throw e;
       attempt += 1;
       const waitMs = Number(e.detail?.retryAfter) > 0
@@ -393,7 +412,7 @@ export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry } = {}
         : 300 * attempt;
       onRetry?.({ attempt, code: e.code, message: e.message, waitMs, status: e.detail?.status });
       await new Promise((r) => setTimeout(r, waitMs));
- // 取消必须能打断退避等待，否则用户点了停止还要等几秒
+      // 取消必须能打断退避等待，否则用户点了停止还要等几秒
       if (opts.signal?.aborted) throw new FeatherError(ErrorCode.CANCELLED, '重试等待期间被取消');
     }
   }

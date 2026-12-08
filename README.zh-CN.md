@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.2.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.3.0--dev%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -85,6 +85,7 @@
 - **注意力控制**：每次模型请求都经过统一的上下文构建器，执行 Token 预算、保护用户目标与约束、折叠重复的工具输出；只有在确定性裁剪无法满足预算时，才回退到语义摘要。
 - **可靠执行**：七态任务模型、副作用安全恢复（未结算的工具调用绝不盲目重放）、取消时终止子进程树、命令策略在运行前拒绝危险命令。
 - **模型服务韧性**：灵羽把模型服务视为可来可去的外部能力。本地模型服务短暂离线时，运行中的任务进入等待状态而非失败；服务以有限退避重新探测，恢复后任务自动继续。连接失败不会拖垮整个程序。
+- **自适应负载控制**：在"可用/不可用"之外，灵羽还管理**持续工作强度**。每个后端一个负载控制器，分三档——正常、保守、低负载——在唯一的模型请求入口施加请求节流。降档要快（持续异常立即降档），升档要慢（需要连续多次稳定成功并经过观察窗口，一次快速恢复不会立刻回到满强度）。识别出的 Ollama 后端默认从保守档起步。控制器把少量后端运行经验（当前档位、近期异常、观察到的稳定间隔）持久化到本地文件，因此进程重启后从保守姿态继续，而不是忘记刚刚观察到的异常。节流等待始终可中断：用户可在冷却期间随时停止或取消任务。整体保持轻量——几个档位、几个客观计数器、一个小文件；没有调度平台、没有常驻监控模型、没有数据库。
 - **网页聊天界面**：内置聊天 GUI（Node HTTP + 服务端事件流），提供会话管理、流式响应、实时工具状态、文件工作区与 Markdown 阅读、模型连接状态与深浅色主题——无 Electron、无框架、无登录。
 - **多模型配置**：可配置多个模型端点并在运行时切换。当前模型、连接状态与能力在 CLI 与 GUI 间共享。
 - **会话持久化**：会话以追加式事件日志存储；任务中断后可恢复，已完成的工作得以保留。
