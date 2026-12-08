@@ -22,6 +22,7 @@ import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
+import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool } from '../core/task.mjs';
@@ -156,7 +157,7 @@ function requireModel(cfg, t) {
 }
 
 /** 构建一次运行所需的全部组件 */
-function bootstrap(cfg) {
+async function bootstrap(cfg) {
   const workspace = createWorkspaceGuard(cfg.workspace);
   const store = createSessionStore(cfg.dataDir);
 
@@ -168,6 +169,19 @@ function bootstrap(cfg) {
   registerTerminalTools(registry);
   // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
+
+  // §NRF-WO-036 P1：加载外部工具扩展（开发者自定义工具，不影响内置工具）
+  // 扩展目录默认在 dataDir/extensions/，可通过 FEATHER_EXTENSIONS_DIR 覆盖。
+  const extDir = process.env.FEATHER_EXTENSIONS_DIR || path.join(cfg.dataDir, 'extensions');
+  const extResult = await loadExtensions(extDir, registry, {
+    onLog: (level, msg) => {
+      if (level === 'error') console.error(`  ${msg}`);
+      else process.stderr.write(`  [ext] ${msg}\n`);
+    },
+  });
+  if (extResult.loaded.length) {
+    process.stderr.write(`  [ext] 已加载 ${extResult.loaded.length} 个扩展工具: ${extResult.loaded.join(', ')}\n`);
+  }
 
   return { workspace, store, registry };
 }
@@ -317,7 +331,7 @@ function printSummary(task, session, t) {
 }
 
 async function cmdRun(cfg, goal, opts, t) {
-  const { workspace, store, registry } = bootstrap(cfg);
+  const { workspace, store, registry } = await bootstrap(cfg);
   const session = opts.session ? store.open(opts.session) : store.create({
     workspace: cfg.workspace,
     model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens },
@@ -383,7 +397,7 @@ async function cmdRun(cfg, goal, opts, t) {
 }
 
 async function cmdResume(cfg, taskId, opts, t) {
-  const { workspace, store, registry } = bootstrap(cfg);
+  const { workspace, store, registry } = await bootstrap(cfg);
  // 续作必须能在所有会话里找到该任务
   const found = store.findTask(taskId);
   if (!found) { console.error(t('resume.notFound', { id: taskId })); process.exit(2); }
@@ -410,7 +424,7 @@ async function cmdResume(cfg, taskId, opts, t) {
 }
 
 async function cmdChat(cfg, t, setLang) {
-  const { workspace, store, registry } = bootstrap(cfg);
+  const { workspace, store, registry } = await bootstrap(cfg);
   const session = store.create({
     workspace: cfg.workspace,
     model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens },
