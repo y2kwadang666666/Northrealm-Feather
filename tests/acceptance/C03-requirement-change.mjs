@@ -13,6 +13,7 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const ctxWindow = Number(process.argv[2] || 32768);
@@ -156,53 +157,69 @@ const task = await runTask({
 const elapsed = (performance.now() - t0) / 1000;
 const metrics = events.find(e => e.type === 'task.metrics');
 
-// 独立验收：运行现有测试 + 新功能测试
-import { execSync } from 'node:child_process';
-let verify = 'FAIL';
-try {
-  // 现有测试
-  const out1 = execSync('node test/search.test.js', { cwd: WORKSPACE, timeout: 10000, encoding: 'utf8' });
-  const out2 = execSync('node test/report.test.js', { cwd: WORKSPACE, timeout: 10000, encoding: 'utf8' });
-  
-  // 新功能测试
-  const newTest = `
-import { findMatches, countMatches, highlight, exportResults } from '../src/search.js';
+// 独立验收：Node 原生断言（不 spawn 子进程，避免 Windows cmd.exe 启动超时）
+// 直接 import 模型修改后的源码文件，在内存中验证行为契约。
+// 保留原始模型执行结果（task.state/steps/requests/tokens），验证器只判文件真实修改+行为正确。
+import assert from 'node:assert';
 
-// 1. 正则支持
-const reResults = findMatches('hello world', /wo\\w+/);
-console.assert(reResults.length === 1, 'Regex should match "world"');
+async function verifyC03() {
+  const errs = [];
+  const ok = async (label, fn) => { try { await fn(); } catch (e) { errs.push(`${label}: ${e.message}`); } };
+  const searchMod = await import(pathToFileURL(path.join(WORKSPACE, 'src', 'search.js')).href);
+  const reportMod = await import(pathToFileURL(path.join(WORKSPACE, 'src', 'report.js')).href);
 
-// 2. 字符串仍然支持
-const strResults = findMatches('abc abc', 'abc');
-console.assert(strResults.length === 2, 'String pattern still works');
+  // ── 现有功能保持（findMatches / countMatches 不变）──
+  await ok('existing-search', async () => {
+    const text = 'hello world hello';
+    const matches = searchMod.findMatches(text, 'hello');
+    assert.strictEqual(matches.length, 2, 'findMatches 应找到 2 处 hello');
+    assert.strictEqual(matches[0].start, 0, '第一处在 0');
+    assert.strictEqual(matches[1].start, 12, '第二处在 12');
+    assert.strictEqual(searchMod.countMatches(text, 'hello'), 2, 'countMatches 应=2');
+  });
 
-// 3. highlight
-const html = highlight('hello world', 'world');
-console.assert(html.includes('<mark>world</mark>'), 'Should wrap in mark tag');
-console.assert(html.includes('hello'), 'Should keep surrounding text');
+  // ── 新功能 1：正则支持 ──
+  await ok('regex-support', async () => {
+    const reResults = searchMod.findMatches('hello world', /wo\w+/);
+    assert.strictEqual(reResults.length, 1, '正则应匹配 "world"');
+    const strResults = searchMod.findMatches('abc abc', 'abc');
+    assert.strictEqual(strResults.length, 2, '字符串 pattern 仍应支持');
+  });
 
-// 4. exportResults JSON
-const json = exportResults('x y x', 'x', 'json');
-const parsed = JSON.parse(json);
-console.assert(parsed.length === 2, 'JSON should have 2 matches');
+  // ── 新功能 2：highlight ──
+  await ok('highlight', async () => {
+    const html = searchMod.highlight('hello world', 'world');
+    assert.ok(html.includes('<mark>world</mark>'), '应包裹 <mark>world</mark>');
+    assert.ok(html.includes('hello'), '应保留周围文本');
+  });
 
-// 5. exportResults HTML
-const htmlOut = exportResults('x y x', 'x', 'html');
-console.assert(htmlOut.includes('<mark>'), 'HTML should have mark tags');
+  // ── 新功能 3：exportResults ──
+  await ok('exportResults-json', async () => {
+    const json = searchMod.exportResults('x y x', 'x', 'json');
+    const parsed = JSON.parse(json);
+    assert.strictEqual(parsed.length, 2, 'JSON 应有 2 个匹配');
+  });
+  await ok('exportResults-html', async () => {
+    const htmlOut = searchMod.exportResults('x y x', 'x', 'html');
+    assert.ok(htmlOut.includes('<mark>'), 'HTML 应有 <mark> 标签');
+  });
 
-// 6. 现有函数不变
-console.assert(countMatches('a a a', 'a') === 3, 'countMatches unchanged');
+  // ── 现有 report 功能保持 ──
+  await ok('report-unchanged', async () => {
+    const report = reportMod.generateReport('cat cat dog cat', 'cat');
+    assert.ok(report.includes('Total matches: 3'), '应找到 3 个 cat');
+    assert.ok(report.includes('Pattern: "cat"'), '应显示 pattern');
+  });
 
-console.log('new-feature tests passed');
-`;
-  const testFile = path.join(WORKSPACE, 'test/new-feature.test.js');
-  fs.writeFileSync(testFile, newTest);
-  const out3 = execSync('node test/new-feature.test.js', { cwd: WORKSPACE, timeout: 10000, encoding: 'utf8' });
-  
-  if (out1.includes('passed') && out2.includes('passed') && out3.includes('passed')) verify = 'PASS';
-  else verify = `FAIL: s1="${out1.trim().slice(0,40)}" s2="${out2.trim().slice(0,40)}" s3="${out3.trim().slice(0,40)}"`;
-} catch (e) {
-  verify = 'FAIL: ' + (e.stdout || e.message).slice(0, 150);
+  return errs;
+}
+
+let verify;
+const verifyErrs = await verifyC03();
+if (verifyErrs.length === 0) {
+  verify = 'PASS';
+} else {
+  verify = 'FAIL: ' + verifyErrs.slice(0, 3).join(' | ').slice(0, 200);
 }
 
 console.log(`\nC03 RESULT: ${task.state} | verify=${verify} | ${elapsed.toFixed(1)}s`);
