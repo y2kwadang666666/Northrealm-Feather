@@ -1,0 +1,32 @@
+{
+  "model": "qwen3.5:4b",
+  "base": "http://127.0.0.1:11434/v1",
+  "results": {
+    "R03": {
+      "pass": true,
+      "preFail": true,
+      "detail": "test=PASS code=0"
+    },
+    "SatisfiedGoal": {
+      "pass": true,
+      "unchanged": true,
+      "stillHas": true,
+      "detail": "unchanged=true 内容保持=true"
+    },
+    "R01": {
+      "pass": true,
+      "detail": "lines.txt=4 (data.txt实为3行, 末尾换行处理差异允许3-4)",
+      "cliCode": 0
+    }
+  },
+  "log": [
+    "[05:33:17] NRF-WO-025 真实工具恢复+已满足目标 model=qwen3.5:4b",
+    "[05:33:17] === R03 真实测试失败→修复 ===",
+    "[05:33:17] R03 前置: 测试确实失败=true",
+    "[05:33:22] R03 PASS (前置失败=true) test=PASS code=0",
+    "[05:33:22] === 已满足目标：文件已符合要求 ===",
+    "[05:33:24] 已满足目标 PASS 文件未无意义修改=true 仍含要求内容=true",
+    "[05:33:24] === R01 读取已存在文件 ===",
+    "[05:33:26] R01 PASS lines.txt=4 (data.txt实为3行, 末尾换行处理差异允许3-4)"
+  ]
+}
