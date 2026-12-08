@@ -22,6 +22,7 @@ import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
+import { createHttpGetTool } from '../tools/http.mjs';
 import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
@@ -167,6 +168,8 @@ async function bootstrap(cfg) {
   });
   registerFsTools(registry);
   registerTerminalTools(registry);
+  // §NRF-WO-037 第四阶段：轻量 HTTP 访问（Node 内置 fetch，零依赖）
+  registry.register(createHttpGetTool());
   // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
 
