@@ -35,7 +35,10 @@ export function registerMemoryTools(registry, { dataDir, workspace }) {
       },
       required: ['query'],
     },
-    async execute({ query, kind = 'all', month }, ctx) {
+    // §NRF-WO-027 修复：registry.register 只保存 `handler` 字段（见 tools/registry.mjs:50），
+    // WO-026 误用 `execute` 导致 search_memory 注册后 def.handler 为 undefined、执行必失败
+    // （CLI/GUI 均受影响，是 R04"模型不主动检索"的真实根因之一）。改为 handler 与 fs/terminal 一致。
+    async handler({ query, kind = 'all', month }, ctx) {
       const maxChars = Number(ctx.maxOutputChars ?? 6000);
       const parts = [];
       const months = month ? [month] : undefined;
@@ -44,7 +47,22 @@ export function registerMemoryTools(registry, { dataDir, workspace }) {
         if (hits.length > 0) {
           parts.push('## 长期经历记忆');
           for (const h of hits) {
-            parts.push(`- [${h.date}${h.session ? ' · 会话 ' + h.session : ''}] (${h.kind}) ${h.snippet}\n  来源: ${h.source}`);
+            let line = `- [${h.date}${h.session ? ' · 会话 ' + h.session : ''}] (${h.kind}) ${h.snippet}\n  来源: ${h.source}`;
+            // §NRF-WO-027 §5.2 原文读取：命中具体会话时，展开该会话的相关对话片段，
+            // 让模型拿到真实原文而非仅摘要（不硬编码，按 query 在原文内定位）。
+            if (h.session) {
+              const ymd = String(h.date).replace(/-/g, '');
+              const ym = String(h.date).slice(0, 7).replace(/-/g, '');
+              const [yy, mm] = String(h.date).split('-');
+              const orig = mem.readConversation(Number(yy), mm, ymd, h.session, { maxChars: 1200 });
+              const located = orig ? mem.locateInDay(orig, query, { ctxLines: 2, maxHits: 2 }) : [];
+              if (located.length > 0) {
+                line += `\n  原文: ${located.map((l) => `${l.role === 'user' ? '用户' : '灵羽'}: ${l.line}`).join(' / ').slice(0, 300)}`;
+              } else if (orig) {
+                line += `\n  原文: ${orig.replace(/\n/g, ' ').slice(0, 300)}`;
+              }
+            }
+            parts.push(line);
           }
         }
       }

@@ -129,6 +129,8 @@ export function createProjectMemory(workspace, projectId) {
     const status = task.status || 'UNKNOWN';
     // A14：失败/取消/等待不写"已完成"记忆，只记录事实状态（§11.4）
     const completed = status === 'COMPLETED';
+    // §NRF-WO-027 §9 全生命周期：失败/取消/暂停/等待也记录真实进度（不写虚假完成）。
+    const inProgress = !completed && status !== 'UNKNOWN';
     // 更新涉及的模块细节
     const modules = task.modules || [];
     for (const name of modules) {
@@ -137,6 +139,9 @@ export function createProjectMemory(workspace, projectId) {
         status,
         completed,
         result: completed ? (task.result || '') : '',
+        // §9.2 失败结束：记录真实失败位置 + 已完成步骤数（用于后续恢复，§9.5）
+        failedAt: inProgress ? (task.failedAt || '') : '',
+        stepsDone: inProgress ? (task.stepsDone || 0) : 0,
         decisions: task.decisions || [],
         ts,
       });
@@ -159,6 +164,9 @@ export function createProjectMemory(workspace, projectId) {
     }
     let change = `### ${info.ts} · ${info.status}${info.completed ? '（已完成）' : ''}\n- 目标：${info.goal || '（未记录）'}\n`;
     if (info.result) change += `- 成果：${String(info.result).slice(0, 500)}\n`;
+    // §NRF-WO-027 §9.2 失败/中断记录：真实失败位置 + 已完成步骤数（供后续恢复，§9.5）
+    if (info.failedAt) change += `- 中断位置：${String(info.failedAt).slice(0, 160)}\n`;
+    if (info.stepsDone) change += `- 已完成步骤：${info.stepsDone}\n`;
     if (info.decisions && info.decisions.length) change += `- 决策：${info.decisions.join('；')}\n`;
     doc = doc.replace(/## 变更记录\n?/, `## 变更记录\n${change}`);
     // 更新完成记录段（仅 COMPLETED 时写入成果）

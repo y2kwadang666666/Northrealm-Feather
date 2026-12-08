@@ -28,6 +28,7 @@ import { createSessionStore } from '../storage/session.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
+import { registerMemoryTools } from '../tools/memory.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
@@ -116,6 +117,10 @@ function createRegistry() {
   registry.setDataDir(DATA_DIR);
   registerFsTools(registry, createWorkspaceGuard(WORKSPACE));
   registerTerminalTools(registry, createWorkspaceGuard(WORKSPACE));
+  // §NRF-WO-027 §3/§16：GUI 聊天注册记忆检索工具（此前 GUI 路径无 search_memory，
+  // 导致 GUI 用户无法主动检索历史/项目记忆，与 CLI 行为不一致）。
+  // 与 CLI 使用同一 DATA_DIR + WORKSPACE，保证两套入口记忆行为一致（§3 同一数据根）。
+  registerMemoryTools(registry, { dataDir: DATA_DIR, workspace: createWorkspaceGuard(WORKSPACE) });
   return registry;
 }
 
