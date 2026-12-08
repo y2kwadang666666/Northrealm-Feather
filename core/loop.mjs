@@ -425,10 +425,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   // §NRF-WO-014：验证通过后的"收尾纠偏"一次性开关（防止完成工作后无限重复验证）
   let verificationNudged = false;
 
-  // §NRF-WO-022：纯问答任务的空回答守卫一次性开关。
-  // 小模型（如 4B）工具调用正确但最终 assistant 文本可能为空，
-  // 框架不应把"空回答"判成 COMPLETED。补一次文本回答机会，只补一次不循环。
+  // §NRF-WO-022/023：空回答守卫——补答 + 结果标记。
+  // 模型停止发工具调用但最终 assistant 文本为空时：
+  //   第一次 → 补答（nudge）要求模型给出文本。
+  //   第二次（补后仍空）→ 不得静默标记成功，标记 FAILED（reason: empty_answer），
+  //     通过 stopReason 与异常失败区分，GUI 显示"未获得有效回答"。
+  // 安全边界：① 只补一次不循环；② 有副作用（write/edit/execute）的任务豁免——
+  //   结果已落盘，空文本总结非任务失败的判据。
   let emptyAnswerNudged = false;
+  let emptyAnswerFinal = false;
 
   try {
     while (true) {
@@ -759,26 +764,59 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           continue; // 再跑一轮，专门回答这个问题
         }
 
-        // 【§NRF-WO-022 空回答守卫】模型停止发工具调用但最终 assistant 文本为空时，
-        // 不直接判 COMPLETED：小模型（如 4B）工具调用正确但产不出文本回答时，
-        // 框架不应把"空回答"当完成。补一次收尾提示要求给出文本回答。
-        // 安全边界：① 只补一次（emptyAnswerNudged），补后若仍空则按 COMPLETED 收口，不形成循环；
-        //   ② buildContext 已净化空 content assistant 消息（替换为占位文本），不会触发
-        //   Ollama HTTP 400；③ 有副作用（write/edit/execute）的任务通常会在收尾时给出
-        //   文本总结，即使偶尔为空，补一轮的成本极低且能改善用户体验。
+        // 【§NRF-WO-022/023 空回答守卫】模型停止发工具调用但最终 assistant 文本为空时：
+        //   第一次 → 补答（nudge）要求模型给出文本，补后若仍空进入第二轮判定。
+        //   第二次（补后仍空）→ 不得静默标记 COMPLETED，标记 FAILED（reason: empty_answer）。
+        // 安全边界：
+        //   ① 只补一次不循环（emptyAnswerNudged 一次性开关）；
+        //   ② buildContext 已净化空 content assistant 消息（占位文本），不会触发 Ollama 400；
+        //   ③ 有副作用（write/edit/execute）的任务豁免补答——结果已落盘，空文本总结
+        //      非任务失败的判据，直接按 COMPLETED 收口；
+        //   ④ 纯问答任务补后仍空 → FAILED（stopReason: empty_answer），GUI 显示
+        //      "未获得有效回答"而非伪装成功。
         {
           const emptyText = !String(resp.content ?? '').trim();
-          if (emptyText && !emptyAnswerNudged) {
-            emptyAnswerNudged = true;
-            const nudge = {
-              role: 'user',
-              content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
-              _source: 'system-empty-answer-nudge',
-            };
-            session.messages.push(nudge);
-            session.events.append('message', { message: nudge });
-            emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
-            continue; // 补一轮，专门产出文本
+          if (emptyText) {
+            // 检测是否有副作用工具调用（write/edit/execute）
+            const hasSideEffect = session.messages.some((m) => {
+              if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return false;
+              return m.tool_calls.some((tc) => {
+                const n = tc?.function?.name ?? tc?.name;
+                return n === 'write_file' || n === 'edit_file' || n === 'execute_command';
+              });
+            });
+            if (hasSideEffect) {
+              // 有副作用的任务：空文本总结非失败判据，直接 COMPLETED
+              // （文件/命令结果已落盘，用户可从事件日志追溯）
+              // 不 break，落入下方 COMPLETED 逻辑
+            } else if (!emptyAnswerNudged && !emptyAnswerFinal) {
+              // 纯问答任务第一次空回答：补答
+              emptyAnswerNudged = true;
+              const nudge = {
+                role: 'user',
+                content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
+                _source: 'system-empty-answer-nudge',
+              };
+              session.messages.push(nudge);
+              session.events.append('message', { message: nudge });
+              emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
+              continue; // 补一轮，专门产出文本
+            } else if (emptyAnswerNudged && emptyText) {
+              // 补后仍空：不得静默标记成功
+              emptyAnswerFinal = true;
+              task.result = '';
+              emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer' });
+              transitionTask(task, TaskState.FAILED, {
+                events: session.events,
+                reason: 'empty_answer',
+              });
+              emit('task.failed', {
+                taskId: task.id,
+                reason: 'empty_answer',
+                detail: '模型补答后仍未产生有效文本回答',
+              });
+              return task;
+            }
           }
         }
 

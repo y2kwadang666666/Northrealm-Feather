@@ -1,0 +1,208 @@
+{
+  "model": "qwen3.5:9b",
+  "nTasks": 20,
+  "completed": 20,
+  "failed": 0,
+  "baseline": {
+    "rssKB": 45816,
+    "heapUsedKB": 4935,
+    "heapTotalKB": 5984,
+    "externalKB": 1919,
+    "arrayBuffersKB": 18
+  },
+  "afterAll": {
+    "rssKB": 49084,
+    "heapUsedKB": 5615,
+    "heapTotalKB": 6752,
+    "externalKB": 1921,
+    "arrayBuffersKB": 12
+  },
+  "idle": {
+    "rssKB": 49096,
+    "heapUsedKB": 5637,
+    "heapTotalKB": 6752,
+    "externalKB": 1921,
+    "arrayBuffersKB": 12
+  },
+  "growth": {
+    "rssKB": 3268,
+    "heapKB": 680,
+    "extKB": 2
+  },
+  "idleRecovery": {
+    "rssKB": 12,
+    "heapKB": 22
+  },
+  "perTask": {
+    "rssKB": 163,
+    "heapKB": 34
+  },
+  "samples": [
+    {
+      "phase": "baseline",
+      "rssKB": 45816,
+      "heapUsedKB": 4935,
+      "heapTotalKB": 5984,
+      "externalKB": 1919,
+      "arrayBuffersKB": 18,
+      "tasks": 0
+    },
+    {
+      "phase": "after-T5",
+      "rssKB": 46964,
+      "heapUsedKB": 4957,
+      "heapTotalKB": 6496,
+      "externalKB": 1920,
+      "arrayBuffersKB": 11,
+      "tasks": 5
+    },
+    {
+      "phase": "after-T10",
+      "rssKB": 48736,
+      "heapUsedKB": 5534,
+      "heapTotalKB": 7776,
+      "externalKB": 1921,
+      "arrayBuffersKB": 12,
+      "tasks": 10
+    },
+    {
+      "phase": "after-T15",
+      "rssKB": 48940,
+      "heapUsedKB": 5199,
+      "heapTotalKB": 6752,
+      "externalKB": 1920,
+      "arrayBuffersKB": 11,
+      "tasks": 15
+    },
+    {
+      "phase": "after-T20",
+      "rssKB": 49084,
+      "heapUsedKB": 5613,
+      "heapTotalKB": 6752,
+      "externalKB": 1921,
+      "arrayBuffersKB": 12,
+      "tasks": 20
+    },
+    {
+      "phase": "after-all",
+      "rssKB": 49084,
+      "heapUsedKB": 5615,
+      "heapTotalKB": 6752,
+      "externalKB": 1921,
+      "arrayBuffersKB": 12,
+      "tasks": 20
+    },
+    {
+      "phase": "idle-30s",
+      "rssKB": 49096,
+      "heapUsedKB": 5637,
+      "heapTotalKB": 6752,
+      "externalKB": 1921,
+      "arrayBuffersKB": 12,
+      "tasks": 20
+    }
+  ],
+  "results": [
+    {
+      "task": 1,
+      "status": "已完成",
+      "dur": 1987
+    },
+    {
+      "task": 2,
+      "status": "已完成",
+      "dur": 2750
+    },
+    {
+      "task": 3,
+      "status": "已完成",
+      "dur": 1419
+    },
+    {
+      "task": 4,
+      "status": "已完成",
+      "dur": 2245
+    },
+    {
+      "task": 5,
+      "status": "已完成",
+      "dur": 1884
+    },
+    {
+      "task": 6,
+      "status": "已完成",
+      "dur": 1977
+    },
+    {
+      "task": 7,
+      "status": "已完成",
+      "dur": 2726
+    },
+    {
+      "task": 8,
+      "status": "已完成",
+      "dur": 1921
+    },
+    {
+      "task": 9,
+      "status": "已完成",
+      "dur": 2242
+    },
+    {
+      "task": 10,
+      "status": "已完成",
+      "dur": 1908
+    },
+    {
+      "task": 11,
+      "status": "已完成",
+      "dur": 1981
+    },
+    {
+      "task": 12,
+      "status": "已完成",
+      "dur": 2719
+    },
+    {
+      "task": 13,
+      "status": "已完成",
+      "dur": 1343
+    },
+    {
+      "task": 14,
+      "status": "已完成",
+      "dur": 2259
+    },
+    {
+      "task": 15,
+      "status": "已完成",
+      "dur": 1901
+    },
+    {
+      "task": 16,
+      "status": "已完成",
+      "dur": 1978
+    },
+    {
+      "task": 17,
+      "status": "已完成",
+      "dur": 2732
+    },
+    {
+      "task": 18,
+      "status": "已完成",
+      "dur": 1889
+    },
+    {
+      "task": 19,
+      "status": "已完成",
+      "dur": 2242
+    },
+    {
+      "task": 20,
+      "status": "已完成",
+      "dur": 1895
+    }
+  ],
+  "verdict": "STABLE"
+}

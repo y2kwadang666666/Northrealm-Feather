@@ -1,0 +1,40 @@
+{
+  "model": "qwen3.5:9b",
+  "durationMs": 1918,
+  "status": "等待",
+  "hadWaiting": true,
+  "requestStats": {
+    "total": 2,
+    "faultInjected": 0,
+    "ok": 2
+  },
+  "faultWindow": {
+    "start": null,
+    "end": "2026-12-08T03:26:35.157Z"
+  },
+  "verify": {
+    "pass": true,
+    "detail": "app.js exists"
+  },
+  "logSnippet": "run.delegationOn\n会话=20261208-112635-hv0hpc  模型=qwen3.5:9b  窗口=16384  步数上限=15\n\n[第 1 步]\n\n[重试 1：MODEL_BAD_STREAM]\n\n[模型错误] {\"code\":\"MODEL_BAD_STREAM\",\"message\":\"响应不是合法 JSON\",\"detail\":{\"ctype\":\"\"}}\n\n\n=== 状态 等待 · 步数=1 · 停止原因=model_unavailable:MODEL_BAD_STREAM ===\n会话: 20261208-112635-hv0hpc\n日志: feather log 20261208-112635-hv0hpc\n",
+  "requestLog": [
+    {
+      "reqId": "req-1",
+      "path": "/v1/chat/completions",
+      "method": "POST",
+      "time": "2026-12-08T03:26:35.157Z",
+      "fault": false,
+      "status": 200,
+      "detail": "data: {\"id\":\"chatcmpl-BGVRHFTTVOFQJITSMB3TUHHRBA\",\"object\":\"chat.completion.chunk\",\"created\":1796700"
+    },
+    {
+      "reqId": "req-2",
+      "path": "/v1/chat/completions",
+      "method": "POST",
+      "time": "2026-12-08T03:26:36.257Z",
+      "fault": false,
+      "status": 200,
+      "detail": "data: {\"id\":\"chatcmpl-OYLWOZGX3DFRDHFGUY6464AQBH\",\"object\":\"chat.completion.chunk\",\"created\":1796700"
+    }
+  ]
+}
