@@ -2,6 +2,33 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.6.0] - 2026-12-09
+
+### Added
+- **Generic tool extension API.** Developers can now register custom tools without modifying Feather core code. A new `tools/extension.mjs` loader scans a designated directory at startup, validates module exports, and registers each tool through the same `registry.register()` path used by built-in tools — identical parameter validation, timeout, cancellation, and output budgeting apply.
+- **Extension module contract.** Each extension is a single ES module (`export default { name, description, parameters, handler, sideEffect?, timeoutMs? }`). File-sorted loading guarantees determinism. Name conflicts with built-in tools are rejected (Fail-Closed). A single module's load or validation failure does not block other extensions.
+- **Handler return compatibility.** External handlers may return either `{ content: '...' }` or a bare string — both are normalized before entering the unified execution pipeline.
+- **Developer documentation.** `docs/EXTENSION_DEVELOPMENT.md` covers the full workflow: directory location, module format, parameter schema, handler and ctx usage, error handling, debugging, and reload.
+- **Reference tool.** `examples/extensions/file-info.mjs` demonstrates the complete contract (file metadata: size, mtime, type; structured JSON; explicit error for missing files).
+- **E2E verification script.** `scripts/wo036-extension-e2e.mjs` runs the full loop (model discovers tool → calls with correct args → receives result → answers based on result) against any configurable backend.
+
+### Changed
+- `cli/main.mjs` `bootstrap()` is now async; loads extensions from `~/.feather/data/extensions/` (override via `FEATHER_EXTENSIONS_DIR`) after built-in tools are registered.
+- README (EN + ZH): v0.6.0 positioning as a pure local Agent development foundation for programmers; Extension API section with module contract, what Feather provides/doesn't, and developer workflow.
+- README (EN + ZH): MoE backend model label corrected to "QWEN4 35B MoE, 256K ctx, 8070 experts".
+
+### Verified
+- 398 / 398 unit tests passing.
+- Developer self-development loop on vLLM (27B): model writes `csv_stats.mjs` → register → discover → call → result → modify (add median, strip `\r`) → reload → verify. Full chain, no core modification, no manual code intervention.
+- Dual-backend E2E: vLLM 4/4, Strata (QWEN4) 4/4.
+- Stability: 6/6 (multi-module, sort determinism, exception, timeout, output truncation, cancellation).
+- B02 load control: 40/40. B06 task lifecycle: 20/20. No new regressions.
+
+### Product positioning
+v0.6.0 defines Feather's two audiences explicitly:
+1. **Home users / local AI enthusiasts** — install and use; no extension development required.
+2. **Programmers** — a stable, lightweight, fast local Agent foundation. Feather handles understanding, planning, memory, scheduling, and execution. Developers write their own tools and plug them in through the extension API. No plugin marketplace, no multi-user permissions, no heavy framework.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

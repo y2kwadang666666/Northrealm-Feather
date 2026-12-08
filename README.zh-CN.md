@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.5.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -274,7 +274,7 @@ xychart-beta
 | Ollama（单进程） | 9B，Q4 | ollama / 保守 | 1624 ms | 1121 ms | 207 ms |
 | vLLM（批处理服务） | 27B 稠密 | vllm / 高吞吐 | 317 ms | 527 ms | 22 ms |
 | llama.cpp（MTP） | 27B 稠密，PQ2_0，240K 上下文，推测解码 | llama-cpp / 中等 | 648 ms | 607 ms | 75 ms |
-| llama.cpp（MoE） | QWEN4 35B，256K 上下文，8070 专家 | llama-cpp / 中等 | 1768 ms | 4559 ms | 11 ms |
+| llama.cpp（MoE） | QWEN4 35B MoE，256K 上下文，8070 专家 | llama-cpp / 中等 | 1768 ms | 4559 ms | 11 ms |
 
 问答为简短事实题（"只答数字"）；工具调用为 `get_weather` 请求；健康为模型列表往返。
 MoE 后端冷启动首请求最慢（专家加载到显存），缓存后达到 111–127 tok/s；vLLM 最稳定
