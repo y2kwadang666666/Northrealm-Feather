@@ -290,6 +290,36 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+ //  §NRF-WO-026 §17 GUI 最小接线：记忆页查看长期经历记忆 + 项目连续性记忆（复用 createMemoryStore/createProjectMemory）
+ // 安全：只读展示，不暴露 API Key/凭据（记忆存储本身已不含凭据，§16.2）。
+    if (pathname === '/api/memory' && req.method === 'GET') {
+      try {
+        const { createMemoryStore } = await import('../core/memory.mjs');
+        const { createProjectMemory } = await import('../core/project-memory.mjs');
+        const mem = createMemoryStore(DATA_DIR);
+        const pm = createProjectMemory(WORKSPACE);
+        const memStats = mem.stats();
+        const project = {
+          hasIndex: fs.existsSync(pm.indexFile),
+          index: pm.readIndex().slice(0, 4000),
+          modules: pm.listModules(),
+        };
+        json(res, 200, {
+          longterm: {
+            root: memStats.root,
+            months: memStats.months,
+            days: memStats.days,
+            records: memStats.records,
+            hasGlobalIndex: memStats.globalIndex,
+          },
+          project,
+        });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
  //  API: 合并导入配置（设置中心"数据"分类）
  // 安全：只合并 models 数组（按 name 去重，已存在则更新）、activeModel/maxSteps/language 可选覆盖；
  // 不接受任意顶层字段，避免注入非预期配置项。导入前校验 JSON 结构与模型字段完整性。

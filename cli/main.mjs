@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
+import { registerMemoryTools } from '../tools/memory.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool } from '../core/task.mjs';
@@ -165,6 +166,8 @@ function bootstrap(cfg) {
   });
   registerFsTools(registry);
   registerTerminalTools(registry);
+  // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
+  registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
 
   return { workspace, store, registry };
 }

@@ -37,6 +37,17 @@
 
 来源：`docs/capability-compensation-results.json`、`docs/recovery-real-results.json`、`docs/long-task-chain-results.json`。注：小模型（含 4B）可通过 execute_command 工具运行 Node 程序完成精确数据处理（CSV 分组/JSON 转换/文件哈希/精确计算），推翻"精确计算=模型能力边界"假设；§15 单任务长链路证明小模型能在单任务内自主完成"读多文件→定位根因→修改→运行验证→工作报告"完整工程链路（验收 1 实际运行输出 `Revenue: 57`、验收 2 工作报告含关键信息、验收 3 源码去除 ¥ 拼接，三项程序独立复算）。
 
+### 1.5 原生分层记忆体系（NRF-WO-026）
+| 能力 | 9B | 4B | 说明 |
+|---|---|---|---|
+| 跨会话恢复项目（R01） | PASS | PASS | 要求落盘 AGENTS.md+新会话遵循（JSDoc+clamp） |
+| 跨模块工作（R02） | PASS | PASS | 读模块索引+search_memory 读相关模块 |
+| 需求变更（R03） | FAIL | PASS | 4B 读项目记忆 OAuth2；9B 未主动读 |
+| 历史回忆（R04） | PARTIAL | PARTIAL | 记忆正确存储+检索逻辑通过（M06/M07），模型未主动检索 |
+| 长期/项目记忆确定性 | PASS | PASS | M01-M18 18 项确定性测试（10000 任务历史不无限增长） |
+
+来源：`docs/memory-real-results.json`、`tests/unit.memory.test.mjs`、`tests/unit.project-memory.test.mjs`、`tests/unit.adaptive-context.test.mjs`。注：记忆体系采用"硬盘保存记忆（events.jsonl 原始+Markdown 归档）、CPU 定位（索引+确定性检索）、模型理解（search_memory）、GPU 专注当前工作"。长期记忆原始数据复用既有 events.jsonl（不建第二套存储），记忆容量与模型上下文容量解耦。小模型（含 4B）可完成跨会话项目恢复与跨模块工作；历史回忆受小模型工具调用可靠性限制（§19.7），记忆存储与检索逻辑本身确定性验证通过。
+
 ## 2. 不允许公开的错误结论（§19.2）
 
 | 禁止 | 原因 |

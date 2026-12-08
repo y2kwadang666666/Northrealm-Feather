@@ -1,0 +1,43 @@
+{
+  "model": "qwen3.5:4b",
+  "base": "http://127.0.0.1:11434/v1",
+  "results": {
+    "R01": {
+      "pass": true,
+      "hasReq": true,
+      "hasClamp": true,
+      "hasJsdoc": true,
+      "archived": 1,
+      "r1code": 0,
+      "r2code": 0
+    },
+    "R02": {
+      "pass": true,
+      "hasRefresh": true,
+      "rcode": 0
+    },
+    "R03": {
+      "pass": true,
+      "mentionsOAuth": true,
+      "mentionsJwt": true,
+      "rcode": 0
+    },
+    "R04": {
+      "pass": false,
+      "mentionsCode": false,
+      "mentionsGoal": false,
+      "rcode": 0
+    }
+  },
+  "log": [
+    "[07:34:05] NRF-WO-026 真实模型记忆验证 model=qwen3.5:4b",
+    "[07:34:05] === R01 跨会话恢复项目 ===",
+    "[07:34:19] R01 PASS 要求落盘=true clamp函数=true JSDoc=true 归档=1",
+    "[07:34:19] === R02 跨模块工作 ===",
+    "[07:34:31] R02 PASS authToken刷新函数=true",
+    "[07:34:31] === R03 用户需求变更 ===",
+    "[07:34:50] R03 PASS OAuth2提及=true JWT提及=true",
+    "[07:34:50] === R04 历史经历回忆 ===",
+    "[07:35:06] R04 FAIL 北极星提及=false 目标提及=false"
+  ]
+}

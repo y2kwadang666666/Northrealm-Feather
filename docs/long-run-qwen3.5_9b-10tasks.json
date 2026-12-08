@@ -1,0 +1,104 @@
+{
+  "model": "qwen3.5:9b",
+  "tasks": 10,
+  "items": [
+    {
+      "i": 1,
+      "file": "task1.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153629-9shgku 日志: feather log 20261208-153629-9shgku "
+    },
+    {
+      "i": 2,
+      "file": "task2.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153631-568prn 日志: feather log 20261208-153631-568prn "
+    },
+    {
+      "i": 3,
+      "file": "task3.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153633-zhdarb 日志: feather log 20261208-153633-zhdarb "
+    },
+    {
+      "i": 4,
+      "file": "task4.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153635-giv0ti 日志: feather log 20261208-153635-giv0ti "
+    },
+    {
+      "i": 5,
+      "file": "task5.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153637-pzmup8 日志: feather log 20261208-153637-pzmup8 "
+    },
+    {
+      "i": 6,
+      "file": "task6.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153639-3214kw 日志: feather log 20261208-153639-3214kw "
+    },
+    {
+      "i": 7,
+      "file": "task7.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153641-kvi980 日志: feather log 20261208-153641-kvi980 "
+    },
+    {
+      "i": 8,
+      "file": "task8.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153643-nmro7q 日志: feather log 20261208-153643-nmro7q "
+    },
+    {
+      "i": 9,
+      "file": "task9.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153645-50jsm4 日志: feather log 20261208-153645-50jsm4 "
+    },
+    {
+      "i": 10,
+      "file": "task10.js",
+      "code": 0,
+      "pass": true,
+      "hasFn": true,
+      "hasMul": true,
+      "outTail": "[0m   \u001b[32m=== 状态 已完成 · 步数=2 · 停止原因=completed ===\u001b[0m 会话: 20261208-153647-h5m9yn 日志: feather log 20261208-153647-h5m9yn "
+    }
+  ],
+  "rssStart": 36163584,
+  "startTs": "2026-12-08T07:36:28.937Z",
+  "endTs": "2026-12-08T07:36:49.960Z",
+  "durationS": 21,
+  "rssEnd": 39931904,
+  "rssDeltaMB": "3.59",
+  "ok": 10,
+  "fail": 0
+}

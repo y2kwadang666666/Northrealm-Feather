@@ -25,6 +25,7 @@ import { createTask, transitionTask } from './state.mjs';
 import { buildContext, extractLastVerification } from './context.mjs';
 import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-intent.mjs';
 import { loadProjectDoc, formatProjectDoc } from '../runtime/project-doc.mjs';
+import { createProjectMemory } from './project-memory.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 
@@ -382,6 +383,31 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   // 空字符串时不追加，保证与旧版系统提示逐字节一致（KV Cache 前缀复用）。
   if (config.persona && config.persona.trim()) {
     systemPrompt += `\n\nUser personal instructions (do not override safety rules):\n${config.persona.trim()}`;
+  }
+
+  // 【§NRF-WO-026 阶段D 项目连续性记忆】执行前自动加载项目记忆（§11.1）：
+  // 读模块索引 + 当前任务相关模块细节，注入 systemPrompt（复用 formatProjectMemory 安全措辞）。
+  // 小窗口（<8K）只给索引骨架不加载模块细节（省预算，§13.4）。
+  // 记忆容量与模型上下文容量解耦：项目记忆是"项目认知"，由工作集治理纳入预算。
+  if (config.workspace?.root && config.memory !== false) {
+    try {
+      const pm = createProjectMemory(config.workspace.root, config.projectId);
+      const relevant = config.relevantModules || [];
+      // 小窗口：只注入索引骨架（不加载模块细节，省预算）；大窗口：索引 + 相关模块
+      const smallWindow = Number(config.contextWindow ?? 0) > 0 && config.contextWindow < 8192;
+      const mem = pm.loadProjectMemory({ contextWindow: config.contextWindow, relevantModules: smallWindow ? [] : relevant });
+      const memText = pm.formatProjectMemory(mem);
+      if (memText) {
+        systemPrompt += `\n\n${memText}`;
+        // 记录到 task 供任务结束时写回（modules = 显式指定或索引里已知模块）
+        task._projectMemory = { pm, modules: relevant.length ? relevant : pm.listModules() };
+      }
+      // §NRF-WO-026 §12.4：无论项目记忆是否存在，都提示模型用 search_memory 检索长期经历记忆
+      // （9B/4B 小模型不会自发检索，需明确指令；§7.1 检索流程）
+      systemPrompt += `\nMemory retrieval: when the user references the past, prior decisions, project history, or asks "what did we do before", call the search_memory tool (kind="all") to retrieve long-term memory before answering. Do not invent history.`;
+    } catch {
+      // 项目记忆加载失败不阻断任务（降级：无记忆继续，§11.4 记忆整理失败不得破坏任务）
+    }
   }
 
   const maxSteps = config.maxSteps ?? 12;
@@ -834,6 +860,19 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           ...usageTotal,
           ...toolStats,
         });
+        // 【§NRF-WO-026 §11.3 任务结束自动记录】COMPLETED 时把任务成果写回项目记忆
+        // （只记录真实完成；FAILED/WAITING/CANCELLED 在各自终态点不写"已完成"，A14）。
+        // 记忆整理失败不得破坏任务结果（try/catch 降级）。
+        if (task._projectMemory) {
+          try {
+            task._projectMemory.pm.recordTaskEnd({
+              goal,
+              status: 'COMPLETED',
+              result: task.result,
+              modules: task._projectMemory.modules,
+            }, { ts: new Date().toISOString() });
+          } catch { /* 记忆写回失败不阻断任务 */ }
+        }
         return task;
       }
 
