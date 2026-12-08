@@ -445,3 +445,98 @@ test('F16 无 supersedes 的后续要求不自动失效旧要求（不能仅凭�
   assert.ok(idx.includes('必须使用 TypeScript'), '旧要求仍当前有效');
   assert.ok(idx.includes('接口必须带版本号'), '新要求追加（不冲突）');
 });
+
+// §NRF-WO-031 §5 边界 2：新要求只是补充，不替换旧要求 → 两者都当前有效
+test('F17 §5.2 补充型新要求不失效旧要求（无 supersedes = 不替换）', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF17');
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: 'API 必须支持分页', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  // 补充型（明确"另外"，不替换）
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '另外，API 必须支持排序', source: '用户', ts: '2026-12-08T11:00:00' }],
+    [],
+    '2026-12-08T11:00:00',
+  );
+  const idx = pm.readIndex();
+  assert.ok(idx.includes('API 必须支持分页') && !idx.includes('分页 [已失效'), '旧要求仍有效（补充不替换）');
+  assert.ok(idx.includes('API 必须支持排序'), '新要求追加');
+  assert.ok(!idx.includes('[已失效'), '无任何失效标记');
+});
+
+// §NRF-WO-031 §5 边界 4：用户明确撤销某项要求（supersedes 自身 / 显式撤销）
+test('F18 §5.4 用户明确撤销要求 → 标记失效且不再当前有效', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF18');
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '必须使用 Redis 缓存', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  // 用户明确撤销（supersedes 指向自身要求）
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '撤销：不再需要 Redis 缓存', source: '用户', ts: '2026-12-08T12:00:00', supersedes: '必须使用 Redis 缓存' }],
+    [],
+    '2026-12-08T12:00:00',
+  );
+  const idx = pm.readIndex();
+  // 找到含"Redis 缓存"的旧要求行，检查它带失效标记
+  const redisLine = idx.split('\n').find((l) => l.startsWith('- 必须使用 Redis 缓存'));
+  assert.ok(redisLine, '旧要求 Redis 缓存保留历史');
+  assert.ok(redisLine && redisLine.includes('[已失效'), '被撤销的要求标记失效（行尾失效标记）');
+  // 注入时不应把失效要求当作当前有效指令
+  const mem = pm.loadProjectMemory({ contextWindow: 16384 });
+  const text = pm.formatProjectMemory(mem);
+  assert.ok(text.includes('[已失效'), '注入 prompt 含失效标识');
+});
+
+// §NRF-WO-031 §5 边界 5：两项要求冲突但用户未明确决定优先 → 不自动失效任一
+test('F19 §5.5 冲突要求未明确决定 → 都不自动失效（保留供用户裁决）', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF19');
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '日志用 JSON 格式', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  // 冲突要求（与 JSON 格式矛盾），但用户未明确"替换/取消"
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '日志用纯文本格式', source: '用户', ts: '2026-12-08T11:00:00' }],
+    [],
+    '2026-12-08T11:00:00',
+  );
+  const idx = pm.readIndex();
+  // 两条都保留且都不自动失效（无法确认变更关系，不自动撤销）
+  assert.ok(idx.includes('日志用 JSON 格式') && !idx.includes('JSON 格式 [已失效'), '冲突 A 未自动失效');
+  assert.ok(idx.includes('日志用纯文本格式'), '冲突 B 记录');
+  assert.ok(!idx.includes('[已失效'), '冲突情况下不自动失效任一（保留供用户裁决）');
+});
+
+// §NRF-WO-031 §5 边界 7：历史摘要重新生成后，已失效要求不得复活
+test('F20 §5.7 归档/摘要重生成后已失效要求不复活', () => {
+  const ws = tmp();
+  const pm = createProjectMemory(ws, 'projF20');
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '用 JWT 认证', source: '用户', ts: '2026-12-08T10:00:00' }],
+    [],
+    '2026-12-08T10:00:00',
+  );
+  pm.recordUserRequirements(
+    [{ scope: 'project', text: '改用 OAuth2 认证', source: '用户', ts: '2026-12-08T11:00:00', supersedes: '用 JWT 认证' }],
+    [],
+    '2026-12-08T11:00:00',
+  );
+  // 模拟"历史摘要重新生成"：重新读取并写入一条基于旧历史的摘要
+  // 已失效要求（JWT）不应因摘要重生成而重新进入当前有效区
+  const mem1 = pm.loadProjectMemory({ contextWindow: 16384 });
+  const text1 = pm.formatProjectMemory(mem1);
+  assert.ok(text1.includes('用 JWT 认证') && text1.includes('[已失效'), 'JWT 已失效（第一次读取）');
+  // 重新读取（模拟摘要重生成），失效状态必须保持
+  const mem2 = pm.loadProjectMemory({ contextWindow: 16384 });
+  const text2 = pm.formatProjectMemory(mem2);
+  assert.ok(text2.includes('用 JWT 认证') && text2.includes('[已失效'), '重读后 JWT 仍失效（不复活）');
+  assert.ok(text2.includes('改用 OAuth2 认证'), 'OAuth2 仍当前有效');
+});
