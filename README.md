@@ -184,9 +184,23 @@ Compared with the common approaches:
 
 ## Performance and resource usage
 
-All numbers below are from this repository's own runs on a normal desktop with a consumer GPU
-(qwen3.5:9b, Q4 quantization, local Ollama endpoint). They are reproducible from the
-`docs/*-results.json` files in the repo.
+All numbers below are from this repository's own runs, reproducible from the
+`docs/*-results.json` files in the repo. v0.5.0 figures were measured on the following
+hardware and models, so you can compare against your own setup:
+
+| Item | Value |
+|---|---|
+| CPU | AMD Ryzen 7 5700X (8 cores / 16 threads) |
+| RAM | 32 GB |
+| GPU | NVIDIA GeForce RTX 5080, 16 GB VRAM |
+| OS / runtime | Windows x64, Node.js 22 |
+| Ollama | qwen3.5:9b, Q4 (port 11434) |
+| vLLM | qwen38-27b, 262144 max context (port 8085) |
+| llama.cpp MTP | Bonsai-2.5-27B, PQ2_0 2.13 bpw, 240K ctx, MTP n-max 2 (port 8084) |
+| llama.cpp MoE | QWEN4 256K, MoE 8070 experts (port 8080) |
+
+Earlier figures (task throughput, small-model capability) used a local Ollama endpoint with
+qwen3.5:9b (Q4) on the same class of desktop GPU.
 
 ### Task throughput
 

@@ -178,8 +178,22 @@ gui/server.mjs               网页聊天界面（HTTP + SSE），复用同一 A
 
 ## 性能与资源
 
-以下数据全部来自本仓库自身在普通台式机 + 消费级显卡上的实测（qwen3.5:9b，Q4 量化，本地
-Ollama 端点），可复现（数据文件在 `docs/*-results.json`）。
+以下数据全部来自本仓库自身实测，可复现（数据文件在 `docs/*-results.json`）。v0.5.0 数据
+在下列硬件与模型上测得，便于对照你自己的环境：
+
+| 项目 | 数值 |
+|---|---|
+| CPU | AMD Ryzen 7 5700X（8 核 / 16 线程） |
+| 内存 | 32 GB |
+| 显卡 | NVIDIA GeForce RTX 5080，16 GB 显存 |
+| 系统 / 运行时 | Windows x64，Node.js 22 |
+| Ollama | qwen3.5:9b，Q4（端口 11434） |
+| vLLM | qwen38-27b，最大上下文 262144（端口 8085） |
+| llama.cpp MTP | Bonsai-2.5-27B，PQ2_0 2.13 bpw，240K 上下文，MTP n-max 2（端口 8084） |
+| llama.cpp MoE | QWEN4 256K，MoE 8070 专家（端口 8080） |
+
+更早的数据（任务吞吐、小模型能力）用本地 Ollama 端点 + qwen3.5:9b（Q4）在同一档台式显卡上
+测得。
 
 ### 任务吞吐
 
