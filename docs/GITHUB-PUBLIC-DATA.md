@@ -30,12 +30,12 @@
 注：L02 原始 60 分钟暴露长会话上下文治理缺陷（旧任务 user 全部永久保护→溢出），已修复（activeTaskId 治理）。修复后 30 递增任务 100% 成功。60 分钟/4 小时长周期复验待执行。
 
 ### 1.4 工具能力补偿（NRF-WO-025）
-| 模型 | 数据处理 C01-C05（程序复算） | 真实工具恢复 R03 | 已满足目标 |
-|---|---|---|---|
-| qwen3.5:9b | 5/5 PASS | PASS（测试失败→修复） | PASS（不乱改已满足文件） |
-| qwen3.5:4b | 5/5 PASS | PASS | PASS |
+| 模型 | 数据处理 C01-C05（程序复算） | 真实工具恢复 R03 | 已满足目标 | §15 单任务复杂长链路 |
+|---|---|---|---|---|
+| qwen3.5:9b | 5/5 PASS | PASS（测试失败→修复） | PASS（不乱改已满足文件） | PASS（5 步：读 3 文件→定位→修改→验证→报告） |
+| qwen3.5:4b | 5/5 PASS | PASS | PASS | PASS（8 步，程序独立复算） |
 
-来源：`docs/capability-compensation-results.json`、`docs/recovery-real-results.json`。注：小模型（含 4B）可通过 execute_command 工具运行 Node 程序完成精确数据处理（CSV 分组/JSON 转换/文件哈希/精确计算），推翻"精确计算=模型能力边界"假设。
+来源：`docs/capability-compensation-results.json`、`docs/recovery-real-results.json`、`docs/long-task-chain-results.json`。注：小模型（含 4B）可通过 execute_command 工具运行 Node 程序完成精确数据处理（CSV 分组/JSON 转换/文件哈希/精确计算），推翻"精确计算=模型能力边界"假设；§15 单任务长链路证明小模型能在单任务内自主完成"读多文件→定位根因→修改→运行验证→工作报告"完整工程链路（验收 1 实际运行输出 `Revenue: 57`、验收 2 工作报告含关键信息、验收 3 源码去除 ¥ 拼接，三项程序独立复算）。
 
 ## 2. 不允许公开的错误结论（§19.2）
 

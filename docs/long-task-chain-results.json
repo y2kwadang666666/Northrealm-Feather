@@ -1,0 +1,23 @@
+{
+  "model": "qwen3.5:4b",
+  "base": "http://127.0.0.1:11434/v1",
+  "results": {
+    "§15 单任务复杂长链路": {
+      "pass": true,
+      "preHasBug": true,
+      "runOk": true,
+      "runOut": "Revenue: 57",
+      "reportOk": true,
+      "noYuan": true,
+      "cliCode": 0
+    }
+  },
+  "log": [
+    "[05:57:52] NRF-WO-025 §15 单任务复杂长链路 model=qwen3.5:4b",
+    "[05:57:52] 前置: 修改前 report.js 输出=\"Revenue: ¥57\" 含¥前缀(bug存在)=true",
+    "[05:58:07] CLI 退出码=0 输出尾部=...`node report.js` 后输出为 `\"Revenue: 57\"`，符合预期。  ## 文档 已创建 `report.txt` 记录根因、修改的文件和验证结果。  \u001b[32m=== 状态 已完成 · 步数=8 · 停止原因=completed ===\u001b[0m 会话: 20261208-135752-cse2to 日志: feather log 20261208-135752-cse2to ",
+    "[05:58:07] 验收1 实际运行 report.js=\"PASS 输出=Revenue: 57\"",
+    "[05:58:07] 验收2 report.txt 工作报告=PASS(含Revenue与1000.50)",
+    "[05:58:07] 验收3 report.js 不再含¥拼接=PASS"
+  ]
+}
