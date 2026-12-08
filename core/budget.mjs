@@ -200,7 +200,7 @@ export function groupUnits(messages) {
  * 保护：system 全部保留；第一条 user（用户原始目标）保留；不拆 tool 轮次。
  * @returns {{ messages: Array, dropped: number, droppedTokens: number, overflow: boolean }}
  */
-export function planTrim({ messages, historyBudget }) {
+export function planTrim({ messages, historyBudget, activeTaskId = null }) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return { messages: [], dropped: 0, droppedTokens: 0, overflow: false };
   }
@@ -208,16 +208,19 @@ export function planTrim({ messages, historyBudget }) {
   const units = groupUnits(messages);
   const protectedIdx = new Set();
 
- // 保护 system 与**所有 user 消息**（ §P5.1/§P6.2 正确性修复）。
- // 【为什么保护所有 user】用户在任务中追加/修改的约束是必须保留的受保护信息。
- // 此前只保护第一条 user，trim 兜底会删掉后续约束 → 长任务中丢失用户真实意图（P5.1 缺口）。
- // 保护所有 user 后，若约束很多导致"删光工具轮仍超预算"，则触发语义压缩（§P6.2），
- // 而不是删除用户约束。
+ // 保护 system + 当前活跃任务的 user 消息（§NRF-WO-025 长会话治理）。
+ // 【单任务/无 activeTaskId】保护所有 user（旧行为，不破坏单任务约束保留）。
+ // 【多任务长会话】只保护当前任务 user（目标+约束），旧任务 user 可换出（仍留 messages/事件日志可回读），
+ // 避免所有历史 user 永久保护导致 32K 溢出。
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     const head = u.messages[0];
-    if (head.role === 'system') protectedIdx.add(i);
-    if (head.role === 'user') protectedIdx.add(i);
+    if (head.role === 'system') { protectedIdx.add(i); continue; }
+    if (head.role === 'user') {
+      if (activeTaskId == null || head.taskId === activeTaskId || head.taskId == null) {
+        protectedIdx.add(i);
+      }
+    }
   }
 
   const unitTokens = units.map((u) => estimateMessages(u.messages));
@@ -265,13 +268,17 @@ export function planTrim({ messages, historyBudget }) {
  * @param {Array<number>} o.evictOrder 可退出单元索引，按"应淘汰优先级"排序（先删的在前）
  * @returns {{ messages: Array, dropped: number, droppedTokens: number, overflow: boolean }}
  */
-export function planValueTrim({ messages, historyBudget, evictOrder }) {
+export function planValueTrim({ messages, historyBudget, evictOrder, activeTaskId = null }) {
   const units = groupUnits(messages);
   const n = units.length;
   const protectedIdx = new Set();
+  // §NRF-WO-025：保护 system + 当前活跃任务 user；旧任务 user 可换出（无 activeTaskId 时保护所有 user）。
   for (let i = 0; i < n; i++) {
     const head = units[i].messages[0];
-    if (head?.role === 'system' || head?.role === 'user') protectedIdx.add(i);
+    if (head?.role === 'system') { protectedIdx.add(i); continue; }
+    if (head?.role === 'user') {
+      if (activeTaskId == null || head.taskId === activeTaskId || head.taskId == null) protectedIdx.add(i);
+    }
   }
 
   const unitTokens = units.map((u) => estimateMessages(u.messages));

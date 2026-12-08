@@ -60,22 +60,33 @@ const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（�
  * @returns {{ keep: Array, evictable: Array, evictableOrdered: Array, protected: Array, protectedIdx: Set<number> }}
  * keep/evictable 是单元索引分组（相对 messages 的单元序列）；evictableOrdered 按价值升序（先删的在前）
  */
-export function planWorkingSet(messages, { recentUnits = 3 } = {}) {
+export function planWorkingSet(messages, { recentUnits = 3, activeTaskId = null } = {}) {
   const units = groupUnits(messages);
   const n = units.length;
   const protectedIdx = new Set();
   const evictableIdx = new Set();
   const keepIdx = new Set();
 
- // 永久保护：system + **所有 user 消息**（ §P5.1）
- // 【为什么保护所有 user 而不只是第一条】用户在任务过程中追加/修改的约束
- // （"等等，还要考虑 X"、"改用 Y 方案"）同样是必须保留的受保护信息。
- // 只保护第一条 user 会让后续约束在长任务中被淘汰 → 模型丢失用户真实意图。
- // 用户原始目标与约束由程序独立保留（§P6.3），不依赖模型摘要。
+ // 保护策略（§NRF-WO-025 长会话上下文治理）：
+ // system 永远保护。
+ // user 消息：
+ //   - 若提供 activeTaskId（当前活跃任务）：只保护该任务的 user 消息（目标+追加约束），
+ //     已结束旧任务的 user 消息降级为可换出历史（仍可经事件日志/换出清单回读）。
+ //     这避免长会话多任务时所有历史 user 消息被永久保护 → 32K 窗口溢出（L02 253 次 CONTEXT_OVERFLOW 根因）。
+ //   - 若未提供 activeTaskId（单任务/旧行为）：保护所有 user 消息（与旧版一致，不破坏单任务约束保留）。
+ // 【不破坏原意】当前任务的约束仍完整保护；旧任务历史不删除（在 messages 数组与事件日志中保留），
+ //   只是从"活跃工作集"降级，按需可回读。
   for (let i = 0; i < n; i++) {
     const head = units[i].messages[0];
-    if (head?.role === 'system') protectedIdx.add(i);
-    if (head?.role === 'user') protectedIdx.add(i);
+    if (head?.role === 'system') { protectedIdx.add(i); continue; }
+    if (head?.role === 'user') {
+      if (activeTaskId == null) {
+        protectedIdx.add(i); // 旧行为：保护所有 user
+      } else if (head.taskId === activeTaskId || head.taskId == null) {
+        protectedIdx.add(i); // 当前任务 user 或无标记的 user（兼容历史消息）
+      }
+      // 已结束旧任务的 user（taskId 不同）→ 不保护，可换出
+    }
   }
 
  // 当前工作层：最近 recentUnits 个**非保护**单元（从新往旧数，跳过保护单元不占名额）
@@ -530,7 +541,7 @@ export async function buildContext({
   maxOutputTokens,
   options = {},
 }) {
-  const { workingSet = true, recentUnits = 3, compaction = null } = options;
+  const { workingSet = true, recentUnits = 3, compaction = null, activeTaskId = null } = options;
 
   const sysTok = estimateText(systemPrompt).tokens;
   const toolsTok = estimateTools(
@@ -573,7 +584,7 @@ export async function buildContext({
     const effHistoryBudget = Math.max(0, budget0.historyBudget - MANIFEST_RESERVE_TOKENS);
     if (workingSet) {
  //  第一/三级：活跃工作集淘汰（§P4.3）——保留永久保护 + 最近工作层，淘汰更早的可退出信息
-      const ws = planWorkingSet(messages, { recentUnits });
+      const ws = planWorkingSet(messages, { recentUnits, activeTaskId });
       const evictTok = estimateMessages(ws.evictable);
       const neededTrim = historyTok - effHistoryBudget; // 至少要去掉这么多 token
       if (evictTok >= neededTrim) {
@@ -593,6 +604,7 @@ export async function buildContext({
           messages,
           historyBudget: effHistoryBudget,
           evictOrder: ws.evictOrder,
+          activeTaskId,
         });
         kept = trimmed2.messages;
         trimmed = trimmed2.dropped > 0;
@@ -607,7 +619,7 @@ export async function buildContext({
       }
     } else {
  // 对照组 A：旧行为，纯 planTrim（不生成换出清单，保持旧语义用于对照）
-      const trim = planTrim({ messages, historyBudget: budget0.historyBudget });
+      const trim = planTrim({ messages, historyBudget: budget0.historyBudget, activeTaskId });
       kept = trim.messages;
       trimmed = trim.dropped > 0;
       droppedUnits = trim.dropped;
@@ -630,15 +642,15 @@ export async function buildContext({
             content: `[历史连续性摘要 · 派生信息，原始记录仍在事件日志可回读]\n${summary.trim()}`,
             __summary: true,
           };
- // 重新规划：永久保护 + 最近工作层 + 摘要
-          const ws = planWorkingSet(messages, { recentUnits });
+ // 重新规划：永久保护 + 最近工作层 + 摘要（§NRF-WO-025：传 activeTaskId，旧任务 user 可换出）
+          const ws = planWorkingSet(messages, { recentUnits, activeTaskId });
           kept = [...ws.protected, ...ws.keep, summaryMsg];
           summaryApplied = true;
           if (estimateMessages(kept) <= budget0.historyBudget) {
             evictMode = 'compaction';
           } else {
- // 摘要后仍超 → 在摘要基础上再 planTrim 兜底
-            const trimmed3 = planTrim({ messages: kept, historyBudget: budget0.historyBudget });
+ // 摘要后仍超 → 在摘要基础上再 planTrim 兜底（§NRF-WO-025：传 activeTaskId）
+            const trimmed3 = planTrim({ messages: kept, historyBudget: budget0.historyBudget, activeTaskId });
             kept = trimmed3.messages;
             if (trimmed3.overflow) {
               throw new FeatherError(

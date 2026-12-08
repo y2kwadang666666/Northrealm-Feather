@@ -547,10 +547,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           contextWindow: config.contextWindow,
           maxOutputTokens: config.maxOutputTokens,
           // ：注意力控制（活跃工作集）+ 自适应压缩选项
+          // §NRF-WO-025：传 activeTaskId，长会话多任务时只保护当前任务 user 消息，
+          // 旧任务 user 降级为可换出历史（仍留 messages/事件日志可回读），避免 32K 溢出。
           options: {
             workingSet: config.workingSet !== false,
             recentUnits: config.recentUnits ?? 3,
             compaction: config.compaction !== false ? makeCompactor(session, config) : null,
+            activeTaskId: task.id,
           },
         });
         if (pendingQ) {
@@ -1179,8 +1182,11 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
  // 导致同一 session 连续调用 runTask 时（多轮任务），第二轮及之后的 goal 不被添加，
  // 模型持续看到第一轮的目标，持续回答第一轮的答案（C2 连续计算 1/5 失败的根因）。
  // 修复：每次 runTask 调用都添加一条新的 user 消息（当前 goal），模型看到最新的用户指令。
- // 第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
-  const userMsg = { role: 'user', content: goal };
+  // 第一轮：添加 goal（与旧行为一致）；第二轮起：在已有历史后追加新 goal。
+  // 【§NRF-WO-025 长会话上下文治理】标记 taskId：长会话多任务时，planWorkingSet/planTrim
+  // 只保护"当前活跃任务"的 user 消息（目标+约束），已结束旧任务的 user 消息降级为可换出历史
+  // （仍可经事件日志/换出清单回读），避免所有历史 user 消息被永久保护导致 32K 窗口溢出。
+  const userMsg = { role: 'user', content: goal, taskId: task.id };
   // 多模态：把附件元数据挂到消息上，drive 中构建 API 消息时展开为 content 数组
   if (Array.isArray(attachments) && attachments.length > 0) {
     userMsg.attachments = attachments;
