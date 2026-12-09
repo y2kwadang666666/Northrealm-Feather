@@ -962,6 +962,94 @@ test('DOC-82: 多源含图片', async () => {
   } finally { cleanup(root); }
 });
 
+// ── WO-040-R4 P3：GEN-12 多附件综合报告质量审计 ─────────────────────
+
+test('DOC-110: 多源 MD+DOCX+XLSX+PDF+图片 全类型整合', async () => {
+  const root = makeTempDir();
+  try {
+    // MD 源
+    fs.writeFileSync(path.join(root, 'bg.md'), '# 背景\n\n收入目标 500 万。\n\n## 市场\n客户 100 家。\n');
+    // DOCX 源
+    await createDocument({ format: 'docx', output: 'plan.docx', title: '方案', paragraphs: ['预算 300 万。'] }, makeCtx(root));
+    // XLSX 源
+    await createDocument({ format: 'xlsx', output: 'data.xlsx', sheets: [{ name: '经营', headers: ['月份', '收入'], rows: [['1月', 120], ['2月', 135]] }] }, makeCtx(root));
+    // PDF 源（含文本层）
+    const pdf = [
+      '%PDF-1.4',
+      '1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj',
+      '2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj',
+      '3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>> endobj',
+      '4 0 obj <</Length 60>> stream\nBT /F1 12 Tf 72 700 Td (Supplementary note) Tj ET\nendstream endobj',
+      '5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj',
+      'trailer <</Root 1 0 R/Size 6>>',
+    ].join('\n');
+    fs.writeFileSync(path.join(root, 'note.pdf'), pdf);
+    // 图片源
+    fs.writeFileSync(path.join(root, 'photo.png'), makeTestPng());
+
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx', output: 'report.docx', title: '综合报告',
+      sources: ['bg.md', 'plan.docx', 'data.xlsx', 'note.pdf', 'photo.png'],
+    }, ctx);
+    assert.ok(result.path);
+    assertValidZip(result.path);
+
+    // 验证：各源内容都被提取
+    const { readDocument } = await import('../tools/document.mjs');
+    const txt = readDocument({ path: result.path }, ctx).content;
+    assert.match(txt, /500/, 'MD data present');
+    assert.match(txt, /100/, 'MD market data present');
+    assert.match(txt, /300/, 'DOCX data present');
+    assert.match(txt, /120|135/, 'XLSX data present');
+    assert.match(txt, /Supplementary note/, 'PDF text extracted');
+    // 来源标注
+    assert.match(txt, /5 个来源|综合了/, 'source count annotated');
+  } finally { cleanup(root); }
+});
+
+test('DOC-111: 多源 DOCX 源元数据过滤（不污染报告）', async () => {
+  const root = makeTempDir();
+  try {
+    await createDocument({ format: 'docx', output: 'src.docx', title: '源文档', paragraphs: ['真实正文内容。'] }, makeCtx(root));
+    fs.writeFileSync(path.join(root, 'x.md'), '# 标题\n\n另一段。\n');
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx', output: 'r.docx', title: '报告',
+      sources: ['src.docx', 'x.md'],
+    }, ctx);
+    const { readDocument } = await import('../tools/document.mjs');
+    const txt = readDocument({ path: result.path }, ctx).content;
+    // DOCX 源的 read_document 元数据行（"src.docx / Word 文档 | N 段落"）不应进报告
+    // 注意：报告文件本身的 read_document 会输出 "r.docx / Word 文档 | ..." 前缀，
+    // 但我们检查的是 src.docx 的内容不应带其元数据
+    assert.ok(txt.includes('真实正文内容。'), 'real content present');
+    // src.docx 的元数据不应以 "# src.docx 摘要\nsrc.docx\nWord 文档 |" 形式出现
+    const srcBlock = txt.split('src.docx 摘要')[1] || '';
+    assert.ok(!srcBlock.trimStart().startsWith('src.docx'), 'src.docx metadata prefix filtered');
+    assert.ok(!/Word 文档 \|/.test(srcBlock), 'no Word-doc metadata in src block');
+  } finally { cleanup(root); }
+});
+
+test('DOC-112: 多源数据冲突保留（不擅自合并/修改数字）', async () => {
+  const root = makeTempDir();
+  try {
+    // 两个源给出不同数字：MD 说 100 万，XLSX 说 120 万
+    fs.writeFileSync(path.join(root, 'a.md'), '# A\n\n预算 100 万。\n');
+    await createDocument({ format: 'xlsx', output: 'b.xlsx', sheets: [{ name: 'B', headers: ['项目', '预算'], rows: [['B项目', 120]] }] }, makeCtx(root));
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx', output: 'c.docx', title: '冲突测试',
+      sources: ['a.md', 'b.xlsx'],
+    }, ctx);
+    const { readDocument } = await import('../tools/document.mjs');
+    const txt = readDocument({ path: result.path }, ctx).content;
+    // 两个数字都保留（各自标注来源），不擅自选择其一
+    assert.match(txt, /100/, 'MD value 100 preserved');
+    assert.match(txt, /120/, 'XLSX value 120 preserved');
+  } finally { cleanup(root); }
+});
+
 // ── 7. 文档转换（source 参数）───────────────────────────────────────
 
 test('DOC-60: MD→DOCX 转换（GEN-09）', async () => {

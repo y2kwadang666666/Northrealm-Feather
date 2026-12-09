@@ -1210,7 +1210,19 @@ async function mergeMultiSources(sources, ctx, baseSpec) {
         const content = docResult.content || '';
 
         // DOCX/PPTX: 提取文本段落
-        const lines = content.split('\n').filter(l => l.trim() && !/^\s*(行\d+|===)/.test(l));
+        // 过滤 read_document 输出的元数据行（文件名 / 结构统计 / 图片引用标记），
+        // 只保留真实正文内容，避免元数据污染综合报告。
+        const lines = content.split('\n').filter(l => {
+          const t = l.trim();
+          if (!t) return false;
+          if (/^\s*(行\d+|===)/.test(t)) return false;        // Excel 行号/分节
+          if (/^\[图片引用/.test(t)) return false;             // 图片引用标记
+          if (/^\[图片:/.test(t)) return false;
+          if (/\| \d+ 段落/.test(t)) return false;             // "Word 文档 | 6 段落 | ..." 结构行
+          if (/\| \d+ 行/.test(t)) return false;               // "CSV | N 行" 结构行
+          if (/^\S+\.docx$|^\S+\.pptx$|^\S+\.pdf$|^\S+\.xlsx$/.test(t)) return false; // 裸文件名行
+          return true;
+        });
         if (lines.length > 0) {
           const section = { heading: `${src} 摘要`, level: 1, paragraphs: lines.slice(0, 20) };
           merged.sections.push(section);
