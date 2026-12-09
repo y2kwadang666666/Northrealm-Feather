@@ -281,41 +281,47 @@ export function moveToTrash(params) {
   }
 
   let moveMethod = 'rename';
+  let sourceRemoved = true;
   try {
     // 尝试同卷 rename
     fs.renameSync(absSource, destPath);
   } catch (renameErr) {
     // 跨卷或其他失败：降级为 copy + 验证 + unlink
     moveMethod = 'copy+unlink';
+    // 阶段 1：复制 + 校验
     try {
       if (isDir) {
         recursiveCopy(absSource, destPath);
       } else {
         fs.copyFileSync(absSource, destPath);
-        // 校验大小
         if (fs.statSync(absSource).size !== fs.statSync(destPath).size) {
           throw new Error(`复制校验失败：${fileName} 大小不一致`);
         }
       }
-      // 校验通过，删除源
+    } catch (copyErr) {
+      // 复制失败：清理目标副本，保留源文件
+      try {
+        if (fs.existsSync(destPath)) fs.rmSync(destPath, { recursive: true, force: true });
+        fs.rmSync(trashDir, { recursive: true, force: true });
+      } catch { /* 清理失败不影响报告 */ }
+      return {
+        success: false,
+        error: `移动失败（复制阶段）：${renameErr.message} → ${copyErr.message}`,
+        sourcePreserved: true,
+      };
+    }
+    // 阶段 2：删除源文件
+    // 【安全】即使 unlink 失败，源文件仍保留（双份安全：源 + 回收站副本）。
+    //   绝不能因为 unlink 失败就删除回收站副本（那样双份都丢了）。
+    try {
       if (isDir) {
         fs.rmSync(absSource, { recursive: true, force: true });
       } else {
         fs.unlinkSync(absSource);
       }
-    } catch (copyErr) {
-      // 复制/删除失败：清理目标副本，保留源文件
-      try {
-        if (fs.existsSync(destPath)) {
-          fs.rmSync(destPath, { recursive: true, force: true });
-        }
-        fs.rmSync(trashDir, { recursive: true, force: true });
-      } catch { /* 清理失败不影响报告 */ }
-      return {
-        success: false,
-        error: `移动失败（${moveMethod}）：${renameErr.message} → ${copyErr.message}`,
-        sourcePreserved: true,
-      };
+    } catch {
+      sourceRemoved = false;
+      // 源文件删除失败：保留双份，在消息中提示用户
     }
   }
 
@@ -335,6 +341,9 @@ export function moveToTrash(params) {
   } catch { /* 收集失败不影响主流程 */ }
 
   // 6. 写入 metadata.json
+  // 【安全】元数据写入失败不应导致已移入回收站的文件丢失。
+  //   文件已经在回收站中（rename/copy 已成功），只是元数据记录缺失。
+  //   listTrash 会跳过无元数据的条目（防御性设计），用户可以手动查看回收站目录。
   const metadata = {
     version: 1,
     operationId,
@@ -351,16 +360,24 @@ export function moveToTrash(params) {
     files,
     status: 'deleted', // deleted → restored
   };
-  fs.writeFileSync(path.join(trashDir, 'metadata.json'), JSON.stringify(metadata, null, 2));
+  let metaWriteFailed = false;
+  try {
+    fs.writeFileSync(path.join(trashDir, 'metadata.json'), JSON.stringify(metadata, null, 2));
+  } catch {
+    metaWriteFailed = true;
+    // 元数据写入失败：文件已在回收站中，不影响数据安全性。
+    // 返回 success（文件确实移入了回收站），但标记元数据缺失。
+  }
 
   return {
     success: true,
-    message: `已移入回收站：${fileName}（${files.length} 个文件，${totalBytes} 字节）`,
+    message: (metaWriteFailed ? '⚠️ 元数据写入失败，' : '') + (sourceRemoved ? '' : '⚠️ 源文件删除失败，') +
+      `已移入回收站：${fileName}（${files.length} 个文件，${totalBytes} 字节）`,
     operationId,
     trashPath: destPath,
     filesMoved: files.length,
     totalBytes,
-    sourcePreserved: false,
+    sourcePreserved: !sourceRemoved,
   };
 }
 
@@ -533,8 +550,16 @@ export function restoreTrash(params) {
       } else {
         fs.mkdirSync(targetDir, { recursive: true });
         fs.copyFileSync(actualTrashPath, targetPath);
+        // 【安全】校验大小后再删除回收站副本
+        const srcSize = fs.statSync(actualTrashPath).size;
+        const destSize = fs.statSync(targetPath).size;
+        if (srcSize !== destSize) {
+          // 校验失败：删除不完整的副本，保留回收站文件
+          try { fs.unlinkSync(targetPath); } catch { /* 忽略 */ }
+          throw new Error(`恢复校验失败：大小不一致（源 ${srcSize}B ≠ 目标 ${destSize}B）`);
+        }
       }
-      // 校验后删除回收站副本
+      // 校验通过，删除回收站副本
       if (isDir) {
         fs.rmSync(actualTrashPath, { recursive: true, force: true });
       } else {

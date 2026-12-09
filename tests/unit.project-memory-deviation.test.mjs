@@ -58,7 +58,7 @@ function makeSession(dataDir, { id, workspace, model, messages }) {
   const sessionDir = path.join(dataDir, 'sessions', id);
   fs.mkdirSync(sessionDir, { recursive: true });
   const now = new Date();
-  const localIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}.000Z`;
+  const localIso = now.toISOString();
   const events = messages.map((m, i) =>
     JSON.stringify({ seq: i + 1, ts: m.ts || localIso, type: 'message', data: { message: m } })
   ).join('\n') + '\n';
