@@ -395,8 +395,61 @@ $ feather run "用 my_tool 处理 report.csv"
 完整参考：[docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md)。
 可用示例：[examples/extensions/file-info.mjs](examples/extensions/file-info.mjs)。
 
+## Git 与联网能力（v0.6.1）
+
+### Git 原生开发能力
+
+灵羽通过系统 Git CLI 参与真实软件开发（不新建 Git 工具、不引入 Git SDK，所有操作走 `execute_command`）：
+
+| 能力 | 方式 |
+|---|---|
+| 仓库 | `git init`、`git clone`、`git status`、`git log`、`git diff`、`git show` |
+| 分支 | `git branch`、`git checkout`、合并、冲突识别与解决 |
+| 修改 | `git add`、`git commit` |
+| 同步 | `git fetch`、`git pull`、`git push` |
+| 远程 | `git remote -v`、`git remote add/set-url/remove` |
+| 标签 | `git tag`、`git tag -d` |
+
+平台无关：支持任何符合 Git 协议的远程仓库（GitHub、GitLab、Gitea、Bitbucket、自建）。认证复用系统 Git Credential Manager 或 SSH Agent——灵羽不存储、不显示 Token。
+
+工作区保护由 Git 自身保障：未提交修改阻止 checkout、未跟踪文件不自动清理、强制推送/reset 需要用户明确授权。
+
+### 轻量 HTTP 访问
+
+新增内置 `http_get` 工具，让模型直接获取已知 URL 的文本或 JSON 内容（Node.js 内置模块，零依赖）：
+
+- **方法**：GET、HEAD
+- **响应**：文本或 JSON（自动格式化），最大 1 MB（截断标记）
+- **超时**：1 s – 120 s（默认 30 s）
+- **重定向**：手动跟随，最多 5 次，每次检查安全边界
+- **安全**：阻止云元数据地址、阻止非 http/https 重定向、URL 凭据脱敏
+- **只读**：无 POST/PUT/DELETE、不执行脚本、不下载二进制
+
+### 代理配置
+
+`http_get` 工具支持三种代理类型，通过 `config/feather.json` 或 `FEATHER_PROXY` 环境变量配置：
+
+```jsonc
+// config/feather.json
+{
+  "proxy": "socks5://127.0.0.1:7890",
+  // 或: "http://127.0.0.1:1080"
+  // 或: "https://proxy.corp.com:3128"
+  // 或: "socks5://user:pass@127.0.0.1:7890"
+}
+```
+
+| 代理类型 | 适用场景 |
+|---|---|
+| `http://host:port` | HTTP 正向代理（HTTPS 目标走 CONNECT 隧道） |
+| `https://host:port` | TLS 代理 |
+| `socks5://host:port` | SOCKS5 代理（无认证或用户名密码） |
+
+**模型调用不走代理。** 模型始终直连本地 `baseURL`（如 `http://127.0.0.1:11434/v1`）。只有 `http_get` 工具读取代理配置。这是设计意图：模型本地运行，GitHub、API 文档或其他远程资源可通过代理访问。
+
 ## 路线图
 
+- **v0.6.1** — Git 原生开发、`http_get` 工具、代理支持（HTTP/HTTPS/SOCKS5）。
 - **v0.6.0** — 扩展接口：通用工具扩展接口、开发者文档、参考示例。
 - Office 文档编辑作为第一个社区扩展案例（不进核心）。
 - 语义压缩在持续上下文压力下的调优。

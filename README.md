@@ -416,8 +416,73 @@ $ feather run "Use my_tool to process report.csv"
 Full reference: [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md).
 Working example: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
+## Git & Network (v0.6.1)
+
+### Git-native development
+
+Feather participates in real software development through the system Git CLI (no new
+Git tool, no Git SDK — all operations go through `execute_command`):
+
+| Capability | How |
+|---|---|
+| Repository | `git init`, `git clone`, `git status`, `git log`, `git diff`, `git show` |
+| Branching | `git branch`, `git checkout`, merge, conflict detection & resolution |
+| Modification | `git add`, `git commit` |
+| Sync | `git fetch`, `git pull`, `git push` |
+| Remote | `git remote -v`, `git remote add/set-url/remove` |
+| Tags | `git tag`, `git tag -d` |
+
+Platform-agnostic: works with any Git protocol remote (GitHub, GitLab, Gitea,
+Bitbucket, self-hosted). Authentication reuses the system's Git Credential Manager
+or SSH agent — Feather never stores or displays tokens.
+
+Workspace protection is built into Git itself: uncommitted changes block checkout,
+untracked files are never auto-cleaned, and force-push/reset require explicit user
+authorization through the agent's operation constraints.
+
+### Lightweight HTTP access
+
+A new built-in `http_get` tool lets the model fetch text or JSON from a known URL
+using Node.js built-in modules (zero dependencies):
+
+- **Methods**: GET, HEAD
+- **Response**: text or JSON (auto-formatted), max 1 MB (truncation flagged)
+- **Timeout**: 1 s – 120 s (default 30 s)
+- **Redirects**: manual follow, max 5 hops, per-hop safety check
+- **Security**: cloud metadata address blocked, non-http/https redirects blocked,
+  URL credentials redacted in all output
+- **Read-only**: no POST/PUT/DELETE, no script execution, no binary download
+
+### Proxy configuration
+
+The `http_get` tool supports three proxy types, configurable in
+`config/feather.json` or via the `FEATHER_PROXY` environment variable:
+
+```jsonc
+// config/feather.json
+{
+  "proxy": "socks5://127.0.0.1:7890",
+  // or: "http://127.0.0.1:1080"
+  // or: "https://proxy.corp.com:3128"
+  // or: "socks5://user:pass@127.0.0.1:7890"
+}
+```
+
+| Proxy type | Use case |
+|---|---|
+| `http://host:port` | HTTP forward proxy (CONNECT tunnel for HTTPS targets) |
+| `https://host:port` | TLS proxy |
+| `socks5://host:port` | SOCKS5 proxy (no-auth or username/password) |
+
+**Model calls are not proxied.** The model always connects to the local `baseURL`
+directly (e.g. `http://127.0.0.1:11434/v1`). Only the `http_get` tool reads the
+proxy setting. This is the intended design: the model runs locally, while GitHub,
+API documentation, or other remote resources can be reached through a proxy when
+the network requires it.
+
 ## Roadmap
 
+- **v0.6.1** — Git-native development, `http_get` tool, proxy support (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.
 - Office document editing as the first community extension case (not in core).
 - Semantic compaction tuning under sustained context pressure.

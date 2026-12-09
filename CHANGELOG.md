@@ -2,6 +2,36 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.6.1] - 2026-12-09
+
+### Added
+- **Git-native development capability.** Feather can now participate in real software development through the existing `execute_command` tool: clone, status, log, diff, branch, checkout, add, commit, fetch, pull, push, remote, and tag. No new Git tool is added — all operations go through the system Git CLI, keeping the platform-agnostic and dependency-free design. Verified with deterministic local tests (init → commit → branch → conflict → resolve → merge), workspace protection (uncommitted changes block checkout), and a public repository read-only test (clone/fetch/diff on git/git.git).
+- **Lightweight HTTP access tool (`http_get`).** A new built-in tool lets the model directly fetch text or JSON from a known URL using Node.js built-in `http`/`https` modules (zero dependencies). Supports GET and HEAD, JSON auto-formatting, 1 MB response truncation, 1 s–120 s timeout, manual redirect following (max 5 hops with per-hop safety checks), and structured error returns. Read-only by design — no POST/PUT/DELETE, no script execution, no binary download.
+- **Proxy support (HTTP / HTTPS / SOCKS5).** The `http_get` tool reads proxy configuration from `config/feather.json` (`"proxy"` field) or the `FEATHER_PROXY` environment variable. Supported formats:
+  - `http://host:port` — HTTP forward proxy (absolute URI for HTTP targets, CONNECT tunnel for HTTPS targets)
+  - `https://host:port` — HTTPS proxy (TLS to proxy, then CONNECT tunnel)
+  - `socks5://host:port` — SOCKS5 proxy (manual handshake: no-auth or username/password, then CONNECT + TLS tunnel)
+  - Authentication: `scheme://user:pass@host:port`
+  All three proxy types are implemented with Node.js built-in `net`/`tls`/`http`/`https` modules — zero third-party dependencies.
+- **Proxy is independent from model calls.** Model inference uses the local `baseURL` directly (no proxy). Only the `http_get` tool reads the proxy setting. This means the model can run locally while GitHub or other remote resources are accessed through a proxy — a common setup for developers who need to reach GitHub from behind a firewall.
+- **HTTP security hardening.** Cloud metadata address (169.254.169.254) is blocked. Redirect targets are checked against the same safety rules (max 5 redirects, protocol must remain http/https). URL credentials (`user:pass@host`) are redacted in all error messages and output. Localhost and private network addresses remain accessible (single-user local software).
+
+### Changed
+- `tools/http.mjs` rewritten from `fetch`-based to `node:http`/`node:https`/`node:net`/`node:tls` implementation to enable proxy support (Node 22's built-in `fetch`/undici does not honor system proxy environment variables).
+- `cli/main.mjs` passes the loaded config object to `createHttpGetTool()` so the tool can read the `proxy` field.
+- 6 new security boundary unit tests (H13–H18): cloud metadata block, redirect-to-non-http-protocol block, credential redaction, localhost allowed, redirect count reported, redirect to file protocol block.
+
+### Verified
+- 416 / 416 unit tests passing (398 baseline + 12 HTTP + 6 security boundary).
+- Git deterministic tests: init / commit / branch / conflict (real CONFLICT markers) / resolve / merge / remote / tag / Chinese path / space path — all pass.
+- Public repository read-only: clone/fetch/status/log/diff on git/git.git — pass.
+- Workspace protection: uncommitted changes correctly block `git checkout` — pass.
+- HTTP real access: Node.js documentation (695 KB, 200) and GitHub API (6.4 KB, 200) — pass.
+- Proxy actual-connection test: BLOCKED (requires a live proxy server; configuration parsing and code paths verified).
+
+### Product note
+v0.6.1 positions Feather as a **local development agent** that can genuinely participate in software engineering: it reads and writes code, manages Git repositories, and accesses remote technical resources — all through the system tools it already has (Git CLI, Node.js built-in network modules). No IDE, no GitHub SDK, no browser, no plugin marketplace. The model runs locally; the network can go through a proxy when needed.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
