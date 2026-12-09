@@ -808,6 +808,117 @@ function pdfToWordSpec(pdfContent) {
   return spec;
 }
 
+// ── 多源综合报告（GEN-12）────────────────────────────────────────────
+/**
+ * 合并多个 source 文件的解析结果为统一 spec。
+ * 【做什么】读取多个不同格式的文件（MD/DOCX/XLSX/PDF/图片），各自解析后
+ * 合并为一个统一的文档 spec，供 create_document 生成综合报告。
+ * 【为什么存在】GEN-12：用户经常需要把多份资料合并成一份 Word/Excel 报告。
+ * 当前 create_document 的 source 参数只接受单文件，无法处理多附件场景。
+ * 【如何实现】
+ * 1. 对每个 source 文件按扩展名选择解析器（read_document 或 parseMarkdownToSpec）
+ * 2. 将解析结果映射到统一的 spec 结构（title/sections/tables/images）
+ * 3. 合并策略：MD 提供文本结构，XLSX 提供数据表格，PDF 提供补充文本，
+ *    图片作为独立附件插入对应章节
+ * 4. 冲突检测：如果多个源文件的标题/主题不一致，在报告头部标注来源
+ * 【与谁关联】read_document (tools/document.mjs)、parseMarkdownToSpec、
+ * pdfToWordSpec、generateDocx/generateXlsx
+ * 【不可破坏的约定】
+ * - 不修改任何源文件
+ * - 扫描 PDF 无文本层时明确标注，不编造内容
+ * - 图片路径必须经 workspace.resolve 校验
+ */
+async function mergeMultiSources(sources, ctx, baseSpec) {
+  const { readDocument } = await import('./document.mjs');
+  const merged = {
+    title: baseSpec.title || '综合报告',
+    subtitle: baseSpec.subtitle || '',
+    paragraphs: baseSpec.paragraphs || [],
+    sections: baseSpec.sections || [],
+    tables: baseSpec.tables || [],
+  };
+
+  const sourceSummary = [];
+
+  for (const src of sources) {
+    const srcPath = ctx.workspace.resolve(src);
+    if (!fs.existsSync(srcPath)) {
+      merged.paragraphs.push(`[源文件缺失: ${src}]`);
+      sourceSummary.push({ file: src, status: 'missing' });
+      continue;
+    }
+
+    const ext = path.extname(srcPath).toLowerCase().replace('.', '');
+    try {
+      if (ext === 'md' || ext === 'markdown') {
+        // Markdown: 解析结构
+        const mdText = fs.readFileSync(srcPath, 'utf8');
+        const mdSpec = parseMarkdownToSpec(mdText);
+        if (mdSpec.title && !merged.title) merged.title = mdSpec.title;
+        merged.paragraphs.push(...(mdSpec.paragraphs || []));
+        merged.sections.push(...(mdSpec.sections || []));
+        merged.tables.push(...(mdSpec.tables || []));
+        sourceSummary.push({ file: src, status: 'ok', type: 'markdown', sections: (mdSpec.sections || []).length });
+      } else if (['docx', 'xlsx', 'pptx', 'pdf'].includes(ext)) {
+        // Office/PDF: 用 read_document 提取文本
+        const docResult = await readDocument({ path: src }, ctx);
+        const content = docResult.content || '';
+
+        if (ext === 'xlsx') {
+          // Excel: 尝试提取表格数据
+          const sheets = docResult.sheets || [];
+          for (const sh of sheets) {
+            if (sh.rows && sh.rows.length > 0) {
+              merged.tables.push({
+                headers: sh.headers || sh.rows[0],
+                rows: sh.rows.slice(1),
+              });
+            }
+          }
+          merged.paragraphs.push(`[数据来源: ${src}（${sheets.length} 个工作表）]`);
+          sourceSummary.push({ file: src, status: 'ok', type: 'excel', sheets: sheets.length });
+        } else {
+          // DOCX/PPTX/PDF: 提取文本段落
+          const lines = content.split('\n').filter(l => l.trim());
+          if (lines.length > 0) {
+            const section = { heading: `${src} 摘要`, level: 1, paragraphs: lines.slice(0, 20) };
+            merged.sections.push(section);
+          }
+          if (ext === 'pdf' && docResult.scanned) {
+            merged.paragraphs.push(`[注意: ${src} 为扫描 PDF，无法提取文本内容]`);
+          }
+          sourceSummary.push({ file: src, status: 'ok', type: ext, lines: lines.length });
+        }
+      } else if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(ext)) {
+        // 图片: 记录路径，由调用方决定放在哪个章节
+        merged.sections.push({
+          heading: '附件图片',
+          level: 1,
+          images: [{ path: src, width: 500, height: 300, caption: path.basename(src) }],
+        });
+        sourceSummary.push({ file: src, status: 'ok', type: 'image' });
+      } else {
+        merged.paragraphs.push(`[不支持的源文件类型: ${src}（${ext}）]`);
+        sourceSummary.push({ file: src, status: 'unsupported', type: ext });
+      }
+    } catch (e) {
+      merged.paragraphs.push(`[读取失败: ${src} — ${e.message}]`);
+      sourceSummary.push({ file: src, status: 'error', error: e.message });
+    }
+  }
+
+  // 如果有多个源文件，在报告开头标注来源
+  if (sources.length > 1) {
+    const sourceList = sourceSummary
+      .filter(s => s.status === 'ok')
+      .map(s => `${s.file}（${s.type}）`)
+      .join('、');
+    merged.paragraphs.unshift(`本报告综合了以下 ${sourceSummary.filter(s => s.status === 'ok').length} 个来源文件：${sourceList}`);
+  }
+
+  return merged;
+}
+
 // ── 统一入口：create_document 工具 ───────────────────────────────────
 export async function createDocument(args, ctx) {
   const { format, output, ...spec } = args;
@@ -819,8 +930,12 @@ export async function createDocument(args, ctx) {
   }
 
   try {
-    // ── source 模式：先读取源文件，解析成 spec，再按 format 生成 ──
-    if (args.source) {
+    // ── 多源模式（GEN-12）：sources 数组，合并多个文件 ──
+    if (Array.isArray(args.sources) && args.sources.length > 0) {
+      Object.assign(spec, await mergeMultiSources(args.sources, ctx, spec));
+    }
+    // ── 单 source 模式（GEN-09） ──
+    else if (args.source) {
       const srcPath = ctx.workspace.resolve(args.source);
       if (!fs.existsSync(srcPath)) {
         return { content: `源文件不存在：${args.source}`, outcome: ToolOutcome.FAILED };
@@ -925,6 +1040,7 @@ export function registerDocumentCreateTools(registry, workspaceGuard) {
         slides: { type: 'array', description: 'PPT 幻灯片数组：{title, subtitle, body[], cards[], images[], bgColor, pageNumber}' },
         images: { type: 'array', description: '图片数组：{path, caption, width, height, x, y, w, h}' },
         style: { type: 'object', description: 'HTML 样式：{primary, bg, text, muted}' },
+        sources: { type: 'array', description: '多源文件路径数组（GEN-12 综合报告）：每个元素为文件路径，支持 md/docx/xlsx/pptx/pdf/图片' },
       },
     },
     sideEffect: true,

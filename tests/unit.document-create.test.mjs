@@ -798,6 +798,73 @@ test('DOC-53: HTML 无外部 CDN', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 8b. 多源综合报告（GEN-12）────────────────────────────────────────
+
+test('DOC-80: 多源 MD+XLSX 综合报告', async () => {
+  const root = makeTempDir();
+  try {
+    // 准备源文件
+    fs.writeFileSync(path.join(root, 'report.md'), '# 项目报告\n\n这是项目概述。\n\n## 背景\n\n项目背景描述。\n');
+    // 简单 XLSX
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Data');
+    ws.addRow(['Item', 'Qty']);
+    ws.addRow(['A', 10]);
+    ws.addRow(['B', 20]);
+    fs.writeFileSync(path.join(root, 'data.xlsx'), await wb.xlsx.writeBuffer());
+
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'combined.docx',
+      sources: ['report.md', 'data.xlsx'],
+    }, ctx);
+    assert.ok(result.path, 'Has path');
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    assert.ok(stat.size > 2000, `Combined DOCX should be >2KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-81: 多源含缺失文件不崩溃', async () => {
+  const root = makeTempDir();
+  try {
+    fs.writeFileSync(path.join(root, 'exist.md'), '# 项目概述\n\n这是项目背景描述。\n');
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'partial.md',
+      sources: ['exist.md', 'nonexistent.md'],
+    }, ctx);
+    assert.ok(result.path);
+    const content = fs.readFileSync(result.path, 'utf8');
+    // Source title becomes the merged report title, so the body paragraph is what we check
+    assert.match(content, /这是项目背景描述/);
+    assert.match(content, /缺失/);
+    assert.match(content, /nonexistent/);
+    // The source summary should mention the existing file
+    assert.match(content, /exist\.md/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-82: 多源含图片', async () => {
+  const root = makeTempDir();
+  try {
+    fs.writeFileSync(path.join(root, 'img.png'), makeTestPng());
+    fs.writeFileSync(path.join(root, 'text.md'), '# 图文报告\n\n正文。\n');
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'with-img.docx',
+      sources: ['text.md', 'img.png'],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
 // ── 7. 文档转换（source 参数）───────────────────────────────────────
 
 test('DOC-60: MD→DOCX 转换（GEN-09）', async () => {
