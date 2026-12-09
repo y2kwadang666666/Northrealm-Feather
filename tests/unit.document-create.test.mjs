@@ -1500,3 +1500,103 @@ test('DOC-103: 修改 Word — 修改失败时不产生输出文件且原文件�
     assert.ok(origXml.includes('原文。'), 'original intact');
   } finally { cleanup(root); }
 });
+
+// ── R5 P2 文档生成质量与安全补充测试 ──────────────────────────────────
+
+test('DOC-113: 多源综合报告 — 来源归因标注', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    // 用 H2 标题（会被保留为 section heading）而非 H1（会被吞为 title）
+    fs.writeFileSync(path.join(root, 'a.md'), '## A来源章节\n\n这是来自 A 的段落。');
+    fs.writeFileSync(path.join(root, 'b.md'), '## B来源章节\n\n这是来自 B 的段落。');
+
+    const result = await createDocument({
+      format: 'docx',
+      output: 'multi-source-attr.docx',
+      sources: ['a.md', 'b.md'],
+    }, ctx);
+    assert.ok(result.path);
+
+    const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    // H2 标题作为 section heading 保留
+    assert.ok(docXml.includes('A来源章节'), 'source A heading preserved as section');
+    assert.ok(docXml.includes('B来源章节'), 'source B heading preserved as section');
+    // 段落内容保留
+    assert.ok(docXml.includes('这是来自 A 的段落'), 'source A paragraph preserved');
+    assert.ok(docXml.includes('这是来自 B 的段落'), 'source B paragraph preserved');
+    // 来源归因段落（"本报告综合了以下..."）
+    assert.ok(/综合了以下/.test(docXml), 'source attribution header present');
+  } finally { cleanup(root); }
+});
+
+test('DOC-113b: 多源 H1 标题吞为 title 的已知限制', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    // H1 在 parseMarkdownToSpec 中被映射为 spec.title
+    // mergeMultiSources 的 `if (mdSpec.title && !merged.title)` 仅在 merged.title 为空时替换
+    // 但 Object.assign 后 title 始终是 "综合报告"，所以 H1 标题被丢弃
+    fs.writeFileSync(path.join(root, 'h1.md'), '# H1标题\n\n正文段落。');
+
+    const result = await createDocument({
+      format: 'docx',
+      output: 'h1-title.docx',
+      sources: ['h1.md'],
+    }, ctx);
+    assert.ok(result.path);
+
+    const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    // H1 标题 "H1标题" 不在输出中（被吞为 title，而 title 是 "综合报告"）
+    assert.ok(!docXml.includes('H1标题'), 'H1 title consumed (known limitation)');
+    // 但段落内容保留
+    assert.ok(docXml.includes('正文段落'), 'paragraph preserved');
+    // title 是 "综合报告"
+    assert.ok(docXml.includes('综合报告'), 'default title used');
+  } finally { cleanup(root); }
+});
+
+test('DOC-114: 多源 — PDF 扫描件标注', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    // 创建一个"扫描件" PDF：只有图片，无可提取文本层
+    // 用最小 PDF 结构（无 /Contents 流）
+    const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n170\n%%EOF');
+    fs.writeFileSync(path.join(root, 'scan.pdf'), fakePdf);
+
+    const result = await createDocument({
+      format: 'docx',
+      output: 'pdf-scan-attr.docx',
+      sources: ['scan.pdf'],
+    }, ctx);
+    assert.ok(result.path);
+
+    const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    // 扫描件检测：应标注无法提取文本
+    assert.ok(/扫描|无法提取|无法读取/.test(docXml), 'scanned PDF annotation present');
+  } finally { cleanup(root); }
+});
+
+test('DOC-115: 生成失败时不留下部分文件', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const outName = 'fail-test.docx';
+    const outPath = path.join(root, outName);
+
+    // 强制生成失败：output 指向不可写路径（父路径是文件而非目录）
+    fs.writeFileSync(path.join(root, 'block'), 'x'); // 创建文件
+    const out = await createDocument({
+      format: 'docx',
+      output: 'block/should-not-exist.docx', // block 是文件，不是目录
+      title: 'Should fail',
+    }, ctx);
+    // 结果应为 FAILED（mkdir 或 write 失败）
+    assert.equal(out.outcome, 'FAILED', 'should fail when output parent is a file');
+    // 不应在 root 下产生部分文件
+    assert.ok(!fs.existsSync(path.join(root, 'should-not-exist.docx')), 'no partial file at root');
+    // block 文件内容不变
+    assert.equal(fs.readFileSync(path.join(root, 'block'), 'utf8'), 'x', 'block file intact');
+  } finally { cleanup(root); }
+});

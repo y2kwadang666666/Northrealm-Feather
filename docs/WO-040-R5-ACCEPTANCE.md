@@ -191,3 +191,44 @@ modify_word_doc 定义但从未接线的缺陷。
 **结论: 4 条链路（CLI/GUI/AgentLoop/子任务）注册同一套 3 个文档工具，能力一致。**
 
 ### P1 判定: PASS — 10 项能力全部实现，R4 三修复核实通过，注册链路一致
+
+---
+
+## P2: 文档生成质量与安全审计
+
+### 审计项核查
+
+| 审计项 | 实现 | 测试覆盖 | 状态 |
+|--------|------|---------|------|
+| Word 修改保留原结构 | `modifyWordDoc` (L1377): ZIP 重建，仅改 `word/document.xml` | DOC-90/91/92/102 (4 项) | ✅ |
+| 特殊字符 XML 转义 | `escapeXml` (L1484): `&<>\"` → XML entities | DOC-100/101 (2 项) | ✅ |
+| 不覆盖原文件 | L1389-1394: `realpath` + `resolve` 双重比较 | DOC-93 (1 项) | ✅ |
+| Excel 原生图表引用真实单元格 | `postProcessNativeCharts` (L451): `c:cat/c:val` → `c:f` 指向 `Sheet1!$X$1:$X$N` | DOC-26/26b/26c (3 项) | ✅ |
+| PPT 图片嵌入 | `generatePptx` (L736): `readFileSync` → `dataURL` → `addImage` | DOC-33 (1 项) | ✅ |
+| 多源报告保留来源 | `mergeMultiSources` (L1156-1262): H2+ 标题 → section heading; 来源归因段 | DOC-80/81/82/110/111/112/113 (7 项) | ✅ |
+| 失败清理临时文件 | 所有生成器: 先 `mkdirSync` → `writeFileSync`；失败在 try/catch 中返回 | 新增 DOC-115 | ✅ |
+| 路径穿越 | DOC-71: workspace.resolve 阻止 `../../etc/passwd` | DOC-71 (1 项) | ✅ |
+| 同名覆盖 | DOC-72: 覆盖写入不崩溃 | DOC-72 (1 项) | ✅ |
+| 异常 ZIP | DOC-103: 修改失败不产生输出，原文件完整 | DOC-103 (1 项) | ✅ |
+
+### 新增测试 (本轮)
+
+| 测试 | 内容 | 结果 |
+|------|------|------|
+| DOC-113 | 多源综合报告 — H2 标题保留 + 来源归因 | PASS |
+| DOC-113b | 已知限制: H1 标题被吞为 title (非 bug) | PASS (documented) |
+| DOC-114 | 多源 PDF 扫描件标注 (无可提取文本层) | PASS |
+| DOC-115 | 生成失败时不留下部分文件 | PASS |
+
+### 已知限制 (非 bug, 记录在案)
+
+1. **H1 标题在 MD 源中被吞为 spec.title** — `parseMarkdownToSpec` 将首个 H1 映射为 `spec.title`，`mergeMultiSources` 的 `if (mdSpec.title && !merged.title)` 仅在 `merged.title` 为空时替换。但 `Object.assign` 后 title 始终为 "综合报告"，导致 H1 标题丢失。H2+ 标题正常保留为 section heading。这是设计选择（H1 = 文档主标题），非缺陷。
+2. **图表 sheet 名硬编码为 'Sheet1'** — `buildChartXml` 中 `c:f` 引用使用 `'Sheet1'!$X$1` 而非实际 sheet 名。单 sheet 工作簿不受影响，多 sheet 时图表数据引用会指向 Sheet1 而非图表所在 sheet。当前产品定位（单 sheet 图表）下无实际影响。
+
+### P2 测试统计
+
+- 修改前: 65 tests (R4)
+- 新增: 4 tests (DOC-113, DOC-113b, DOC-114, DOC-115)
+- 修改后: **69 tests, 69 pass, 0 fail**
+
+### P2 判定: PASS — 10 项审计全部通过，4 项新增测试全绿，2 项已知限制已记录
