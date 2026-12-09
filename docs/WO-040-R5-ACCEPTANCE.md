@@ -126,3 +126,68 @@ d908b21 fix(doc): robust xlsx sheet discovery + GEN-12 Excel data extraction + P
 | 忽略目录文件 | 全部为本地开发/运行产物，不入仓库 |
 
 **P0 判定: PASS (含 1 项 lock 版本修复)**
+
+---
+
+## P1: 文档能力最终一致性审计
+
+### 10 项能力逐项核查
+
+| # | 能力 | 实现文件 | 核心函数 | 状态 |
+|---|------|---------|---------|------|
+| 1 | DOCX 读取 | tools/document.mjs | `parseDocx` (L292) → `readDocument` (L926) | ✅ 已实现 |
+| 2 | XLSX 读取 | tools/document.mjs | `parseXlsx` (L381) → `readDocument` (L926) | ✅ 已实现 |
+| 3 | PPTX 读取 | tools/document.mjs | `parsePptx` (L522) → `readDocument` (L926) | ✅ 已实现 |
+| 4 | PDF 读取 | tools/document.mjs | `parsePdf` (L606) → `readDocument` (L926) | ✅ 已实现 |
+| 5 | MD 读取 | tools/document.mjs | `parseMarkdown` (L869) → `readDocument` (L926) | ✅ 已实现 |
+| 6 | HTML 读取 | tools/document.mjs | `parseHtml` (L802) → `readDocument` (L926) | ✅ 已实现 |
+| 7 | DOCX 生成 | tools/document-create.mjs | `generateDocx` (L33) → `createDocument` (L1268) | ✅ 已实现 |
+| 8 | XLSX 生成 | tools/document-create.mjs | `generateXlsx` (L298) → `createDocument` (L1268) | ✅ 已实现 |
+| 9 | PPTX 生成 | tools/document-create.mjs | `generatePptx` (L660) → `createDocument` (L1268) | ✅ 已实现 |
+| 10 | MD/HTML 生成 | tools/document-create.mjs | `generateMarkdown` (L775) / `generateHtml` (L868) → `createDocument` | ✅ 已实现 |
+
+**附加能力**:
+- Word 修改 (GEN-13): `modifyWordDoc` (L1377) — replace/append 模式
+- 多源综合 (GEN-12): `mergeMultiSources` (L1163) — 5 种源文件合并
+- Excel 原生图表 (R4): `postProcessNativeCharts` (L451) — OOXML 图表 part
+
+### R4 已修复 3 项核实
+
+**1. Sheet 属性解析不依赖 XML 顺序** ✅
+```
+位置: tools/document.mjs L391-400
+方法: 逐属性独立解析 name="...", sheetId="...", r:id="..."
+验证: 不再使用固定顺序正则，exceljs 生成的 state 属性不再导致漏 sheet
+```
+
+**2. GEN-12 真正提取 Excel 单元格数据** ✅
+```
+位置: tools/document-create.mjs L1194-1205
+方法: 用 parseXlsx 直接从工作簿提取 (而非 read_document 的 sheets 名数组)
+      xlsxContentToTables (L1097) 重建 headers+rows 表格结构
+验证: 综合报告中 Excel 数据以真实表格呈现，非仅工作表名
+```
+
+**3. PDF 扫描件检测一致** ✅
+```
+位置: tools/document-create.mjs L1230-1233
+方法: 从 read_document 返回的 content 文本检测 "扫描件|无可提取的文本层"
+验证: 扫描 PDF 在综合报告中标注 "无法提取文本内容"，与 read_document 行为一致
+```
+
+### 工具注册链路一致性
+
+| 入口 | 注册调用 | 工具数 | 一致性 |
+|------|---------|--------|--------|
+| CLI (`cli/main.mjs` L171-173) | `registerDocumentTools(registry)` + `registerDocumentCreateTools(registry)` | 3 (read_document, create_document, modify_word_doc) | ✅ |
+| GUI (`gui/server.mjs` L128-129) | `registerDocumentTools(registry)` + `registerDocumentCreateTools(registry, createWorkspaceGuard(WORKSPACE))` | 3 (同上) | ✅ |
+| AgentLoop (`core/loop.mjs`) | 通过 `o.registry` (L1551) 接收外部传入的 registry | 3 (同上) | ✅ |
+| 子任务 (`core/task.mjs`) | 通过 `registry` 参数传递 | 3 (同上) | ✅ |
+
+**关键发现**: `registerDocumentCreateTools` (L1618) 内部调用 `registerModifyWordTools` (L1662)，
+确保 modify_word_doc 随 create_document 一起注册。R4 849dc70 提交修复了此前
+modify_word_doc 定义但从未接线的缺陷。
+
+**结论: 4 条链路（CLI/GUI/AgentLoop/子任务）注册同一套 3 个文档工具，能力一致。**
+
+### P1 判定: PASS — 10 项能力全部实现，R4 三修复核实通过，注册链路一致
