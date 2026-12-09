@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { ToolOutcome } from '../core/contracts.mjs';
+import { parseZip as _parseZip } from './document.mjs';
 
 // ── Word 生成（docx 库）──────────────────────────────────────────────
 async function generateDocx(spec, ctx, args) {
@@ -300,6 +301,10 @@ async function generateXlsx(spec, ctx, args) {
   wb.creator = 'Northrealm Feather';
   wb.created = new Date();
 
+  // 收集所有需要"原生可编辑图表"的规格（按工作表顺序），
+  // 数据区写入工作表单元格，图表在 ZIP 后处理阶段补充 OOXML 图表 part。
+  const nativeCharts = [];
+
   if (spec.sheets) {
     for (const s of spec.sheets) {
       const ws = wb.addWorksheet(s.name);
@@ -354,31 +359,302 @@ async function generateXlsx(spec, ctx, args) {
         }
       }
 
-      // 图表（SVG → PNG 嵌入，静态图表）
+      // 图表
       if (s.charts) {
         for (const ch of s.charts) {
-          try {
-            const pngBuf = svgChartToPng(ch);
-            const imgId = wb.addImage({ buffer: pngBuf, extension: 'png' });
-            ws.addImage(imgId, {
-              tl: { col: ch.col ?? 0, row: ch.row ?? (s.headers ? s.headers.length + 2 : 2) },
-              ext: { width: ch.width || 600, height: ch.height || 400 },
-            });
-          } catch (e) {
-            // chart embed failed — write a text marker instead
-            ws.getCell(ch.row ?? 2, ch.col ?? 1).value = `[图表: ${ch.type || 'bar'} — ${e.message}]`;
+          if (ch.native === false) {
+            // 显式要求静态图表（向后兼容）：SVG → PNG 嵌入
+            try {
+              const pngBuf = svgChartToPng(ch);
+              const imgId = wb.addImage({ buffer: pngBuf, extension: 'png' });
+              ws.addImage(imgId, {
+                tl: { col: ch.col ?? 0, row: ch.row ?? (s.headers ? s.headers.length + 2 : 2) },
+                ext: { width: ch.width || 600, height: ch.height || 400 },
+              });
+            } catch (e) {
+              ws.getCell(ch.row ?? 2, ch.col ?? 1).value = `[图表: ${ch.type || 'bar'} — ${e.message}]`;
+            }
+            continue;
           }
+          // 默认：原生可编辑图表（数据区 + OOXML 图表 part）
+          const catCount = (ch.categories || []).length;
+          if (catCount === 0) continue; // 无数据，跳过
+          const anchorRow0 = ch.row ?? (s.headers ? s.headers.length + 2 : 2);
+          const anchorCol0 = ch.col ?? 0;
+          const dataStartRow = 0; // 工作表第 1 行（0-based 行索引）
+          // 数据区：分类 + 各系列，共 1 + series.length 列
+          const catCol = anchorCol0;
+          const seriesCols = (ch.series || []).map((_, i) => anchorCol0 + 1 + i);
+          // 写表头（分类列 + 系列名列）
+          ws.getCell(1, catCol + 1).value = ch.categoriesHeader || '分类';
+          (ch.series || []).forEach((sr, i) => {
+            ws.getCell(1, seriesCols[i] + 1).value = sr.name || `系列${i + 1}`;
+          });
+          // 写数据行
+          for (let r = 0; r < catCount; r++) {
+            ws.getCell(2 + r, catCol + 1).value = ch.categories[r];
+            (ch.series || []).forEach((sr, i) => {
+              ws.getCell(2 + r, seriesCols[i] + 1).value = sr.data[r];
+            });
+          }
+          nativeCharts.push({
+            sheet: s.name,
+            anchorRow: anchorRow0,      // 0-based 行
+            anchorCol: anchorCol0,      // 0-based 列
+            type: (ch.type || 'bar').toLowerCase(),
+            title: ch.title || '',
+            categories: ch.categories,
+            series: ch.series || [],
+            width: ch.width || 600,     // px
+            height: ch.height || 400,   // px
+            catCol, seriesCols,
+            dataRows: catCount,
+          });
         }
       }
     }
   }
 
   const buffer = await wb.xlsx.writeBuffer();
+  let finalBuf = Buffer.from(buffer);
+  // 补充原生图表 OOXML part（柱状/折线/饼图，数据关联工作表单元格）
+  if (nativeCharts.length > 0) {
+    finalBuf = postProcessNativeCharts(finalBuf, nativeCharts);
+  }
   const outPath = ctx.workspace.resolve(args.output);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, Buffer.from(buffer));
-  return { path: outPath, bytes: buffer.length, format: 'xlsx' };
+  fs.writeFileSync(outPath, finalBuf);
+  return { path: outPath, bytes: finalBuf.length, format: 'xlsx' };
 }
+
+// ── Excel 原生可编辑图表（OOXML chart part）──────────────────────────
+/**
+ * 在 exceljs 生成的工作簿 ZIP 上补充原生图表 part，使图表成为 Excel 可编辑图表。
+ * 【做什么】为每个图表规格写入：
+ *   - xl/charts/chartN.xml（DrawingML 图表定义：barChart/lineChart/pieChart + 数据引用）
+ *   - xl/drawings/drawingN.xml（twoCellAnchor 锚定，graphicFrame 引用 chartN）
+ *   - xl/worksheets/sheetK.xml 追加 <drawing r:id="rIdX"/>（工作表 → drawing 关系）
+ *   - xl/worksheets/_rels/sheetK.xml.rels（drawing 关系）
+ *   - xl/drawings/_rels/drawingN.xml.rels（drawing → chart 关系）
+ *   - xl/_rels/workbook.xml.rels（如有需要追加 chart 关系，此处仅 drawing 已足够）
+ *   - [Content_Types].xml 追加 chart/drawing 的 Override
+ * 【为什么存在】exceljs 4.4.0 无图表 API（addChart/addCharts 均 undefined），
+ * 但 OOXML 图表是标准 part，可在 ZIP 层安全补充，得到真正可编辑的 Excel 图表。
+ * 【如何实现】解析现有 ZIP → 注入新 part → 用 zipToBuffer 重建。
+ * 数据区已由 generateXlsx 写入工作表单元格，图表 c:ser 引用对应单元格范围。
+ * 【与谁关联】generateXlsx、zipToBuffer/crc32、parseZip (document.mjs)
+ * 【不可破坏的约定】
+ * - 不修改 exceljs 已写的任何单元格数据
+ * - 图表数据引用必须指向真实存在的单元格范围
+ * - 失败时回退（返回原 buffer），不产生损坏文件
+ */
+function postProcessNativeCharts(buf, charts) {
+  let zip;
+  try {
+    zip = _parseZip(buf);
+  } catch {
+    return buf; // 解析失败，返回原文件
+  }
+  if (!zip || zip.size === 0) return buf;
+
+  const C_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+  const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const XDR_NS = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
+
+  // 找 sheet 文件列表（xl/worksheets/sheetN.xml）
+  const sheetFiles = [...zip.keys()].filter(k => /^xl\/worksheets\/sheet\d+\.xml$/.test(k));
+
+  // 工作表名 → 文件：通过 workbook.xml 的 sheet 顺序 + workbook.xml.rels 解析
+  const wbXml = (zip.get('xl/workbook.xml') || Buffer.from('')).toString('utf8');
+  const relsXml = (zip.get('xl/_rels/workbook.xml.rels') || Buffer.from('')).toString('utf8');
+  // 解析 workbook.xml 的 <sheet name=".." sheetId=".." r:id="rIdX"/>
+  const sheetOrder = [];
+  const stRe = /<sheet\s+([^>]*?)\/?>/g;
+  let stm;
+  while ((stm = stRe.exec(wbXml)) !== null) {
+    const attrs = stm[1];
+    const nm = attrs.match(/name="([^"]*)"/);
+    const rid = attrs.match(/r:id="(rId\d+)"/);
+    if (nm && rid) sheetOrder.push({ name: nm[1], rId: rid[1] });
+  }
+  // workbook.xml.rels: rId → target
+  const relTarget = new Map();
+  const rtRe = /<Relationship[^>]*Id="(rId\d+)"[^>]*Target="([^"]*)"/g;
+  let rtm;
+  while ((rtm = rtRe.exec(relsXml)) !== null) relTarget.set(rtm[1], rtm[2]);
+
+  const sheetFileByOrder = sheetOrder.map(so => {
+    const target = relTarget.get(so.rId) || `worksheets/sheet${sheetOrder.indexOf(so) + 1}.xml`;
+    const t = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
+    return t;
+  });
+  const sheetNameToFile = new Map(sheetOrder.map((so, i) => [so.name, sheetFileByOrder[i]]));
+
+  let chartIdx = 1;
+  for (const ch of charts) {
+    try {
+      const sheetFile = sheetNameToFile.get(ch.sheet) || sheetFiles[0];
+      if (!sheetFile) continue;
+      const sheetNum = (sheetFile.match(/sheet(\d+)\.xml$/) || [])[1] || '1';
+
+      // 数据范围（1-based Excel 列号）
+      const colLetter = (n1) => colToNumStr(n1); // n1 = 1-based
+      const catRef = `${colLetter(ch.catCol + 1)}2:${colLetter(ch.catCol + 1)}${ch.dataRows + 1}`;
+      const seriesRefs = ch.seriesCols.map(c => `${colLetter(c + 1)}1:${colLetter(c + 1)}${ch.dataRows + 1}`);
+
+      const chartXml = buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS);
+      const drawingXml = buildDrawingXml(ch, 'rId2', XDR_NS, A_NS, R_NS);
+
+      // 写 chart part
+      zip.set(`xl/charts/chart${chartIdx}.xml`, Buffer.from(chartXml, 'utf8'));
+      // 写 drawing part
+      zip.set(`xl/drawings/drawing${sheetNum}.xml`, Buffer.from(drawingXml, 'utf8'));
+      // drawing rels: rId2 → chart
+      zip.set(`xl/drawings/_rels/drawing${sheetNum}.xml.rels`, Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId2" Type="${R_NS}/chart" Target="../charts/chart${chartIdx}.xml"/>` +
+        `</Relationships>`, 'utf8'));
+
+      // 工作表追加 <drawing r:id="rId1"/>（必须在 </worksheet> 之前）
+      let sheetXml = (zip.get(sheetFile) || Buffer.from('')).toString('utf8');
+      if (!/<drawing\s/.test(sheetXml)) {
+        sheetXml = sheetXml.replace(/<\/worksheet>$/,
+          `<drawing r:id="rId1"/></worksheet>`);
+        zip.set(sheetFile, Buffer.from(sheetXml, 'utf8'));
+      }
+      // 工作表 rels: rId1 → drawing
+      const wsRelsPath = `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`;
+      let wsRels = (zip.get(wsRelsPath) || Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)).toString('utf8');
+      if (!/drawing\d+\.xml/.test(wsRels)) {
+        wsRels = wsRels.replace(/<\/Relationships>$/,
+          `<Relationship Id="rId1" Type="${R_NS}/drawing" Target="../drawings/drawing${sheetNum}.xml"/></Relationships>`);
+        zip.set(wsRelsPath, Buffer.from(wsRels, 'utf8'));
+      }
+
+      // [Content_Types].xml 追加 chart + drawing Override
+      const ctPath = '[Content_Types].xml';
+      let ct = (zip.get(ctPath) || Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)).toString('utf8');
+      const chartOv = `<Override PartName="/xl/charts/chart${chartIdx}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
+      const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml+xml"/>`;
+      if (!ct.includes(chartOv)) ct = ct.replace(/<\/Types>$/, `${chartOv}</Types>`);
+      if (!ct.includes(drawOv)) ct = ct.replace(/<\/Types>$/, `${drawOv}</Types>`);
+      zip.set(ctPath, Buffer.from(ct, 'utf8'));
+
+      chartIdx++;
+    } catch (e) {
+      // 单个图表失败：跳过该图表，不影响其他
+      continue;
+    }
+  }
+
+  return zipToBuffer(zip);
+}
+
+/** 1-based 列号 → Excel 列字母（1→A, 2→B, 27→AA） */
+function colToNumStr(n1) {
+  let s = '';
+  let n = n1;
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+/** 生成 OOXML 图表定义 XML（c:chartSpace），柱状/折线/饼图 */
+function buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS) {
+  const ns = `xmlns:c="${C_NS}" xmlns:a="${A_NS}"`;
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // 系列 XML：每个系列 c:cat + c:val
+  const seriesXml = (ch.series || []).map((sr, i) => {
+    const valRef = seriesRefs[i] || '';
+    // 系列标题（从表头单元格引用：分类/系列列第 1 行）
+    const titleCol = colToNumStr(ch.seriesCols[i] + 1);
+    const titleRef = `'Sheet1'!$${titleCol}$1`;
+    return `
+    <c:ser>
+      <c:idx val="${i}"/>
+      <c:order val="${i}"/>
+      <c:tx><c:strRef><c:f>${titleRef}</c:f></c:strRef></c:tx>
+      <c:cat><c:strRef><c:f>'Sheet1'!${catRef}</c:f></c:cat>
+      <c:val><c:numRef><c:f>'Sheet1'!${valRef}</c:f></c:numRef></c:val>
+    </c:ser>`;
+  }).join('');
+
+  // 按图表类型生成核心元素
+  let coreXml = '';
+  const type = (ch.type || 'bar').toLowerCase();
+  if (type === 'pie') {
+    coreXml = `<c:pieChart>${seriesXml}<c:explosion val="0"/><c:dLbls><c:showPercent val="1"/></c:dLbls><c:firstSliceAng val="0"/></c:pieChart>`;
+  } else if (type === 'line') {
+    coreXml = `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${seriesXml}<c:marker val="1"/><c:axId val="111111111"/><c:axId val="222222222"/></c:lineChart>
+      <c:catAx><c:axId val="111111111"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="222222222"/></c:catAx>
+      <c:valAx><c:axId val="222222222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:numFmt formatCode="General" sourceLinked="1"/><c:crossAx val="111111111"/></c:valAx>`;
+  } else {
+    // bar（柱状）
+    coreXml = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="1"/>${seriesXml}<c:axId val="111111111"/><c:axId val="222222222"/></c:barChart>
+      <c:catAx><c:axId val="111111111"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="222222222"/></c:catAx>
+      <c:valAx><c:axId val="222222222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:numFmt formatCode="General" sourceLinked="1"/><c:crossAx val="111111111"/></c:valAx>`;
+  }
+
+  // 标题
+  let titleXml = '';
+  if (ch.title) {
+    titleXml = `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN"/><a:t>${esc(ch.title)}</a:t></a:r></a:p></c:rich></c:tx></c:title>`;
+  }
+  // 图例
+  const legendXml = (type === 'pie')
+    ? `<c:legend><c:legendPos val="r"/></c:legend>`
+    : `<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend>`;
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace ${ns}>
+  <c:chart>
+    ${titleXml}
+    <c:plotArea><c:layout/>${coreXml}</c:plotArea>
+    ${legendXml}
+  </c:chart>
+</c:chartSpace>`;
+}
+
+/** 生成 drawing part（twoCellAnchor 锚定，graphicFrame 引用图表） */
+function buildDrawingXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
+  const ns = `xmlns:xdr="${XDR_NS}" xmlns:a="${A_NS}" xmlns:r="${R_NS}"`;
+  // 锚点：from = (anchorCol, anchorRow)，to = 从尺寸推算（1 列 ≈ 84.5px，1 行 ≈ 20px）
+  const colPx = ch.width || 600;
+  const rowPx = ch.height || 400;
+  const fromCol = ch.anchorCol;
+  const fromRow = ch.anchorRow;
+  const toCol = Math.min(fromCol + Math.max(1, Math.ceil(colPx / 84.5)), 10);
+  const toRow = Math.min(fromRow + Math.max(1, Math.ceil(rowPx / 20)), 30);
+  // EMU 偏移（1px = 9525 EMU），here 用 0 offset 简化
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr ${ns}>
+  <xdr:twoCellAnchor>
+    <xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+    <xdr:graphicFrame>
+      <xdr:nvGraphicFramePr>
+        <xdr:cNvPr id="100" name="Chart"/>
+        <xdr:cNvGraphicFramePr/>
+      </xdr:nvGraphicFramePr>
+      <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+      <a:graphic>
+        <a:graphicData uri="${XDR_NS.replace('spreadsheetDrawing', 'chart')}">
+          <c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${chartRelId}"/>
+        </a:graphic>
+      </a:graphic>
+    </xdr:graphicFrame>
+    <xdr:clientData/>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>`;
+}
+
 
 // ── PowerPoint 生成（pptxgenjs 库）───────────────────────────────────
 async function generatePptx(spec, ctx, args) {

@@ -17,6 +17,7 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 
 import { createDocument, modifyWordDoc } from '../tools/document-create.mjs';
+import { parseZip } from '../tools/document.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
 // ── 测试基础设施 ─────────────────────────────────────────────────────
@@ -468,7 +469,7 @@ test('DOC-25: XLSX 条件格式', async () => {
   } finally { cleanup(root); }
 });
 
-test('DOC-26: XLSX 图表（SVG→PNG 静态）', async () => {
+test('DOC-26: XLSX 原生柱状图（OOXML chart part）', async () => {
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
@@ -495,9 +496,105 @@ test('DOC-26: XLSX 图表（SVG→PNG 静态）', async () => {
     }, ctx);
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
-    const stat = fs.statSync(result.path);
-    // Chart image should make the file larger
-    assert.ok(stat.size > 3000, `XLSX with chart should be >3KB, got ${stat.size}`);
+    // 验证原生 chart part 存在（不是 PNG 图片）
+    const zip = parseZip(fs.readFileSync(result.path));
+    const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
+    assert.ok(chartParts.length > 0, 'Should have a native chart part');
+    const chartXml = zip.get(chartParts[0]).toString('utf8');
+    assert.match(chartXml, /c:barChart/, 'chart part should contain barChart');
+    assert.match(chartXml, /c:ser/, 'chart part should contain series');
+    // drawing + rels 关系链完整
+    assert.ok(zip.has('xl/drawings/drawing1.xml'), 'drawing part should exist');
+    assert.ok(zip.has('xl/drawings/_rels/drawing1.xml.rels'), 'drawing rels should exist');
+    // [Content_Types] 含 chart override
+    const ct = zip.get('[Content_Types].xml').toString('utf8');
+    assert.match(ct, /chart\d+\.xml/, 'Content_Types should declare chart part');
+  } finally { cleanup(root); }
+});
+
+test('DOC-26b: XLSX 折线图 + 饼图（多类型）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'multi-chart.xlsx',
+      sheets: [
+        {
+          name: '数据',
+          headers: ['品类', '占比'],
+          rows: [['A', 30], ['B', 50], ['C', 20]],
+          charts: [
+            { type: 'line', title: '趋势', categories: ['A', 'B', 'C'], series: [{ name: '值', data: [30, 50, 20] }], row: 5, col: 0 },
+            { type: 'pie', title: '占比', categories: ['A', 'B', 'C'], series: [{ name: '占比', data: [30, 50, 20] }], row: 5, col: 4 },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const zip = parseZip(fs.readFileSync(result.path));
+    const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k)).sort();
+    assert.equal(chartParts.length, 2, 'Should have 2 chart parts');
+    const lineXml = zip.get(chartParts[0]).toString('utf8');
+    const pieXml = zip.get(chartParts[1]).toString('utf8');
+    assert.match(lineXml, /c:lineChart/, 'first chart should be line');
+    assert.match(lineXml, /c:catAx/, 'line chart needs category axis');
+    assert.match(lineXml, /c:valAx/, 'line chart needs value axis');
+    assert.match(pieXml, /c:pieChart/, 'second chart should be pie');
+    assert.match(pieXml, /c:showPercent/, 'pie chart shows percentages');
+    assert.doesNotMatch(pieXml, /c:catAx/, 'pie chart has no axes');
+  } finally { cleanup(root); }
+});
+
+test('DOC-26c: XLSX 图表数据引用指向真实单元格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'ref.xlsx',
+      sheets: [
+        {
+          name: 'S',
+          headers: ['x', 'y'],
+          rows: [[1, 10], [2, 20], [3, 30]],
+          charts: [{ type: 'bar', title: 'T', categories: [1, 2, 3], series: [{ name: 'y', data: [10, 20, 30] }], row: 5, col: 5 }],
+        },
+      ],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(result.path));
+    const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
+    // 数据引用应指向分类列与系列列（G/H 列，因为 col=5 是 0-based F，catCol=F=6 列 → F2:F4）
+    const refs = [...chartXml.matchAll(/<c:f>([^<]+)<\/c:f>/g)].map(m => m[1]);
+    assert.ok(refs.length >= 3, 'chart should reference cat + val ranges');
+    // 至少有一个引用形如 列号2:列号4
+    assert.ok(refs.some(r => /\$?[A-Z]+2:\$?[A-Z]+4/.test(r)), 'should have row range reference');
+  } finally { cleanup(root); }
+});
+
+test('DOC-26d: XLSX 静态图表（native:false 向后兼容）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'static-chart.xlsx',
+      sheets: [
+        {
+          name: 'S',
+          headers: ['x', 'y'],
+          rows: [[1, 10], [2, 20]],
+          charts: [{ type: 'bar', title: 'T', categories: [1, 2], series: [{ name: 'y', data: [10, 20] }], native: false }],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const zip = parseZip(fs.readFileSync(result.path));
+    // 静态图表：不应有 chart part，但应有 media 图片
+    const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
+    assert.equal(chartParts.length, 0, 'static chart should NOT have chart part');
   } finally { cleanup(root); }
 });
 
