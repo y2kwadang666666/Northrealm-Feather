@@ -15,8 +15,14 @@ All notable changes to Northrealm Feather (北境灵羽) are documented here.
 - `tools/fs.mjs` `searchFiles` skipDirs now includes `.feather-trash` (trash content excluded from project search).
 
 ### Verified
-- 46 new tests: 20 trash (T01–T20) + 8 Git proxy (G01–G08) + 18 R1 (D01–D10 delete interception, P01–P03 proxy injection, PM01–PM02 Git proxy mock, F01–F03 trash flow) — all pass.
-- Full regression: 512/514 (P5 fault matrix timeout is pre-existing; PM02 occasional network flake).
+- 63 deterministic tests passing: 20 trash (T01–T20) + 8 Git proxy (G01–G08) + 18 R1 (D01–D10, P01–P03, PM01–PM02, F01–F03) + 17 R2 (D20–D30 delete interception with quoted/absolute paths + Git coverage operations, T21–T26 trash data reliability).
+- Git proxy real connectivity (git-proxy-real.mjs): 4 PASS / 1 BLOCKED — HTTP proxy CONNECT, SOCKS5 proxy (12 requests), proxy-unavailable failure, no-proxy direct. Full successful clone BLOCKED (Git 2.55 Windows HTTP transport limitation).
+- Full regression: 531/532 (P5 fault matrix timeout is pre-existing; model endpoint 8080 offline).
+
+### Added (R2 — delete interception enhancement and Git coverage protection)
+- **Quoted / absolute / space-path deletion interception.** `rm -rf "my project"`, `rm -rf <absolute workspace path>`, and `rm -rf ./temp` are all correctly intercepted and the file is preserved. The old single-`\S+` match only captured the quote character; a new `extractWorkspacePaths()` helper walks all candidate paths (quoted + bare), filters env vars / redirects / system paths / wildcards, and returns workspace-absolute paths that exist.
+- **Git coverage-operation protection.** New pre-execution interception for commands that overwrite or discard uncommitted working-tree changes: `git reset --hard`, `git restore <file>` (without `--staged`), `git checkout -- <file>`, `git switch -f`, `git checkout -f`. Allowed through: `git restore --staged` (index-only), `git checkout <branch>` (normal switch — Git itself protects uncommitted changes), `git reset` (without `--hard`).
+- **Security boundary documentation.** README (EN/CN) and FEATURES.md now clearly separate: implemented protections, verified commands, limited security boundary (string-level, not OS sandbox), and unverified external capabilities (BLOCKED items).
 
 ## [0.6.1] - 2026-12-09
 

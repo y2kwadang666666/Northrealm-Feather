@@ -56,14 +56,57 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
   const cmd = String(command || '').trim();
   const lower = cmd.toLowerCase();
 
+  // ── 辅助：提取引号/裸路径 ──
+  // 匹配 "quoted path" 或 'single quoted' 或 裸路径（不含空白/管道/分号）
+  const QUOTED_RE = /["']([^"']+)["']|(\S+)/g;
+
+  /**
+   * 【做什么】从命令字符串中提取所有候选路径（引号内 + 裸词），
+   *   过滤掉环境变量/重定向/系统路径/通配符，返回在工作区内且存在的绝对路径。
+   * 【为什么】旧版只取第一个 \S+，导致 `rm -rf "my project"` 只匹配到引号字符。
+   *   新版遍历所有候选路径，任一命中工作区即拦截。
+   */
+  function extractWorkspacePaths() {
+    const found = [];
+    let m;
+    const re = /["']([^"']+)["']|(\S+)/g;
+    while ((m = re.exec(cmd)) !== null) {
+      const raw = (m[1] ?? m[2] ?? '').trim();
+      if (!raw) continue;
+      // 跳过：纯选项（-rf、--force、/s、/q 等以 - 或 / 开头的选项）
+      if (/^(-[a-zA-Z0-9]|\/[sSqQf])$/.test(raw)) continue;
+      // 跳过：环境变量（rm VARNAME）——大写+下划线+数字，无路径分隔符
+      if (/^[A-Z][A-Z_0-9]*$/.test(raw) && !raw.includes('/') && !raw.includes('\\')) continue;
+      // 跳过：重定向/管道符
+      if (raw.startsWith('>') || raw.startsWith('|') || raw.startsWith('<')) continue;
+      // 跳过：纯数字（rm 1 无意义）
+      if (/^\d+$/.test(raw)) continue;
+      // 解析为绝对路径
+      let abs;
+      try { abs = path.resolve(workspaceRoot, raw); } catch { continue; }
+      const realRoot = fs.realpathSync(workspaceRoot);
+      if (!abs.startsWith(realRoot + path.sep) && abs !== realRoot) continue;
+      // 跳过真正的系统路径（/usr/, /etc/, /boot/ 等 Unix 系统目录）
+      // 注意：不跳过 Windows 盘符路径（C:\...），因为工作区绝对路径也是 C:\...
+      //   系统级删除（C:\Windows 等）由 policy.mjs 黑名单兜底
+      if (/^\/(usr|etc|boot|proc|sys|dev|var|home)\/\S*/.test(raw)) continue;
+      // 跳过通配符（* ?）——可能是 glob 清理临时文件，由 policy.mjs 兜底
+      if (raw.includes('*') || raw.includes('?')) continue;
+      // 确认存在
+      if (!fs.existsSync(abs)) continue;
+      found.push({ raw, abs });
+    }
+    return found;
+  }
+
   // ── git clean ──
   if (/\bgit\s+clean\b/.test(lower)) {
     // git clean -n：只读预览，允许
-    if (/\bgit\s+clean\s+.*-n\b/.test(lower) || /\bgit\s+clean\s+.*--dry-run\b/.test(lower)) {
+    if (/\bgit\s+clean\s+.*\s-n\b/.test(lower) || /\bgit\s+clean\s+.*--dry-run\b/.test(lower)) {
       return { blocked: false, allow: true };
     }
     // git clean -f / -d / -x / -fd 等：强制清理，阻止
-    if (/\bgit\s+clean\s+.*(-[a-z]*f|-[a-z]*d|-[a-z]*x|-[a-z]*fd|-[a-z]*fx|-[a-z]*dfx|-[a-z]*fdx)\b/.test(lower)) {
+    if (/\bgit\s+clean\s+.*-[a-z]*f/.test(lower) || /\bgit\s+clean\s+.*-[a-z]*d/.test(lower) || /\bgit\s+clean\s+.*-[a-z]*x/.test(lower)) {
       return {
         blocked: true,
         reason: 'git clean 会永久删除未跟踪文件和/或目录，不可恢复。',
@@ -83,7 +126,7 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
       return { blocked: false, allow: true };
     }
     // git rm（实际删除）：阻止
-    const pathMatch = cmd.match(/\bgit\s+rm\s+([^\n|;&]+)/);
+    const pathMatch = cmd.match(/\bgit\s+rm\s+(?:-[a-z]+\s+)*([^\n|;&]+)/);
     return {
       blocked: true,
       reason: 'git rm 会从 Git 索引移除文件并删除工作区文件，不可恢复。',
@@ -93,57 +136,120 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
     };
   }
 
+  // ── Git 覆盖操作（§NRF-WO-038-R2 新增）──
+  // 这些命令不"删除"文件，但会覆盖/丢弃工作区未提交的修改，
+  // 导致用户丢失工作成果。执行前拦截并给出风险警告 + 建议先提交/备份。
+  // 原则：不阻止正常版本管理（git restore --staged 纯索引操作允许），
+  //   对明确可能丢失用户修改的操作拦截。
+
+  // git reset --hard：丢弃所有未提交修改（工作区 + 暂存区）
+  if (/\bgit\s+reset\b/.test(lower)) {
+    if (/--hard\b/.test(lower)) {
+      return {
+        blocked: true,
+        reason: 'git reset --hard 会永久丢弃工作区和暂存区的所有未提交修改，不可恢复。',
+        hint: '如有未提交的重要修改，请先 git add + git commit 提交，或 git stash 暂存，再执行 reset。' +
+              '如确实要放弃修改，请在确认后可在配置中放行此命令。',
+        affectedPaths: ['(工作区和暂存区的所有未提交修改)'],
+      };
+    }
+    // git reset（无 --hard）：只改索引/HEAD，不丢工作区文件，允许
+    return { blocked: false, allow: true };
+  }
+
+  // git restore <file>（不带 --staged）：用 HEAD/暂存区的版本覆盖工作区文件，丢失未提交修改
+  if (/\bgit\s+restore\b/.test(lower)) {
+    // git restore --staged：只恢复索引，不碰工作区文件，允许
+    if (/--staged\b/.test(lower)) {
+      return { blocked: false, allow: true };
+    }
+    // git restore <file>（无 --staged）：覆盖工作区文件
+    const pathMatch = cmd.match(/\bgit\s+restore\s+(?:-[a-z]+\s+|--\S+\s+)*([^\n|;&]+)/);
+    return {
+      blocked: true,
+      reason: 'git restore 会用已提交版本覆盖工作区文件，丢失未提交的修改。',
+      hint: '如有未提交的重要修改，请先 git add + git commit 提交，或 git stash 暂存，再执行 restore。' +
+            '如仅想恢复索引（不覆盖文件），可用 git restore --staged（不删除文件）。',
+      affectedPaths: pathMatch ? [pathMatch[1].trim()] : ['(git restore 影响的文件)'],
+    };
+  }
+
+  // git checkout -- <file>：用 HEAD 版本覆盖工作区文件，丢失未提交修改
+  if (/\bgit\s+checkout\b/.test(lower)) {
+    // git checkout -f / --force：强制切换/覆盖，阻止
+    if (/\s(-f|--force)\b/.test(lower)) {
+      return {
+        blocked: true,
+        reason: 'git checkout -f 会强制覆盖工作区文件，丢弃未提交修改。',
+        hint: '如有未提交的重要修改，请先 git add + git commit 提交，或 git stash 暂存，再执行 checkout。',
+        affectedPaths: ['(checkout -f 影响的文件)'],
+      };
+    }
+    // git checkout -- <file> 或 git checkout HEAD -- <file>：覆盖工作区文件
+    const pathMatch = cmd.match(/\bgit\s+checkout\s+(?:-\S+\s+)*(?:HEAD\s+--\s+)?([\w./\\-]+\s*(?:[\w./\\-]+\s*)*)/);
+    // 排除：纯分支切换（git checkout main）不算覆盖——但 git checkout -- file 才是
+    // 更精确：只有 "git checkout -- <path>" 或 "git checkout HEAD -- <path>" 才是文件覆盖
+    const fileOverrideMatch = cmd.match(/\bgit\s+checkout\s+(?:HEAD\s+)?--\s+([^\n|;&]+)/);
+    if (fileOverrideMatch) {
+      return {
+        blocked: true,
+        reason: 'git checkout -- <file> 会用已提交版本覆盖工作区文件，丢失未提交修改。',
+        hint: '如有未提交的重要修改，请先 git add + git commit 提交，或 git stash 暂存，再执行 checkout。',
+        affectedPaths: [fileOverrideMatch[1].trim()],
+      };
+    }
+    // 普通分支切换（git checkout main / git checkout -b newbranch）：允许
+    return { blocked: false, allow: true };
+  }
+
+  // git switch -f：强制切换分支，丢弃未提交修改
+  if (/\bgit\s+switch\b/.test(lower)) {
+    if (/\s(-f|--force)\b/.test(lower)) {
+      return {
+        blocked: true,
+        reason: 'git switch -f 会强制切换分支，丢弃未提交修改。',
+        hint: '如有未提交的重要修改，请先 git add + git commit 提交，或 git stash 暂存，再执行 switch。',
+        affectedPaths: ['(switch -f 影响的文件)'],
+      };
+    }
+    // 普通分支切换（git switch main）：Git 会自行保护未提交修改（拒绝切换），允许
+    return { blocked: false, allow: true };
+  }
+
   // ── rm / rmdir / del / rd / Remove-Item ──
   // 只拦截指向工作区相对路径的删除命令
   // 不拦截：rm 环境变量、rm -f /tmp/* 等系统路径、管道中的 rm
   const deletePatterns = [
     // rm [opts] <path>
-    { re: /\brm\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'rm' },
+    { re: /\brm\s+((?:-[a-z]+\s+)*)([\S ]+)/, cmd: 'rm' },
     // rmdir [opts] <path>
-    { re: /\brmdir\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'rmdir' },
+    { re: /\brmdir\s+((?:-[a-z]+\s+)*)([\S ]+)/, cmd: 'rmdir' },
     // rd /s <path> (Windows)
-    { re: /\brd\s+\/s\s+(\S+)/, cmd: 'rd /s' },
+    { re: /\brd\s+\/s\s+([\S ]+)/, cmd: 'rd /s' },
     // del [opts] <path> (Windows CMD)
-    { re: /\bdel\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'del' },
+    { re: /\bdel\s+((?:-[a-z]+\s+)*)([\S ]+)/, cmd: 'del' },
     // erase [opts] <path> (Windows CMD, del 的别名)
-    { re: /\berase\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'erase' },
+    { re: /\berase\s+((?:-[a-z]+\s+)*)([\S ]+)/, cmd: 'erase' },
     // PowerShell Remove-Item [opts] <path>
-    { re: /\bRemove-Item\s+((-[a-zA-Z]+\s+)*)(\S+)/, cmd: 'Remove-Item' },
+    { re: /\bRemove-Item\s+((?:-[a-zA-Z]+\s+)*)([\S ]+)/, cmd: 'Remove-Item' },
   ];
 
+  // 用统一的路径提取器：检查命令中是否有工作区内存在的文件路径
+  const wsPaths = extractWorkspacePaths();
+
   for (const { re, cmd: cmdName } of deletePatterns) {
-    const match = cmd.match(re);
-    if (!match) continue;
-    const targetPath = match[match.length - 1]; // 最后一个捕获组是路径
-
-    // 跳过：环境变量（rm VARNAME）——环境变量名通常是大写+下划线（如 PATH、NODE_ENV）
-    // 不用 /i 标志，避免误判 "tempdir"、"file.txt" 等普通文件名为环境变量
-    if (/^[A-Z][A-Z_0-9]*$/.test(targetPath) && !targetPath.includes('/') && !targetPath.includes('\\')) continue;
-    if (targetPath.startsWith('>') || targetPath.startsWith('|') || targetPath.startsWith('<')) continue;
-    // 跳过系统路径（C:\, /usr/, /etc/, /tmp/ 等）——那些应由 policy.mjs 或用户自行判断
-    if (/^([a-z]:[\\\/]|\/(usr|etc|boot|proc|sys|dev|var|home)\/)/i.test(targetPath)) continue;
-    // 通配符 * 不拦截（可能是清理临时文件）
-    if (targetPath.includes('*')) continue;
-
-    // 解析为绝对路径，检查是否在工作区内
-    let absTarget;
-    try {
-      absTarget = path.resolve(workspaceRoot, targetPath);
-    } catch { continue; }
-
-    const realRoot = fs.realpathSync(workspaceRoot);
-    if (!absTarget.startsWith(realRoot + path.sep) && absTarget !== realRoot) continue;
-
-    // 确认目标存在
-    if (!fs.existsSync(absTarget)) continue;
-
-    return {
-      blocked: true,
-      reason: `检测到 ${cmdName} 命令将删除工作区文件：${targetPath}`,
-      hint: `如需安全删除（可恢复），请使用 delete_file 工具：delete_file(path="${targetPath}")。` +
-            '这会将文件移入 .feather-trash/ 回收站，随时可用 restore_file 恢复。',
-      affectedPaths: [targetPath],
-    };
+    if (!re.test(cmd)) continue;
+    // 该删除命令匹配，且命令中有工作区文件路径 → 拦截
+    if (wsPaths.length > 0) {
+      const target = wsPaths[0];
+      return {
+        blocked: true,
+        reason: `检测到 ${cmdName} 命令将删除工作区文件：${target.raw}`,
+        hint: `如需安全删除（可恢复），请使用 delete_file 工具：delete_file(path="${target.raw}")。` +
+              '这会将文件移入 .feather-trash/ 回收站，随时可用 restore_file 恢复。',
+        affectedPaths: wsPaths.map((p) => p.raw),
+      };
+    }
   }
 
   return { blocked: false, allow: true };

@@ -541,9 +541,50 @@ The trash preserves original directory structure and file metadata. Each
 deletion gets a unique operation ID, so duplicate filenames never overwrite
 each other.
 
+### Delete interception and Git protection
+
+In addition to the built-in `delete_file` tool, Feather intercepts common
+destructive shell and Git commands **before execution** and redirects the agent
+to the recoverable trash:
+
+| Command | Handling |
+|---|---|
+| `rm` / `rmdir` / `del` / `rd` / `Remove-Item` (workspace paths) | Blocked, file preserved |
+| `git clean -f` / `-fd` / `-x` | Blocked |
+| `git rm` (actual deletion) | Blocked |
+| `git reset --hard` | Blocked — discards uncommitted changes |
+| `git restore <file>` | Blocked — overwrites working-tree file |
+| `git checkout -- <file>` | Blocked — overwrites working-tree file |
+| `git switch -f` / `git checkout -f` | Blocked — force-overwrites on branch switch |
+| `git clean -n` (dry run) | Allowed — read-only preview |
+| `git rm --cached` (index only) | Allowed — does not touch working tree |
+| `git restore --staged` (index only) | Allowed — does not touch working tree |
+| `git checkout <branch>` (normal switch) | Allowed — Git protects uncommitted changes itself |
+
+Paths with spaces and quotes (`rm -rf "my project"`), absolute paths within the
+workspace, and relative paths (`./temp`) are all recognized. The user can still
+bypass the interception by re-enabling the command in configuration; this is a
+**minimum string-level guard, not an OS-level sandbox**.
+
+### Security boundary
+
+Feather's file protection is intentionally limited:
+
+- **Implemented**: built-in trash tools, pre-execution interception of common
+  destructive commands, Git coverage-operation protection, and trash data
+  integrity (no overwrite, symlink-safe, path-traversal guarded, source
+  preserved on failure).
+- **Limitation**: interception is string-level. Deletions inside scripts
+  (`fs.unlink()`, `shutil.rmtree()`, `os.remove()`) are not intercepted —
+  that would require OS-level permission isolation, which Feather does not
+  build.
+- **Not claimed**: complete security isolation, absolute undeletability, or
+  "files can never be lost". The final safety net is the workspace path guard
+  (Fail-Closed) in `runtime/paths.mjs`.
+
 ## Roadmap
 
-- **v0.6.2** — Project trash (safe delete with restore), Git proxy (standard env vars), delete command interception.
+- **v0.6.2** — Project trash (safe delete with restore), Git proxy (standard env vars), delete command interception with Git coverage-operation protection.
 - **v0.6.1** — Git-native development, `http_get` tool, proxy support (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.
 - Office document editing as the first community extension case (not in core).
