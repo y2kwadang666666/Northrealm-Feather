@@ -93,6 +93,8 @@ function extractActiveModel(cfg) {
         maxOutputTokens: Number(m.maxOutputTokens || 4096),
         temperature: Number(m.temperature ?? 0),
         timeoutMs: Number(m.timeoutMs || 120000),
+        // 后端类型：ollama / vllm / strata / openai / other（用于 GUI 展示与未来差异化处理）
+        provider: m.provider || 'openai',
         // §NRF-WO-010-B 能力适配：透传能力声明与推理强度
         capabilities: m.capabilities || {},
         reasoningEffort: m.reasoningEffort || '',
@@ -111,6 +113,7 @@ function extractActiveModel(cfg) {
       maxOutputTokens: Number(cfg.maxOutputTokens || 4096),
       temperature: Number(cfg.temperature ?? 0),
       timeoutMs: Number(cfg.requestTimeout || 120000),
+      provider: 'openai', // 旧格式默认 OpenAI 兼容
     };
   }
   return {};
@@ -133,6 +136,7 @@ export function listConfiguredModels(cfg) {
     baseURL: m.baseURL || '',
     modelId: m.modelId || m.model || '',
     isActive: (cfg.activeModel && m.name === cfg.activeModel) || (!cfg.activeModel && m.name === cfg.models[0]?.name),
+    provider: m.provider || 'openai',
     // §NRF-WO-010-B 能力适配：透传能力声明
     capabilities: m.capabilities || {},
     reasoningEffort: m.reasoningEffort || '',

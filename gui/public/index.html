@@ -609,10 +609,30 @@
         <label data-i18n="me.key">API Key</label>
         <input id="model-edit-key" type="password" data-i18n-ph="me.keyPh" placeholder="(optional)" class="input">
       </div>
+      <div class="form-row">
+        <label data-i18n="me.provider">Provider</label>
+        <select id="model-edit-provider" class="select">
+          <option value="ollama" data-i18n="me.providerOllama">Ollama</option>
+          <option value="vllm" data-i18n="me.providerVllm">vLLM</option>
+          <option value="strata" data-i18n="me.providerStrata">Strata</option>
+          <option value="openai" data-i18n="me.providerOpenai">OpenAI-compatible</option>
+          <option value="other" data-i18n="me.providerOther">Other</option>
+        </select>
+      </div>
       <div class="form-row two-col">
         <div>
           <label data-i18n="me.ctx">Context Window</label>
-          <input id="model-edit-ctx" type="number" min="2048" max="1000000" value="32768" class="input">
+          <select id="model-edit-ctx" class="select">
+            <option value="4096">4K (4,096)</option>
+            <option value="8192">8K (8,192)</option>
+            <option value="16384">16K (16,384)</option>
+            <option value="32768" selected>32K (32,768)</option>
+            <option value="65536">64K (65,536)</option>
+            <option value="131072">128K (131,072)</option>
+            <option value="262144">256K (262,144)</option>
+            <option value="524288">512K (524,288)</option>
+            <option value="1048576">1M (1,048,576)</option>
+          </select>
         </div>
         <div>
           <label data-i18n="me.maxOut">Max Output</label>

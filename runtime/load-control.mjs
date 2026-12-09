@@ -151,7 +151,12 @@ export function isKnownVLLM(baseURL, name) {
  * @param {string} [name] 用户配置的模型显示名（最可靠的类型信号）
  * @returns {{type: 'ollama'|'llama-cpp'|'vllm'|'cloud'|'unknown', consultConservative: boolean, policy: 'conservative'|'moderate'|'high-throughput'|'quota-aware'}}
  */
-export function detectBackendProfile(baseURL, name) {
+export function detectBackendProfile(baseURL, name, provider) {
+  // 0. 用户显式声明 provider（最高优先级，覆盖所有自动推断）
+  const provLc0 = String(provider ?? '').toLowerCase();
+  if (provLc0 === 'strata' || provLc0 === 'llama-cpp') {
+    return { type: 'strata', consultConservative: true, policy: 'moderate' };
+  }
   const url = String(baseURL ?? '').toLowerCase();
   const nameLc = String(name ?? '').toLowerCase();
   // 1. Ollama：端口 11434/11435 + name 含 ollama（双重确认，§9.1）
@@ -174,6 +179,11 @@ export function detectBackendProfile(baseURL, name) {
     return { type: 'cloud', consultConservative: false, policy: 'quota-aware' };
   }
   // 5. 未知：保守默认（§四 无法确认时保守调度，避免压垮未知后端）
+  // 6. 用户显式声明 provider（config 里的 provider 字段）
+  const provLc = String(provider ?? '').toLowerCase();
+  if (provLc === 'strata' || provLc === 'llama-cpp') {
+    return { type: 'strata', consultConservative: true, policy: 'moderate' };
+  }
   return { type: 'unknown', consultConservative: true, policy: 'conservative' };
 }
 

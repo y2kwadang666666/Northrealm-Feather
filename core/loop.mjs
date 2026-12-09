@@ -89,7 +89,7 @@ function getLoadController(config, session) {
   // 按画像给初始保守策略（Ollama/llama.cpp/未知=保守，vLLM/云端=正常）。
   // 识别优先级：用户配置 name（最可靠）> 端口+name 双重确认 > 云端特征 > unknown 保守默认。
   // 不单独凭 /v1 或端口推断（§四 不允许仅凭 URL 字符串推断）。
-  const { type, consultConservative, policy } = detectBackendProfile(baseURL, config?.model?.name ?? config?.modelName);
+  const { type, consultConservative, policy } = detectBackendProfile(baseURL, config?.model?.name ?? config?.modelName, config?.model?.provider);
   // 经验只在控制器首次创建时加载（loadControllerFor 缓存命中则不重复读盘，§10.3）
   const experience = loadExperience(config?.dataDir);
   const controller = loadControllerFor(baseURL, modelId, { consultConservative, experience, dataDir: config?.dataDir });

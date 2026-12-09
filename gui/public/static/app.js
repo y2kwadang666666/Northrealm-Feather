@@ -108,6 +108,7 @@ const I18N = {
     data: { config: '配置导入 / 导出', exportCfg: '导出配置', importCfg: '导入配置', credNote: '导出默认排除 API Key；导入前先预览与校验，合并导入优先，覆盖需确认。', session: '会话导出', exportSess: '导出当前会话', exported: '已导出', imported: '已导入', importInvalid: '导入失败：文件不合法', noSession: '当前没有活动会话' },
     about: { node: 'Node 运行时', env: '运行环境', dataDir: '数据目录', name: '北境灵羽 · NORTHREALM FEATHER' },
     me: { name: '名称', key: 'API Key', keyPh: '（可选）', ctx: '上下文窗口', maxOut: '最大输出',
+          provider: '后端类型', providerOllama: 'Ollama', providerVllm: 'vLLM', providerStrata: 'Strata (llama.cpp)', providerOpenai: 'OpenAI 兼容', providerOther: '其他',
           caps: '能力声明', vision: '视觉 (Vision)', reasoning: '推理 (Reasoning)', tools: '工具 (Tools)',
           streaming: '流式 (Streaming)', reasoningEffort: '推理强度',
           effDefault: '默认（不发送）', effLow: '低 (low)', effMed: '中 (medium)', effHigh: '高 (high)', effXhigh: '极高 (xhigh)' },
@@ -194,6 +195,7 @@ const I18N = {
     data: { config: 'Config import / export', exportCfg: 'Export config', importCfg: 'Import config', credNote: 'Export excludes API keys by default. Import previews & validates first; merge preferred, overwrite requires confirmation.', session: 'Session export', exportSess: 'Export current session', exported: 'Exported', imported: 'Imported', importInvalid: 'Import failed: invalid file', noSession: 'No active session' },
     about: { node: 'Node runtime', env: 'Runtime', dataDir: 'Data directory', name: 'NORTHREALM FEATHER' },
     me: { name: 'Name', key: 'API Key', keyPh: '(optional)', ctx: 'Context Window', maxOut: 'Max Output',
+          provider: 'Provider', providerOllama: 'Ollama', providerVllm: 'vLLM', providerStrata: 'Strata (llama.cpp)', providerOpenai: 'OpenAI-compatible', providerOther: 'Other',
           caps: 'Capabilities', vision: 'Vision', reasoning: 'Reasoning', tools: 'Tools',
           streaming: 'Streaming', reasoningEffort: 'Reasoning Effort',
           effDefault: 'Default (not sent)', effLow: 'Low', effMed: 'Medium', effHigh: 'High', effXhigh: 'X-High' },
@@ -2558,14 +2560,16 @@ function openModelEdit(idx) {
     $('#model-edit-cap-tools').checked = caps.tools !== false;
     $('#model-edit-cap-streaming').checked = caps.streaming !== false;
     $('#model-edit-reasoning-effort').value = m.reasoningEffort || '';
+    $('#model-edit-provider').value = m.provider || 'openai';
   } else {
     $('#model-edit-name').value = '';
     $('#model-edit-base').value = '';
     $('#model-edit-modelid').value = '';
     $('#model-edit-key').value = '';
     $('#model-edit-key').placeholder = '(optional)';
-    $('#model-edit-ctx').value = 32768;
+    $('#model-edit-ctx').value = '32768';
     $('#model-edit-out').value = 4096;
+    $('#model-edit-provider').value = 'openai';
     $('#model-edit-cap-vision').checked = false;
     $('#model-edit-cap-reasoning').checked = false;
     $('#model-edit-cap-tools').checked = true;
@@ -2585,6 +2589,7 @@ async function saveModel() {
     baseURL: $('#model-edit-base').value.trim(),
     modelId: $('#model-edit-modelid').value.trim(),
     apiKey: $('#model-edit-key').value,
+    provider: $('#model-edit-provider').value || 'openai',
     contextWindow: parseInt($('#model-edit-ctx').value) || 32768,
     maxOutputTokens: parseInt($('#model-edit-out').value) || 4096,
     capabilities: {
