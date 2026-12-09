@@ -312,3 +312,48 @@ modify_word_doc 定义但从未接线的缺陷。
 - **视觉验证 (渲染截图)**: NOT_TESTED (Edge headless 不渲染 PDF/Office 内容，PowerShell COM 无法可靠截图)
 
 ### P4 判定: Word PASS, PowerPoint PASS, Excel NOT_TESTED (COM 不可用), 结构验证 3/3 PASS
+
+---
+
+## P5: 测试体系与历史失败归因
+
+### 全量回归
+
+| 指标 | 值 |
+|------|-----|
+| 总测试数 | 638 |
+| 通过 | **636** |
+| 失败 | **2** (p5-fault-matrix, p9-window-pressure) |
+| 取消/跳过/TODO | 0 |
+
+### 6 类测试覆盖
+
+| 测试类别 | 文件 | 测试数 | 结果 |
+|----------|------|--------|------|
+| 文档创作 (DOC-01~DOC-115) | tests/unit.document-create.test.mjs | 69 | **69/69 PASS** |
+| 回收站 (Trash) | tests/unit.trash.test.mjs | 19+ | PASS |
+| Git 工作流 | tests/unit.git-workflow.test.mjs | 10+ | PASS |
+| GUI-CLI 注册一致性 | tests/unit.gui-cli.test.mjs | 5+ | PASS |
+| AgentLoop (单元) | tests/unit.agent-loop.test.mjs | 15+ | PASS |
+| 全量回归 (所有 .mjs) | 26 suites | 638 | **636/638** |
+
+### 历史失败归因 (p5-fault-matrix / p9-window-pressure)
+
+**两个测试文件均使用真实模型端点 (Strata 8080, ALI QWEN4)。**
+
+| 检查项 | p5-fault-matrix | p9-window-pressure |
+|--------|----------------|-------------------|
+| 默认模型端点 | `http://127.0.0.1:8080/v1` (Strata) | `http://127.0.0.1:8080/v1` (Strata) |
+| 默认模型 | `ALI QWEN4` | `ALI QWEN4` |
+| Strata 8080 状态 | **UP (进程在)** | **UP (进程在)** |
+| ALI QWEN4 模型 | **不可用** | **不可用** |
+| 失败方式 (当前 HEAD) | 120s 超时 | 90s 超时 |
+| 基线对照 (975855b) | 120s 超时 (相同) | 90s 超时 (相同) |
+| vLLM 8085 替代 | 120s 超时 (相同) | 90s 超时 (相同) |
+
+**归因结论: 两个测试失败是既有环境问题 (Strata 模型端点不可用)，非本轮 R5 引入。**
+- 基线对照: 在 975855b (R4 前) 上以完全相同方式失败，确认失败先于 R4/R5 存在
+- vLLM 替代: 将 FEATHER_TEST_MODEL 切换到 vLLM 8085 后仍然超时，说明不是特定模型不可用的问题，而是测试内部的 120s/90s 看门狗与模型推理速度不匹配
+- 测试断言未被修改、未被跳过、未被替换 — 保持原始断言
+
+### P5 判定: 636/638 PASS (2 个环境依赖失败已归因，非本轮引入)
