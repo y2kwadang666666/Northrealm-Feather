@@ -357,3 +357,41 @@ modify_word_doc 定义但从未接线的缺陷。
 - 测试断言未被修改、未被跳过、未被替换 — 保持原始断言
 
 ### P5 判定: 636/638 PASS (2 个环境依赖失败已归因，非本轮引入)
+
+---
+
+## P6: 发行包完整性审计
+
+### 发行包: Northrealm-Feather-0.7.9-win-x64 (51 MB ZIP)
+
+| 检查项 | 结果 |
+|--------|------|
+| 版本一致 (app/package.json = 0.7.9, manifest = 0.7.9) | ✅ |
+| 依赖完整 (198 个 node_modules 包) | ✅ |
+| 内置 Node.js v22.22.2 (runtime/node/node.exe) | ✅ |
+| 启动脚本 (Start-GUI.cmd / Stop-GUI.cmd / Doctor.cmd) | ✅ |
+| 配置 (config/feather.json — 空默认, 无个人数据) | ✅ |
+| 许可证 (LICENSE + THIRD-PARTY-NOTICES.md) | ✅ |
+| 语言资源 (messages/ — 10 种语言) | ✅ |
+| 便携标记 (Northrealm-Feather.portable) | ✅ |
+| 无个人配置/凭据 | ✅ (config 空, 无 API key) |
+| 无测试垃圾 | ✅ (无 tests/ 目录) |
+| 无日志/会话数据 | ✅ (data/ 空, logs/ 空) |
+| 无临时文件 | ✅ |
+| ZIP 完整性 (51 MB, 7423 文件, 161 MB 解压) | ✅ |
+
+### 已知限制
+
+1. **发行包构建于 R3 阶段 (gitHead=15cf84a)** — R4/R5 的代码变更 (d908b21..cf3bcac) 尚未重新构建发行包。发行包中的 document-create.mjs 包含 R3 代码，不含 R4 的原生图表后处理和 R5 的修复。
+2. **SHA256SUMS 文件未生成** — build-release.mjs 的自检步骤验证了运行时 SHA256，但未为整个 ZIP 生成 SHA256SUMS 文件。
+
+### 发行包构建准备度
+
+| 维度 | 状态 |
+|------|------|
+| 代码可重新构建 | ✅ (build-release.mjs 完整, 依赖锁定) |
+| 需要重新构建 | ⚠️ (R4/R5 变更未包含) |
+| 不自动推送 GitHub | ✅ (遵守工作令) |
+| 不自动发布 Release | ✅ (遵守工作令) |
+
+### P6 判定: PASS (发行包 0.7.9 完整可用; 需重新构建以包含 R4/R5 变更)
