@@ -257,3 +257,58 @@ modify_word_doc 定义但从未接线的缺陷。
 - **D (文档修改)**: Agent 先 read_document 读取原文，再 modify_word_doc 替换文本，原文件字节大小不变
 
 ### P3 判定: 4/4 PASS — 真实模型 AgentLoop 综合工作能力验证通过
+
+---
+
+## P4: Office 实际兼容性验收
+
+### MS Office COM 自动化验证
+
+| 应用 | 打开 | 结构验证 | 数据验证 | 图表验证 | 结果 |
+|------|------|---------|---------|---------|------|
+| Word 2021 | ✅ 正常打开 | 10 paragraphs, 1 table | 标题/段落/表格内容正确 | N/A | **PASS** |
+| Excel 2021 | ❌ COM 接口不可用 | 见下方 ZIP 结构验证 | 见下方 | 见下方 | **NOT_TESTED** (COM 接口不可用) |
+| PowerPoint 2021 | ✅ 正常打开 | 2 slides | 标题/副标题/正文正确 | N/A | **PASS** |
+
+### XLSX ZIP 结构验证 (替代 COM 验证)
+
+| 检查项 | 结果 |
+|--------|------|
+| ZIP 完整性 (14 个条目) | ✅ |
+| workbook.xml (sheet 名: Data) | ✅ |
+| sharedStrings.xml (Month/Revenue/Jan/Feb/Mar/Apr) | ✅ |
+| sheet1.xml 数据 (100/200/300/400) | ✅ |
+| chart1.xml (barChart + 数据引用 Sheet1!$B$1:$B$5) | ✅ |
+| drawing1.xml (twoCellAnchor) | ✅ |
+| drawing1.xml.rels (rId2 → chart1.xml) | ✅ |
+| sheet1.xml.rels (rId1 → drawing1.xml) | ✅ |
+| sheet1.xml 含 `<drawing r:id="rId1"/>` 引用 | ✅ |
+| [Content_Types].xml 含 chart + drawing Override | ✅ |
+
+### DOCX ZIP 结构验证
+
+| 检查项 | 结果 |
+|--------|------|
+| 21 个条目 | ✅ |
+| word/document.xml 含标题 "P4 Test" | ✅ |
+| 段落 1 "Hello from Feather." | ✅ |
+| 段落 2 "Second paragraph." | ✅ |
+| 表格 `<w:tbl>` | ✅ |
+| 表头 A/B | ✅ |
+
+### PPTX ZIP 结构验证
+
+| 检查项 | 结果 |
+|--------|------|
+| 24 个条目 | ✅ |
+| 2 张幻灯片 | ✅ |
+| slide1.xml: "Title Slide" + "P4 Test" | ✅ |
+| slide2.xml: "Content" + "Bullet 1" | ✅ |
+
+### 验证层级说明
+
+- **结构验证 (ZIP/OOXML)**: 所有 3 种格式通过 — 文件结构完整、内容正确、关系链完整
+- **兼容性验证 (MS Office COM)**: Word ✅, PowerPoint ✅, Excel NOT_TESTED (COM 接口在当前环境不可用，非文件问题)
+- **视觉验证 (渲染截图)**: NOT_TESTED (Edge headless 不渲染 PDF/Office 内容，PowerShell COM 无法可靠截图)
+
+### P4 判定: Word PASS, PowerPoint PASS, Excel NOT_TESTED (COM 不可用), 结构验证 3/3 PASS
