@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.7.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -533,6 +533,7 @@ SOCKS5 代理注入 `socks5h://host:port`（Git/libcurl 支持 `socks5h` 协议�
 
 ## 路线图
 
+- **v0.8.0** — 文档生成强化：Markdown→Word/Excel/PPT 的 H1 标题保留、Excel 原生图表引用正确工作表名、多源合并保留各来源 H1、Word 文档修改（modify_word_doc）、77/77 文档测试、MS Office COM 验证通过。
 - **v0.7.0** — 数据安全保护升级：回收站可靠性增强（EXDEV 容错 + 恢复校验 +
   元数据保护 + 18 项故障注入测试）、Git 代理真实可用性验收（GitHub 六阶段全通过）。
 - **v0.6.2** — 项目回收站（安全删除 + 恢复）、Git 代理（标准环境变量）、删除命令拦截 + Git 覆盖操作保护。

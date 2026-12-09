@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -296,9 +296,9 @@ Feather построен так, чтобы повышать реальную э
 
 Точные цифры для конкретной среды зависят от используемой модели и оборудования; проект фиксирует измеренные базовые линии во внутренних аудиторских материалах.
 
-## API расширения (v0.6.0)
+## API расширения (v0.8.0)
 
-v0.6.0 определяет **универсальный интерфейс расширения инструментов**. Программисты могут регистрировать собственные инструменты как самостоятельные файлы ES Module — без изменения ядра, без пересборки, без plugin-фреймворка.
+v0.8.0 определяет **универсальный интерфейс расширения инструментов**. Программисты могут регистрировать собственные инструменты как самостоятельные файлы ES Module — без изменения ядра, без пересборки, без plugin-фреймворка.
 
 ### Контракт модуля
 
@@ -363,6 +363,10 @@ $ feather run "Use my_tool to process report.csv"
 
 ## Дорожная карта
 
+- **v0.8.0** — Генерация документов: сохранение заголовков H1 в Markdown→Word/Excel/PPT, нативные ссылки Excel-диаграмм с корректными именами листов, объединение multi-source с H1 по каждому источнику, модификация Word-документов (modify_word_doc), 77/77 тестов, проверено MS Office COM.
+- **v0.7.0** — Защита данных: надёжность корзины (EXDEV-допуск + проверка восстановления + защита метаданных + 18 тестов инъекции отказов), проверка соединения Git-прокси.
+- **v0.6.2** — Корзина проекта, Git-прокси, перехват команд удаления с защитой Git.
+- **v0.6.1** — Нативная Git-разработка, инструмент `http_get`, поддержка прокси (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — API расширения: универсальный интерфейс инструментов, документация для разработчиков, примеры для справок.
 - Редактирование документов Office как первый случай расширения сообщества (не в ядре).
 - Настройка семантической сжатия под устойчивым давлением контекста.

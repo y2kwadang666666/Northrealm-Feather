@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -296,9 +296,9 @@ O Feather foi projetado para aumentar a utilização efetiva da inteligência qu
 
 Os números exatos para cada ambiente dependem do modelo e do hardware em uso; o projeto registra linhas de base medidas em seus materiais de auditoria interna.
 
-## API de extensão (v0.6.0)
+## API de extensão (v0.8.0)
 
-v0.6.0 define a **interface de extensão de ferramenta genérica**. Programadores podem registrar ferramentas personalizadas como arquivos ES Module autônomos — sem modificação do núcleo, sem recompilar, sem framework de plugins.
+v0.8.0 define a **interface de extensão de ferramenta genérica**. Programadores podem registrar ferramentas personalizadas como arquivos ES Module autônomos — sem modificação do núcleo, sem recompilar, sem framework de plugins.
 
 ### Contrato do módulo
 
@@ -363,6 +363,10 @@ Exemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-
 
 ## Roadmap
 
+- **v0.8.0** — Geração de documentos: preservação de títulos H1 em Markdown→Word/Excel/PPT, referências de gráficos nativos Excel com nomes de folha corretos, mesclagem multi-fonte com H1 por fonte, modificação de documentos Word (modify_word_doc), 77/77 testes, verificado com MS Office COM.
+- **v0.7.0** — Proteção de dados: confiabilidade da lixeira (tolerância EXDEV + verificação de restauração + proteção de metadados + 18 testes de injeção de falhas), verificação de conectividade do proxy Git.
+- **v0.6.2** — Lixeira do projeto, proxy Git, interceptação de comandos de exclusão com proteção Git.
+- **v0.6.1** — Desenvolvimento Git nativo, ferramenta `http_get`, suporte a proxy (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — API de extensão: interface de ferramenta genérica, documentação para desenvolvedores, exemplos de referência.
 - Edição de documentos Office como primeiro caso de extensão comunitária (não no núcleo).
 - Ajuste da compactação semântica sob pressão de contexto sustentada.

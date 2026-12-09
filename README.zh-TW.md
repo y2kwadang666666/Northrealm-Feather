@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -286,9 +286,9 @@ Q&A 為短事實提問（「只回數字」）；工具呼叫為 `get_weather` �
 - **前綴穩定**：系統提示逐位元組穩定，使模型後端可跨請求重用 KV Cache 前綴。每次請求記錄前綴哈希，作為邏輯前綴穩定的觀測指標（而非物理快取命中率）。
 - **有界工作**：每任務步數預算與無進展偵測會停住無進展迴圈，而非任其耗盡預算。
 
-## 擴展 API（v0.6.0）
+## 擴展 API（v0.8.0）
 
-v0.6.0 定義**通用工具擴展介面**。程式員可將自訂工具註冊為獨立 ES Module 檔案——無需改動核心、無需重新建置、無需外掛框架。
+v0.8.0 定義**通用工具擴展介面**。程式員可將自訂工具註冊為獨立 ES Module 檔案——無需改動核心、無需重新建置、無需外掛框架。
 
 ### 模組契約
 
@@ -353,6 +353,10 @@ $ feather run "Use my_tool to process report.csv"
 
 ## 路線圖
 
+- **v0.8.0** — 文件產生強化：Markdown→Word/Excel/PPT 的 H1 標題保留、Excel 原生圖表引用正確工作表名、多源合併保留各來源 H1、Word 文件修改（modify_word_doc）、77/77 文件測試、MS Office COM 驗證通過。
+- **v0.7.0** — 資料安全保護升級：回收站可靠性增強（EXDEV 容錯 + 恢復校驗 + 元資料保護 + 18 項故障注入測試）、Git 代理真實可用性驗收。
+- **v0.6.2** — 專案回收站、Git 代理、刪除命令攔截 + Git 保護。
+- **v0.6.1** — Git 原生開發、`http_get` 工具、代理支援（HTTP/HTTPS/SOCKS5）。
 - **v0.6.0** — 擴展 API：通用工具介面、開發者文件、參考範例。
 - Office 文件編輯作為第一個社群擴展案例（不放入核心）。
 - 持續上下文壓力下的語意壓縮調優。

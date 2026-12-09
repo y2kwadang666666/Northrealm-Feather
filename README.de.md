@@ -21,7 +21,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -295,9 +295,9 @@ Feather ist so konzipet, den tatsächlichen Nutzen der Intelligenz zu erhöhen, 
 
 Die exakten, umgebungsspezifischen Zahlen hängen von dem verwendeten Modell und der Hardware ab; das Projekt führt gemessene Baselines in seinen internen Audit-Materialien.
 
-## Erweiterungs-API (v0.6.0)
+## Erweiterungs-API (v0.8.0)
 
-v0.6.0 definiert die **generische Tool-Erweiterungs-Schnittstelle**. Programmierer können eigene Tools als eigenständige ES-Module-Dateien registrieren — ohne Kernänderung, ohne Rebuild, ohne Plugin-Framework.
+v0.8.0 definiert die **generische Tool-Erweiterungs-Schnittstelle**. Programmierer können eigene Tools als eigenständige ES-Module-Dateien registrieren — ohne Kernänderung, ohne Rebuild, ohne Plugin-Framework.
 
 ### Modul-Vertrag
 
@@ -362,6 +362,10 @@ Lauffähiges Beispiel: [examples/extensions/file-info.mjs](examples/extensions/f
 
 ## Roadmap
 
+- **v0.8.0** — Dokumentenerstellung: H1-Überschriften in Markdown→Word/Excel/PPT, native Excel-Chart-Referenzen mit korrekten Blatt-Namen, Multi-Quellen-Zusammenführung, Word-Dokumentmodifikation (modify_word_doc), 77/77 Dokument-Tests, MS Office COM verifiziert.
+- **v0.7.0** — Datenschutzaufwertung: Mülleimer-Zuverlässigkeit (EXDEV-Fehlertoleranz + Wiederherstellungsprüfung + Metadatenschutz + 18 Fehlerinjektionstests), Git-Proxy-Verbindlichkeitsprüfung.
+- **v0.6.2** — Projektmülleimer, Git-Proxy, Löschbefehl-Interception mit Git-Schutz.
+- **v0.6.1** — Git-natives Entwickeln, `http_get`-Tool, Proxy-Unterstützung (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Erweiterungs-API: generische Tool-Schnittstelle, Entwicklerdokumentation, Referenzbeispiele.
 - Office-Dokumenteneditierung als erster Community-Erweiterungsfall (nicht im Kern).
 - Abstimmung der semantischen Kompaktierung unter anhaltendem Kontextdruck.

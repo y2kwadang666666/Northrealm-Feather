@@ -21,7 +21,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -297,9 +297,9 @@ Plume est conçu pour augmenter l'exploitation effective de l'intelligence que l
 
 Les chiffres exacts dépendent du modèle et du matériel utilisés ; le projet consigne des lignes de base mesurées dans ses documents d'audit internes.
 
-## API d'extension (v0.6.0)
+## API d'extension (v0.8.0)
 
-v0.6.0 définit l'**interface d'extension d'outil générique**. Les programmeurs peuvent enregistrer leurs propres outils comme des fichiers ES Module autonomes — sans modification du cœur, sans recompilation, sans framework de plugins.
+v0.8.0 définit l'**interface d'extension d'outil générique**. Les programmeurs peuvent enregistrer leurs propres outils comme des fichiers ES Module autonomes — sans modification du cœur, sans recompilation, sans framework de plugins.
 
 ### Contrat du module
 
@@ -364,6 +364,10 @@ Exemple fonctionnel : [examples/extensions/file-info.mjs](examples/extensions/fi
 
 ## Feuille de route
 
+- **v0.8.0** — Génération de documents : préservation des en-têtes H1 en Markdown→Word/Excel/PPT, références de graphiques natifs Excel avec noms de feuilles corrects, fusion multi-source avec H1 par source, modification de documents Word (modify_word_doc), 77/77 tests, vérifié avec MS Office COM.
+- **v0.7.0** — Protection des données : fiabilité de la corbeille (tolérance EXDEV + vérification de restauration + protection des métadonnées + 18 tests d'injection de défauts), vérification de connectivité du proxy Git.
+- **v0.6.2** — Corbeille du projet, proxy Git, interception des commandes de suppression avec protection Git.
+- **v0.6.1** — Développement Git natif, outil `http_get`, support proxy (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — API d'extension : interface d'outil générique, documentation développeur, exemples de référence.
 - Édition de documents Office comme premier cas d'extension communautaire (pas dans le cœur).
 - Réglage de la compaction sémantique sous pression de contexte soutenue.

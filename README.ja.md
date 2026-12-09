@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -294,9 +294,9 @@ Q&A は短い事実質問（「数字だけで答えよ」）、ツール呼び�
 
 環境ごとの具体的な数値は使用モデルとハードウェアに依存します。本プロジェクトは内部監査資料に計測ベースラインを記録しています。
 
-## 拡張 API（v0.6.0）
+## 拡張 API（v0.8.0）
 
-v0.6.0 は**汎用ツール拡張インターフェース**を定義します。プログラマーはカスタムツールを独立した ES Module ファイルとして登録でき——コアの改変も再ビルドもプラグインフレームワークも不要です。
+v0.8.0 は**汎用ツール拡張インターフェース**を定義します。プログラマーはカスタムツールを独立した ES Module ファイルとして登録でき——コアの改変も再ビルドもプラグインフレームワークも不要です。
 
 ### モジュール契約
 
@@ -361,6 +361,10 @@ $ feather run "Use my_tool to process report.csv"
 
 ## ロードマップ
 
+- **v0.8.0** — ドキュメント生成強化：Markdown→Word/Excel/PPT の H1 見出し保持、Excel ネイティブチャートの正しいシート名参照、複数ソースマージ（各ソースの H1 保持）、Word ドキュメント修正（modify_word_doc）、77/77 テスト、MS Office COM 検証済み。
+- **v0.7.0** — データ保護強化：ゴミ箱の信頼性向上（EXDEV 耐障害性 + 復元検証 + メタデータ保護 + 18 件の故障注入テスト）、Git プロキシ接続性検証。
+- **v0.6.2** — プロジェクトゴミ箱、Git プロキシ、削除コマンドのインターセプト + Git 保護。
+- **v0.6.1** — Git ネイティブ開発、`http_get` ツール、プロキシ対応（HTTP/HTTPS/SOCKS5）。
 - **v0.6.0** — 拡張 API：汎用ツールインターフェース、開発者ドキュメント、参照例。
 - Office ドキュメント編集を最初のコミュニティ拡張ケースとして（コアには含めない）。
 - 持続的なコンテキスト圧力下でのセマンティック圧縮チューニング。

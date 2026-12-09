@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -295,9 +295,9 @@ Feather está diseñado para elevar la utilización efectiva de la inteligencia 
 
 Las cifras exactas por entorno dependen del modelo y del hardware en uso; el proyecto registra líneas base medidas en su auditoría interna.
 
-## API de extensión (v0.6.0)
+## API de extensión (v0.8.0)
 
-v0.6.0 define la **interfaz de extensión de herramienta genérica**. Los programadores pueden registrar herramientas personalizadas como archivos ES Module independientes — sin modificación del núcleo, sin recompilar, sin framework de plugins.
+v0.8.0 define la **interfaz de extensión de herramienta genérica**. Los programadores pueden registrar herramientas personalizadas como archivos ES Module independientes — sin modificación del núcleo, sin recompilar, sin framework de plugins.
 
 ### Contrato del módulo
 
@@ -362,6 +362,10 @@ Ejemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-
 
 ## Hoja de ruta
 
+- **v0.8.0** — Generación de documentos: preservación de encabezados H1 en Markdown→Word/Excel/PPT, referencias de gráficos nativos de Excel con nombres de hoja correctos, fusión multi-fuente con H1 por fuente, modificación de documentos Word (modify_word_doc), 77/77 pruebas, verificado con MS Office COM.
+- **v0.7.0** — Protección de datos: fiabilidad de la papelera (tolerancia EXDEV + verificación de restauración + protección de metadatos + 18 pruebas de inyección de fallos), verificación de conectividad del proxy Git.
+- **v0.6.2** — Papelera del proyecto, proxy Git, interceptación de comandos de eliminación con protección Git.
+- **v0.6.1** — Desarrollo Git nativo, herramienta `http_get`, soporte de proxy (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — API de extensión: interfaz de herramienta genérica, documentación para desarrolladores, ejemplos de referencia.
 - Edición de documentos de Office como primer caso de extensión comunitaria (no en el núcleo).
 - Ajuste de compactación semántica bajo presión de contexto sostenida.

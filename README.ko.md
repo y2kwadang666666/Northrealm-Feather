@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.6.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -293,9 +293,9 @@ Feather는 더 큰 모델을 요구하기보다, 주어진 모델이 이미 가�
 
 구체적인 환경별 수치는 사용 중인 모델과 하드웨어에 따라 달라지며, 이 프로젝트는 내부 감사 자료에 실측 베이스라인을 기록해 둡니다.
 
-## 확장 API (v0.6.0)
+## 확장 API (v0.8.0)
 
-v0.6.0은 **범용 도구 확장 인터페이스**를 정의합니다. 프로그래머는 커스텀 도구를 독립 ES Module 파일로 등록할 수 있으며 — 코어 수정, 재빌드, 플러그인 프레임워크가 필요 없습니다.
+v0.8.0은 **범용 도구 확장 인터페이스**를 정의합니다. 프로그래머는 커스텀 도구를 독립 ES Module 파일로 등록할 수 있으며 — 코어 수정, 재빌드, 플러그인 프레임워크가 필요 없습니다.
 
 ### 모듈 계약
 
@@ -360,6 +360,10 @@ $ feather run "Use my_tool to process report.csv"
 
 ## 로드맵
 
+- **v0.8.0** — 문서 생성 강화: Markdown→Word/Excel/PPT의 H1 제목 보존, Excel 네이티브 차트의 정확한 시트명 참조, 다중 소스 병합(소스별 H1 보존), Word 문서 수정(modify_word_doc), 77/77 테스트, MS Office COM 검증 완료.
+- **v0.7.0** — 데이터 보호 강화: 휴지통 신뢰성(EXDEV 내결함성 + 복원 검증 + 메타데이터 보호 + 18개 고장 주입 테스트), Git 프록시 연결성 검증.
+- **v0.6.2** — 프로젝트 휴지통, Git 프록시, 삭제 명령 인터셉트 + Git 보호.
+- **v0.6.1** — Git 네이티브 개발, `http_get` 도구, 프록시 지원(HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — 확장 API: 일반 도구 인터페이스, 개발자 문서, 참조 예시.
 - Office 문서 편집을 첫 커뮤니티 확장 사례로 (코어에 포함하지 않음).
 - 지속적인 컨텍스트 압력 하에서 의미론적 압축 튜닝.
