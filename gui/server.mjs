@@ -40,6 +40,13 @@ import { loadProjectDoc } from '../runtime/project-doc.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+// 发行版本号：从 package.json 读取，保持与发行包一致
+let APP_VERSION = '0.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  APP_VERSION = pkg.version || '0.0.0';
+} catch { /* fallback */ }
+
 // ── API Key 轻量加密（AES-256-GCM，密钥派生自 workspace 路径） ──────────
 // 目的：feather.json 里不存明文 apiKey，但无需外部密钥文件（便携绿色要求）。
 // 强度：防"翻文件看到明文"，非防"拿到机器 + 知道算法的人"。
@@ -256,7 +263,7 @@ const server = http.createServer(async (req, res) => {
         arch: process.arch,
         dataDir: DATA_DIR,
         workspace: WORKSPACE,
-        version: '0.3.0', // 与发行包版本号保持一致（见 scripts/build-release.mjs）
+        version: APP_VERSION, // 从 package.json 动态读取（见 scripts/build-release.mjs）
       });
       return;
     }

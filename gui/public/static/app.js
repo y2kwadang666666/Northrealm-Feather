@@ -327,6 +327,10 @@ function applyI18n() {
   }
  // 会话标题（语言切换时同步更新）
   if (sessionTitle) sessionTitle.textContent = t('newChat');
+ // 模型徽章与指示器（语言切换时重新翻译"未配置模型"等状态文案）
+  if (modelBadge && !modelBadge.dataset.activeModel) modelBadge.textContent = t('noModel');
+  if (modelIndicatorText && !modelIndicatorText.dataset.activeModel) modelIndicatorText.textContent = '—';
+  if (modelIndicator) modelIndicator.title = '';
  // 分界线把手标题
   const handleBtn = $('#btn-toggle-panel');
   if (handleBtn) handleBtn.title = t('closePreview');
@@ -581,9 +585,11 @@ async function loadConfig() {
     const data = await r.json();
     modelsCache = data.models || [];
     modelBadge.textContent = data.activeModel || t('noModel');
+    modelBadge.dataset.activeModel = data.activeModel || '';
     const fm = $('#footer-model');
     if (fm) fm.textContent = data.activeModel || '';
     modelIndicatorText.textContent = data.activeModel || '—';
+    modelIndicatorText.dataset.activeModel = data.activeModel || '';
     modelIndicator.title = data.activeModel || '';
     renderModelList(data);
     $('#pref-steps').value = data.maxSteps || 20;
