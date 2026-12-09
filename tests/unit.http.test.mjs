@@ -43,6 +43,10 @@ before(async () => {
       } else if (u === '/head-only') {
         res.writeHead(200, { 'Content-Type': 'text/plain', 'X-Custom': 'test-header' });
         res.end();
+      } else if (u === '/redirect-protocol') {
+        // 重定向到 file:// 协议（应被阻止）
+        res.writeHead(302, { Location: 'file:///etc/passwd' });
+        res.end();
       } else {
         res.writeHead(404);
         res.end();
@@ -143,5 +147,46 @@ test('H11: non-http protocol returns FAILED', async () => {
 
 test('H12: missing url returns FAILED', async () => {
   const r = await callTool({});
+  assert.strictEqual(r.outcome, 'FAILED');
+});
+
+// --- NRF-WO-037-R1: 安全边界与补充测试 ---
+
+test('H13: cloud metadata address 169.254.169.254 is blocked', async () => {
+  const r = await callTool({ url: 'http://169.254.169.254/latest/meta-data/', timeout_ms: 3000 });
+  assert.strictEqual(r.outcome, 'FAILED');
+  assert.ok(r.content.includes('元数据') || r.content.includes('metadata') || r.content.includes('禁止'));
+});
+
+test('H14: redirect to non-http protocol is blocked', async () => {
+  // 创建重定向到 file:// 的端点
+  const r = await callTool({ url: 'http://127.0.0.1:' + port + '/redirect-protocol' });
+  assert.strictEqual(r.outcome, 'FAILED');
+  assert.ok(r.content.includes('协议') || r.content.includes('protocol'));
+});
+
+test('H15: URL credentials are redacted in error messages', async () => {
+  const r = await callTool({ url: 'http://user:secret@127.0.0.1:1/', timeout_ms: 2000 });
+  assert.strictEqual(r.outcome, 'FAILED');
+  assert.ok(!r.content.includes('secret'), 'password should not appear in output');
+  assert.ok(r.content.includes('***'), 'credentials should be redacted');
+});
+
+test('H16: localhost access is allowed (single-user local software)', async () => {
+  const r = await callTool({ url: 'http://127.0.0.1:' + port + '/text' });
+  assert.strictEqual(r.outcome, 'COMPLETED');
+  const parsed = JSON.parse(r.content);
+  assert.strictEqual(parsed.status, 200);
+});
+
+test('H17: redirect count is reported', async () => {
+  const r = await callTool({ url: 'http://127.0.0.1:' + port + '/redirect' });
+  assert.strictEqual(r.outcome, 'COMPLETED');
+  const parsed = JSON.parse(r.content);
+  assert.strictEqual(parsed.redirects, 1);
+});
+
+test('H18: redirect to file protocol blocked', async () => {
+  const r = await callTool({ url: 'http://127.0.0.1:' + port + '/redirect-protocol' });
   assert.strictEqual(r.outcome, 'FAILED');
 });

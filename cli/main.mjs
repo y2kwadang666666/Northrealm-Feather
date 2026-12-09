@@ -168,8 +168,9 @@ async function bootstrap(cfg) {
   });
   registerFsTools(registry);
   registerTerminalTools(registry);
-  // §NRF-WO-037 第四阶段：轻量 HTTP 访问（Node 内置 fetch，零依赖）
-  registry.register(createHttpGetTool());
+  // §NRF-WO-037 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
+  // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
+  registry.register(createHttpGetTool({ configObj: cfg }));
   // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
 
