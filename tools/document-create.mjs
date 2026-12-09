@@ -349,7 +349,7 @@ async function generateXlsx(spec, ctx, args) {
       // 条件格式
       if (s.conditionalFormats) {
         for (const cf of s.conditionalFormats) {
-          ws.addConditionalFormat(cf);
+          ws.addConditionalFormatting(cf);
         }
       }
 

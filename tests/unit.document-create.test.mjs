@@ -1,0 +1,993 @@
+/**
+ * 【做什么】create_document 工具独立单元测试：覆盖 DOCX/XLSX/PPTX/MD/HTML 五种格式的正例、负例、安全边界。
+ * 【为什么存在】WO-040-R3 P1：文档生成工具此前无正式独立测试（只有 project-doc 集成测试覆盖）。
+ * 【如何实现】
+ * - 使用临时目录（os.tmpdir + mkdtempSync）作为 workspace，测试结束后可靠清理
+ * - 直接调用 createDocument 函数（不经 registry），检查实际文件结构及内容
+ * - 图片使用真实小 PNG buffer（1x1 红色像素），不用 /tmp 绝对路径
+ * - 所有测试独立，不依赖执行顺序
+ * 【与谁关联】tools/document-create.mjs、tools/registry.mjs、runtime/paths.mjs
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import zlib from 'node:zlib';
+
+import { createDocument } from '../tools/document-create.mjs';
+import { createWorkspaceGuard } from '../runtime/paths.mjs';
+
+// ── 测试基础设施 ─────────────────────────────────────────────────────
+
+function makeTempDir(prefix = 'feather-doc-') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return root;
+}
+
+function cleanup(root) {
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+}
+
+function makeCtx(root) {
+  return { workspace: createWorkspaceGuard(root) };
+}
+
+/** 生成一个 1×1 红色 PNG 的 buffer（用于图片嵌入测试） */
+function makeTestPng() {
+  // 最小合法 PNG：8-byte signature + IHDR + IDAT (1x1 red pixel) + IEND
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  // IHDR: width=1, height=1, bitDepth=8, colorType=2 (RGB), compression=0, filter=0, interlace=0
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1, 0);   // width
+  ihdrData.writeUInt32BE(1, 4);   // height
+  ihdrData[8] = 8;                // bit depth
+  ihdrData[9] = 2;                // color type: RGB
+  ihdrData[10] = 0;               // compression
+  ihdrData[11] = 0;               // filter
+  ihdrData[12] = 0;               // interlace
+  const ihdr = makeChunk('IHDR', ihdrData);
+
+  // Raw pixel data: filter byte (0) + R(255) + G(0) + B(0)
+  const rawPixel = Buffer.from([0, 255, 0, 0]);
+  const compressed = zlib.deflateSync(rawPixel);
+  const idat = makeChunk('IDAT', compressed);
+  const iend = makeChunk('IEND', Buffer.alloc(0));
+
+  return Buffer.concat([signature, ihdr, idat, iend]);
+}
+
+function makeChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcData = Buffer.concat([typeBuf, data]);
+  const crc = crc32(crcData);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc >>> 0, 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function crc32(buf) {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (0xEDB88320 & (-(crc & 1)));
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+/** 读取文件并验证是合法 ZIP（OOXML 文件都是 ZIP 格式） */
+function assertValidZip(filePath) {
+  const buf = fs.readFileSync(filePath);
+  assert.ok(buf.length > 4, `File too small to be a ZIP: ${buf.length} bytes`);
+  // ZIP magic: PK\x03\x04
+  assert.equal(buf[0], 0x50, 'ZIP magic byte 0');
+  assert.equal(buf[1], 0x4b, 'ZIP magic byte 1');
+}
+
+
+// ── 1. 参数校验（负例）─────────────────────────────────────────────
+
+test('DOC-01: 缺少 format → FAILED', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({ output: 'test.docx' }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /参数错误|format/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-02: 缺少 output → FAILED', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({ format: 'docx' }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /参数错误|output/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-03: 不支持的格式 → FAILED', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({ format: 'pdf', output: 'test.pdf' }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /不支持的格式/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-04: 空 spec 不崩溃', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({ format: 'md', output: 'empty.md' }, ctx);
+    assert.ok(result.path, 'Should produce a path');
+    assert.ok(fs.existsSync(result.path), 'File should exist');
+  } finally { cleanup(root); }
+});
+
+// ── 2. DOCX 生成 ────────────────────────────────────────────────────
+
+test('DOC-10: 基本 DOCX 生成', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'basic.docx',
+      title: '测试文档',
+      subtitle: '副标题',
+      paragraphs: ['第一段内容。', '第二段内容。'],
+    }, ctx);
+    assert.ok(result.path, 'Has path');
+    assert.ok(fs.existsSync(result.path), 'File exists');
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    assert.ok(stat.size > 1000, `DOCX should be >1KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-11: DOCX 多级标题', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'headings.docx',
+      title: '主标题',
+      sections: [
+        { heading: '一级章节', level: 1, paragraphs: ['章节内容 A'] },
+        { heading: '二级章节', level: 2, paragraphs: ['章节内容 B'] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-12: DOCX 段落 + 列表', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'lists.docx',
+      title: '列表测试',
+      paragraphs: ['引导段落'],
+      sections: [
+        { heading: '项目列表', level: 1, bullets: ['项目一', '项目二', '项目三'] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-13: DOCX 表格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'table.docx',
+      title: '表格测试',
+      tables: [
+        { headers: ['姓名', '年龄', '城市'], rows: [['张三', 30, '北京'], ['李四', 25, '上海']] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-14: DOCX 单张图片嵌入', async () => {
+  const root = makeTempDir();
+  try {
+    const pngBuf = makeTestPng();
+    const imgPath = path.join(root, 'test.png');
+    fs.writeFileSync(imgPath, pngBuf);
+
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'with-image.docx',
+      title: '图片测试',
+      sections: [
+        { heading: '图片章节', level: 1, images: [{ path: 'test.png', caption: '测试图片', width: 200, height: 200 }] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    // DOCX with image should be larger than without
+    assert.ok(stat.size > 2000, `DOCX with image should be >2KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-15: DOCX 多张图片', async () => {
+  const root = makeTempDir();
+  try {
+    for (let i = 1; i <= 3; i++) {
+      fs.writeFileSync(path.join(root, `img${i}.png`), makeTestPng());
+    }
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'multi-image.docx',
+      title: '多图测试',
+      sections: [
+        {
+          heading: '图片展示', level: 1,
+          images: [
+            { path: 'img1.png', width: 150, height: 150 },
+            { path: 'img2.png', width: 150, height: 150 },
+            { path: 'img3.png', width: 150, height: 150 },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-16: DOCX 中文内容', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'chinese.docx',
+      title: '中文测试文档',
+      paragraphs: ['这是一段包含中文、数字123、特殊字符©®™、标点符号！@#￥%……&*的文本。'],
+      sections: [
+        { heading: '中文标题', level: 1, paragraphs: ['中文段落内容，包含英文 mix 和数字 42。'] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-17: DOCX 特殊字符', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'special.docx',
+      title: 'Special <chars> & "quotes"',
+      paragraphs: ['Line with <angle> brackets & ampersand "quotes" and \'single\' quotes.'],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-18: DOCX 多页文档', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const sections = [];
+    for (let i = 1; i <= 10; i++) {
+      sections.push({
+        heading: `章节 ${i}`,
+        level: 1,
+        paragraphs: Array.from({ length: 5 }, (_, j) => `这是章节 ${i} 的第 ${j + 1} 段内容。`),
+      });
+    }
+    const result = await createDocument({
+      format: 'docx',
+      output: 'multi-page.docx',
+      title: '多页文档',
+      sections,
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    assert.ok(stat.size > 3000, `Multi-page DOCX should be >3KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-19: DOCX 页眉页脚', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'header-footer.docx',
+      title: '页眉页脚测试',
+      header: '保密文档 - 内部使用',
+      paragraphs: ['正文内容。'],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+// ── 3. XLSX 生成 ────────────────────────────────────────────────────
+
+test('DOC-20: 基本 XLSX 生成', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'basic.xlsx',
+      sheets: [
+        { name: '数据表', headers: ['A', 'B', 'C'], rows: [[1, 2, 3], [4, 5, 6]] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-21: XLSX 多工作表', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'multi-sheet.xlsx',
+      sheets: [
+        { name: 'Sheet1', headers: ['X', 'Y'], rows: [[1, 2], [3, 4]] },
+        { name: 'Sheet2', headers: ['A', 'B'], rows: [['a', 'b'], ['c', 'd']] },
+        { name: 'Sheet3', headers: ['Name', 'Value'], rows: [['x', 10], ['y', 20]] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-22: XLSX 公式', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'formulas.xlsx',
+      sheets: [
+        {
+          name: '计算',
+          headers: ['项目', '数量', '单价', '合计'],
+          rows: [[10, 5, 50], [20, 3, 60]],
+          formulas: [
+            { cell: 'D2', formula: '=B2*C2' },
+            { cell: 'D3', formula: '=B3*C3' },
+            { cell: 'D5', formula: '=SUM(D2:D3)' },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-23: XLSX 合并单元格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'merge.xlsx',
+      sheets: [
+        {
+          name: '合并',
+          headers: ['A', 'B', 'C'],
+          rows: [[1, 2, 3], [4, 5, 6]],
+          merges: ['A1:C1'],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-24: XLSX 冻结窗格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'freeze.xlsx',
+      sheets: [
+        {
+          name: '冻结',
+          headers: ['列1', '列2', '列3'],
+          rows: Array.from({ length: 10 }, (_, i) => [i, i * 2, i * 3]),
+          freeze: 1,
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-25: XLSX 条件格式', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'conditional.xlsx',
+      sheets: [
+        {
+          name: '条件',
+          headers: ['分数'],
+          rows: [[90], [80], [70], [60]],
+          conditionalFormats: [
+            {
+              sqref: 'A2:A5',
+              rules: [
+                {
+                  priority: 1,
+                  type: 'expression',
+                  formulae: ['$A2>=80'],
+                  style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: 'FFC6EFCE' } } },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(result.path, 'Has path');
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-26: XLSX 图表（SVG→PNG 静态）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'chart.xlsx',
+      sheets: [
+        {
+          name: '图表',
+          headers: ['月份', '销售额'],
+          rows: [['1月', 100], ['2月', 150], ['3月', 130]],
+          charts: [
+            {
+              type: 'bar',
+              title: '月度销售',
+              categories: ['1月', '2月', '3月'],
+              series: [{ name: '销售额', data: [100, 150, 130] }],
+              width: 500,
+              height: 350,
+            },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    // Chart image should make the file larger
+    assert.ok(stat.size > 3000, `XLSX with chart should be >3KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-27: XLSX 中文内容', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'chinese.xlsx',
+      sheets: [
+        { name: '中文表', headers: ['姓名', '部门', '薪资'], rows: [['张三', '技术部', 15000], ['李四', '市场部', 12000]] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+// ── 4. PPTX 生成 ────────────────────────────────────────────────────
+
+test('DOC-30: 基本 PPTX 生成', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'basic.pptx',
+      slides: [
+        { title: '标题页', subtitle: '副标题' },
+        { title: '内容页', body: ['要点一', '要点二', '要点三'] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-31: PPTX 多页幻灯片', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const slides = [
+      { title: '封面', subtitle: '演示文稿' },
+      { title: '目录', body: ['第一章', '第二章', '第三章'] },
+      { title: '数据分析', body: ['数据点 A', '数据点 B'] },
+      { title: '总结', body: ['结论一', '结论二'] },
+    ];
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'multi.pptx',
+      slides,
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-32: PPTX 卡片布局', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'cards.pptx',
+      slides: [
+        {
+          title: '卡片布局',
+          cards: [
+            { title: '卡片一', text: '内容一', bgColor: 'EBF5FF' },
+            { title: '卡片二', text: '内容二', bgColor: 'F0FFF4' },
+            { title: '卡片三', text: '内容三', bgColor: 'FFFBEB' },
+            { title: '卡片四', text: '内容四', bgColor: 'FEF2F2' },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-33: PPTX 图片嵌入', async () => {
+  const root = makeTempDir();
+  try {
+    fs.writeFileSync(path.join(root, 'slide-img.png'), makeTestPng());
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'img.pptx',
+      slides: [
+        { title: '图片页', images: [{ path: 'slide-img.png', x: 1, y: 2, w: 5, h: 3 }] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-34: PPTX 中文内容', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'chinese.pptx',
+      slides: [
+        { title: '中文标题', subtitle: '中文副标题', body: ['中文要点一', '中文要点二'] },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-35: PPTX 16:9 和 4:3', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+
+    const r16 = await createDocument({
+      format: 'pptx', output: 'widescreen.pptx', aspect: '16:9',
+      slides: [{ title: '16:9 宽屏' }],
+    }, ctx);
+    assert.ok(fs.existsSync(r16.path));
+
+    const r43 = await createDocument({
+      format: 'pptx', output: 'standard.pptx', aspect: '4:3',
+      slides: [{ title: '4:3 标准' }],
+    }, ctx);
+    assert.ok(fs.existsSync(r43.path));
+  } finally { cleanup(root); }
+});
+
+// ── 5. Markdown 生成 ────────────────────────────────────────────────
+
+test('DOC-40: 基本 MD 生成', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'basic.md',
+      title: 'Markdown 测试',
+      paragraphs: ['第一段。', '第二段。'],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /# Markdown 测试/);
+    assert.match(content, /第一段/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-41: MD 表格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'table.md',
+      title: '表格',
+      tables: [
+        { headers: ['A', 'B'], rows: [[1, 2], [3, 4]] },
+      ],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /\| A \| B \|/);
+    assert.match(content, /\| 1 \| 2 \|/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-42: MD 代码块', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'code.md',
+      title: '代码',
+      sections: [
+        { heading: '示例', level: 1, code: { lang: 'js', content: 'console.log("hello");' } },
+      ],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /```js/);
+    assert.match(content, /console\.log/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-43: MD 列表', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'list.md',
+      title: '列表',
+      sections: [
+        { heading: '项目', level: 1, bullets: ['甲', '乙', '丙'] },
+      ],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /- 甲/);
+    assert.match(content, /- 乙/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-44: MD 特殊字符', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: 'special.md',
+      title: 'Special <chars> & "quotes"',
+      paragraphs: ['Text with <angle> & "quotes" and \'single\'.'],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.ok(content.length > 0);
+  } finally { cleanup(root); }
+});
+
+// ── 6. HTML 生成 ────────────────────────────────────────────────────
+
+test('DOC-50: 基本 HTML 生成', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'html',
+      output: 'basic.html',
+      title: 'HTML 测试',
+      subtitle: '副标题',
+      paragraphs: ['第一段内容。'],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /<!DOCTYPE html>/);
+    assert.match(content, /<html/);
+    assert.match(content, /HTML 测试/);
+    assert.match(content, /<meta name="viewport"/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-51: HTML 响应式布局', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'html',
+      output: 'responsive.html',
+      title: '响应式',
+      sections: [
+        { heading: '章节', level: 1, paragraphs: ['内容'] },
+      ],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /@media/);
+    assert.match(content, /max-width/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-52: HTML 表格', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'html',
+      output: 'table.html',
+      title: '表格',
+      tables: [
+        { headers: ['Name', 'Value'], rows: [['A', 1], ['B', 2]] },
+      ],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /<table/);
+    assert.match(content, />Name</);
+    assert.match(content, />A</);
+    assert.match(content, /<thead/);
+    assert.match(content, /<tbody/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-53: HTML 无外部 CDN', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'html',
+      output: 'nocdn.html',
+      title: 'No CDN',
+      paragraphs: ['内容'],
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    // Should NOT reference any external CDN or stylesheet
+    assert.doesNotMatch(content, /cdn\./i);
+    assert.doesNotMatch(content, /unpkg\.com/i);
+    assert.doesNotMatch(content, /cdnjs/i);
+  } finally { cleanup(root); }
+});
+
+// ── 7. 文档转换（source 参数）───────────────────────────────────────
+
+test('DOC-60: MD→DOCX 转换（GEN-09）', async () => {
+  const root = makeTempDir();
+  try {
+    const mdContent = `# 转换测试文档
+
+这是引言段落。
+
+## 第一章
+
+第一段内容。
+第二段内容。
+
+- 要点一
+- 要点二
+
+## 第二章
+
+表格数据：
+
+| 列A | 列B |
+|-----|-----|
+| 1   | 2   |
+| 3   | 4   |
+`;
+    fs.writeFileSync(path.join(root, 'source.md'), mdContent);
+
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'converted.docx',
+      source: 'source.md',
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    const stat = fs.statSync(result.path);
+    assert.ok(stat.size > 2000, `Converted DOCX should be >2KB, got ${stat.size}`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-61: MD→HTML 转换', async () => {
+  const root = makeTempDir();
+  try {
+    const mdContent = `# HTML 转换测试
+
+正文段落。
+
+## 章节
+
+内容。
+`;
+    fs.writeFileSync(path.join(root, 'source.md'), mdContent);
+
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'html',
+      output: 'converted.html',
+      source: 'source.md',
+    }, ctx);
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /<!DOCTYPE html>/);
+    assert.match(content, /HTML 转换测试/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-62: 不存在的 source 文件 → FAILED', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'out.docx',
+      source: 'nonexistent.md',
+    }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /不存在/);
+  } finally { cleanup(root); }
+});
+
+// ── 8. 安全与异常 ───────────────────────────────────────────────────
+
+test('DOC-70: 不存在的图片路径不崩溃', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'docx',
+      output: 'missing-img.docx',
+      title: '缺失图片',
+      sections: [
+        { heading: '图片', level: 1, images: [{ path: 'nonexistent.png', width: 100, height: 100 }] },
+      ],
+    }, ctx);
+    // Should not crash; image failure should be handled gracefully
+    assert.ok(fs.existsSync(result.path));
+  } finally { cleanup(root); }
+});
+
+test('DOC-71: 输出路径穿越被阻止', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'md',
+      output: '../../etc/passwd.md',
+      title: 'Path traversal',
+    }, ctx);
+    // workspace.resolve should reject or contain the path
+    if (result.path) {
+      const resolved = fs.realpathSync(result.path);
+      const rootResolved = fs.realpathSync(root);
+      assert.ok(
+        resolved.startsWith(rootResolved),
+        `Output path escaped workspace: ${resolved} not under ${rootResolved}`
+      );
+    }
+  } finally { cleanup(root); }
+});
+
+test('DOC-72: 已存在文件 — 不崩溃（覆盖写入）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const outPath = path.join(root, 'existing.md');
+    fs.writeFileSync(outPath, 'original content');
+
+    const result = await createDocument({
+      format: 'md',
+      output: 'existing.md',
+      title: '覆盖测试',
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    const content = fs.readFileSync(result.path, 'utf8');
+    assert.match(content, /覆盖测试/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-73: 大型文档不超时', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const sections = Array.from({ length: 20 }, (_, i) => ({
+      heading: `章节 ${i + 1}`,
+      level: 1,
+      paragraphs: Array.from({ length: 10 }, (_, j) => `这是章节 ${i + 1} 的第 ${j + 1} 段较长内容，用于测试大型文档的性能和稳定性。`),
+      bullets: ['要点 A', '要点 B'],
+    }));
+    const start = Date.now();
+    const result = await createDocument({
+      format: 'docx',
+      output: 'large.docx',
+      title: '大型文档',
+      sections,
+    }, ctx);
+    const elapsed = Date.now() - start;
+    assert.ok(fs.existsSync(result.path));
+    assert.ok(elapsed < 30000, `Large doc took ${elapsed}ms, should be <30s`);
+  } finally { cleanup(root); }
+});
+
+test('DOC-74: XLSX 大量行', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const rows = Array.from({ length: 500 }, (_, i) => [i, i * 2, i * 3]);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'large-xlsx.xlsx',
+      sheets: [{ name: '数据', headers: ['A', 'B', 'C'], rows }],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-75: PPTX 大量幻灯片', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const slides = Array.from({ length: 20 }, (_, i) => ({
+      title: `幻灯片 ${i + 1}`,
+      body: [`要点 ${i + 1} A`, `要点 ${i + 1} B`],
+    }));
+    const result = await createDocument({
+      format: 'pptx',
+      output: 'large-pptx.pptx',
+      slides,
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
