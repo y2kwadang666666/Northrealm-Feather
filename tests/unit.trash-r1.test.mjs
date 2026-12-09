@@ -218,9 +218,32 @@ test('PM01: Git clone 通过 HTTP 代理（标准 http_proxy）', async () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('PM02: 无代理 → Git 直连', async () => {
+test('PM02: 无代理 → Git 直连', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-git-proxy-pm02-'));
   proxyServer.requests = [];
+
+  // 注册清理：等待 git 进程退出 + 有限重试
+  t.after(() => {
+    for (let i = 0; i < 5; i++) {
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (e.code === 'EBUSY' || e.code === 'EPERM') {
+          if (i < 4) {
+            // 同步等待 500ms 让 git 进程释放句柄
+            const end = Date.now() + 500;
+            while (Date.now() < end) { /* spin */ }
+            continue;
+          }
+          console.log(`  WARN: PM02 cleanup failed after 5 retries: ${e.message}`);
+        } else {
+          console.log(`  WARN: PM02 cleanup error: ${e.message}`);
+          break;
+        }
+      }
+    }
+  });
 
   const result = await new Promise((resolve) => {
     const child = spawn('git', ['clone', '--depth=1', 'https://github.com/git/git.git', path.join(tmp, 'repo')], {
@@ -237,7 +260,6 @@ test('PM02: 无代理 → Git 直连', async () => {
   // 无代理时应直连成功（或超时，取决于网络）
   // 关键：代理不应收到请求
   assert.equal(result.proxyRequests, 0, '无代理时代理不应收到请求');
-  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 // ═══════════════════════════════════════════════════════

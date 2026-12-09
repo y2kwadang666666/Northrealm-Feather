@@ -668,10 +668,10 @@ export function registerFsTools(registry) {
     },
     sideEffect: true,
     timeoutMs: 30000,
-    handler(args, ctx) {
+    async handler(args, ctx) {
       const target = ctx.workspace.resolve(args.path);
       ensureGitExclude(ctx.workspace.root);
-      const result = moveToTrash({
+      const result = await moveToTrash({
         projectRoot: ctx.workspace.root,
         sourcePath: target,
         contextType: 'project',
@@ -746,8 +746,8 @@ export function registerFsTools(registry) {
     },
     sideEffect: true,
     timeoutMs: 30000,
-    handler(args, ctx) {
-      const result = restoreTrash({
+    async handler(args, ctx) {
+      const result = await restoreTrash({
         projectRoot: ctx.workspace.root,
         operationId: String(args.operation_id || ''),
         restoreTo: args.restore_to ? ctx.workspace.resolve(args.restore_to) : undefined,

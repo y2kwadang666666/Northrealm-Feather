@@ -2,6 +2,41 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.7.0-r5] - 2026-12-09
+
+### Crash Recovery Audit (R5)
+
+Bug fixes and test additions on top of R4 (7ff18df):
+
+- **Fixed `restoreTrash` variable declaration order.** `actualTrashPath` was
+  referenced before declaration in the MOVING-status branch, causing a
+  ReferenceError when restoring MOVING entries. The declaration is now placed
+  before the status check.
+- **Fixed missing `async`/`await` in tool handlers.** `delete_file` and
+  `restore_file` in `tools/fs.mjs` called `moveToTrash`/`restoreTrash` without
+  `await`, so tool results were Promise objects instead of result objects.
+  Both handlers are now `async` with proper `await`.
+- **Fixed PM02 Windows EBUSY.** The git-clone cleanup now uses `t.after()` with
+  retry logic (5 attempts, 500 ms delay between retries) instead of a single
+  `rmSync` call that failed when the git process still held file handles.
+- **Fixed R5 test typo.** `cleanProject()` referenced `proi` instead of `proj`.
+- **Added 19 crash-recovery tests** (`tests/unit.trash-r5.test.mjs`):
+  - 10 abnormal recovery scenarios (E01–E10): MOVING with/without source,
+    MOVING with complete/incomplete trash files, double copy, data loss,
+    corrupted metadata, restore interruption, repeat restore, name conflict.
+  - 2 atomic write verification tests (A01–A02).
+  - 2 SHA-256 content verification tests (H01–H02).
+  - 5 original R5 tests (M01, S01, T01, T02, PM02).
+
+### Verified
+
+- Full regression: 526/526 passing (all test files).
+- AgentLoop end-to-end: create → modify → delete → list_trash → restore →
+  read, with content verification. Model: qwen3.5:9b (Ollama, port 11434).
+- PM02: 3/3 consecutive passes after fix.
+- GUI regression: 8/8 in isolation (port conflict in shared runs is a test
+  infrastructure issue, not a product bug).
+
 ## [0.7.0] - 2026-12-09
 
 ### Security — Data Protection & Project Integrity

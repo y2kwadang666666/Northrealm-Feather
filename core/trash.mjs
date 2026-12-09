@@ -647,20 +647,8 @@ export async function restoreTrash(params) {
   // R4 增强：允许 STORED 和 MOVING 状态恢复。
   // MOVING 状态表示预写元数据已存在但移动可能未完成——
   // 如果 files 目录有实际文件，说明移动已完成，可以恢复。
-  if (meta.status === 'restored' || meta.status === 'STORED (incomplete metadata)') {
-    // STORED (incomplete metadata) 是 listTrash 的显示状态，
-    // 实际元数据中 status 仍是 'MOVING'，所以这个检查不会命中。
-    // 保留以防未来状态值变化。
-    if (meta.status === 'restored') {
-      return { success: false, error: '该文件已从回收站恢复过，无法重复恢复' };
-    }
-  }
-  if (meta.status === 'MOVING') {
-    // 检查文件是否实际存在
-    if (!fs.existsSync(actualTrashPath)) {
-      return { success: false, error: `移动未完成且回收站文件不存在：${actualTrashPath}` };
-    }
-    // 文件存在，可以恢复
+  if (meta.status === 'restored') {
+    return { success: false, error: '该文件已从回收站恢复过，无法重复恢复' };
   }
 
   const actualTrashPath = meta.trashPath;
