@@ -2,6 +2,25 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.6.5] - 2026-12-09
+
+### Fixed
+- **Trash EXDEV fault tolerance.** The cross-volume fallback (rename → copy → verify → unlink) is now three independent stages. If the source-file unlink fails after a successful copy, both the original and the trash copy are preserved instead of the trash copy being deleted. Previously a single `try` block wrapped both copy and unlink, and a failed unlink triggered cleanup that could destroy the already-copied trash entry.
+- **Restore verification.** Cross-volume restore now verifies file size after copy and before deleting the trash copy. If the copy is incomplete, the incomplete target is removed and the trash copy is preserved.
+- **Metadata write protection.** `moveToTrash` no longer throws an unhandled exception if writing `metadata.json` fails. The file is already safely in the trash; the user is warned that `list_trash` may not show the entry.
+
+### Added
+- **18 new reliability tests** (R3): EXDEV fault injection (rename succeeds, EXDEV fallback, copy failure, size mismatch, unlink failure, metadata write failure, restore interruption), full trash lifecycle closure (delete → list → restore → verify content), Windows Junction and symlink handling, Git `.git/info/exclude` compatibility (directory and worktree `.git` file formats).
+- **Git proxy real connectivity verified.** `git ls-remote`, shallow clone, `git log`, `git fetch`, and `git status` against `https://github.com/git/git.git` all pass on the current environment (Git 2.55.0.windows.3, direct connection). The previous "BLOCKED" status for full clone was due to a transient network limitation.
+
+### Fixed
+- **Project memory test timezone.** `makeSession` in `unit.project-memory-deviation.test.mjs` constructed timestamps using local time with a `.000Z` suffix, which `splitDate` parsed as UTC and shifted the date by one day in UTC+8. Replaced with `toISOString()`. Three tests that intermittently failed around 17:00 local time now pass consistently.
+
+### Verified
+- 81 deterministic tests passing: 20 trash + 18 trash-r1 + 17 trash-r2 + 8 Git proxy + 18 trash-r3.
+- Full regression: 549/550 (P5 fault matrix timeout is pre-existing — model inference hangs on the local Ollama/vLLM endpoints; R01–R03 fault-handling logic passes).
+- Delete protection verified with real file operations: 21/22 (one case intercepted by the policy blacklist before the delete-interception layer, which is the expected two-layer defense).
+
 ## [0.6.2] - 2026-12-09
 
 ### Added
