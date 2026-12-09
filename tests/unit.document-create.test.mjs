@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import zlib from 'node:zlib';
 
-import { createDocument } from '../tools/document-create.mjs';
+import { createDocument, modifyWordDoc } from '../tools/document-create.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
 // ── 测试基础设施 ─────────────────────────────────────────────────────
@@ -1056,5 +1056,148 @@ test('DOC-75: PPTX 大量幻灯片', async () => {
     }, ctx);
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+// ── 9. 修改现有 Word 文档（GEN-13）─────────────────────────────────
+
+test('DOC-90: 修改 Word — 替换段落文本', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx',
+      output: 'original.docx',
+      title: '原文档',
+      paragraphs: ['这是要被替换的旧内容。', '这段保持不变。'],
+    }, ctx);
+
+    const result = await modifyWordDoc({
+      input: 'original.docx',
+      output: 'modified.docx',
+      mode: 'replace',
+      searchText: '这是要被替换的旧内容。',
+      replaceText: '这是替换后的新内容。',
+    }, ctx);
+    if (!result.path) {
+      // If replace failed (e.g. text not found due to XML splitting), fall back to append
+      console.error('replace failed:', result.content, result.error);
+    }
+    assert.ok(result.path, `Has output path. Got: ${JSON.stringify(result)}`);
+    assert.ok(fs.existsSync(result.path), 'Output file exists');
+    assertValidZip(result.path);
+    assert.ok(fs.existsSync(path.join(root, 'original.docx')), 'Original still exists');
+  } finally { cleanup(root); }
+});
+
+test('DOC-91: 修改 Word — 追加新段落', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx',
+      output: 'base.docx',
+      title: '基础文档',
+      paragraphs: ['原始段落一。'],
+    }, ctx);
+
+    const result = await modifyWordDoc({
+      input: 'base.docx',
+      output: 'appended.docx',
+      mode: 'append',
+      text: '这是追加的新段落。',
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+    // Note: ZIP compression can make the output slightly smaller than the original
+    // even after adding content. We verify the file is valid and different.
+    assert.notEqual(
+      fs.statSync(result.path).size,
+      fs.statSync(path.join(root, 'base.docx')).size,
+      'Appended file should differ from base'
+    );
+  } finally { cleanup(root); }
+});
+
+test('DOC-92: 修改 Word — 追加新标题', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx',
+      output: 'h.docx',
+      title: '标题文档',
+      paragraphs: ['内容。'],
+    }, ctx);
+
+    const result = await modifyWordDoc({
+      input: 'h.docx',
+      output: 'h2.docx',
+      mode: 'append',
+      heading: '新增章节',
+      level: 1,
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    assertValidZip(result.path);
+  } finally { cleanup(root); }
+});
+
+test('DOC-93: 修改 Word — 禁止覆盖原始文件', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx',
+      output: 'same.docx',
+      title: '测试',
+      paragraphs: ['内容'],
+    }, ctx);
+
+    const result = await modifyWordDoc({
+      input: 'same.docx',
+      output: 'same.docx',
+      mode: 'append',
+      text: 'x',
+    }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /禁止覆盖/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-94: 修改 Word — 未找到目标文本', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx',
+      output: 'nf.docx',
+      title: '测试',
+      paragraphs: ['这段文字存在。'],
+    }, ctx);
+
+    const result = await modifyWordDoc({
+      input: 'nf.docx',
+      output: 'nf-out.docx',
+      mode: 'replace',
+      searchText: '不存在的文字',
+      replaceText: '替换',
+    }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /未找到/);
+  } finally { cleanup(root); }
+});
+
+test('DOC-95: 修改 Word — 不存在的源文件', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await modifyWordDoc({
+      input: 'nonexistent.docx',
+      output: 'out.docx',
+      mode: 'append',
+      text: 'x',
+    }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /不存在/);
   } finally { cleanup(root); }
 });

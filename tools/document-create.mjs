@@ -25,6 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { ToolOutcome } from '../core/contracts.mjs';
 
 // ── Word 生成（docx 库）──────────────────────────────────────────────
@@ -1009,6 +1010,231 @@ export async function createDocument(args, ctx) {
       error: { code: 'DOC_CREATE_FAILED', message: e.message },
     };
   }
+}
+
+// ── 修改现有 Word 文档（GEN-13）────────────────────────────────────
+/**
+ * 【做什么】修改现有 DOCX 文件中的指定段落文本，或追加新段落/章节。
+ * 【为什么存在】GEN-13：用户经常需要修改已有 Word 文档中的某些内容，
+ * 而不是重新生成整个文档。当前 create_document 只能创建新文件。
+ * 【如何实现】
+ * 1. 读取 DOCX（ZIP 容器），用 parseZip 提取 word/document.xml
+ * 2. 解析 XML，找到目标段落（通过 index 或 text 匹配）
+ * 3. 修改 w:t 文本节点或插入新 w:p 段落
+ * 4. 重新压缩修改后的 document.xml，替换回 ZIP
+ * 5. 保存为新文件（绝不覆盖原始文件）
+ * 【与谁关联】parseZip (tools/document.mjs)、zlib (node:zlib)
+ * 【不可破坏的约定】
+ * - 绝不覆盖用户原始文件（始终写入新路径）
+ * - 只修改 word/document.xml，保留其他 ZIP 条目（样式/图片/页眉等）
+ * - 修改失败返回结构化错误，不产生损坏文件
+ * - 如果目标段落不存在，返回明确错误而非静默成功
+ */
+export async function modifyWordDoc(args, ctx) {
+  const { input, output, mode, ...rest } = args;
+  if (!input || !output) {
+    return { content: '参数错误：input（源 DOCX 路径）和 output（输出路径）必填。', outcome: ToolOutcome.FAILED };
+  }
+
+  const inPath = ctx.workspace.resolve(input);
+  if (!fs.existsSync(inPath)) {
+    return { content: `源文件不存在：${input}`, outcome: ToolOutcome.FAILED };
+  }
+
+  // 安全检查：输出不能等于输入（字符串比较 + 规范化后比较）
+  const outPath = ctx.workspace.resolve(output);
+  const inReal = fs.realpathSync(inPath);
+  const outNorm = path.resolve(outPath);
+  if (outNorm === inReal || path.resolve(inPath) === outNorm) {
+    return { content: '禁止覆盖原始文件：input 和 output 必须是不同路径。', outcome: ToolOutcome.FAILED };
+  }
+
+  try {
+    const { parseZip } = await import('./document.mjs').then(m => ({ parseZip: m.parseZip }));
+    const buf = fs.readFileSync(inPath);
+
+    // 提取 ZIP 条目
+    const zip = parseZip(buf);
+    const docXmlEntry = zip.get('word/document.xml');
+    if (!docXmlEntry) {
+      return { content: '无法解析 DOCX：缺少 word/document.xml', outcome: ToolOutcome.FAILED };
+    }
+
+    let xml = docXmlEntry.toString('utf8');
+
+    if (mode === 'replace') {
+      // 替换指定段落的文本
+      const { searchText, replaceText } = rest;
+      if (!searchText || !replaceText) {
+        return { content: 'replace 模式需要 searchText 和 replaceText 参数。', outcome: ToolOutcome.FAILED };
+      }
+      const before = xml;
+      // 在 w:t 标签中查找并替换
+      xml = xml.replace(new RegExp(`(<w:t[^>]*>)${escapeXml(searchText)}(<\\/w:t>)`, 'g'), `$1${escapeXml(replaceText)}$2`);
+      if (xml === before) {
+        return { content: `未找到包含"${searchText}"的段落，文档未修改。`, outcome: ToolOutcome.FAILED };
+      }
+    } else if (mode === 'append') {
+      // 在文档末尾追加新段落
+      const { text, heading } = rest;
+      const newParagraph = heading
+        ? buildDocxHeading(heading, rest.level || 1)
+        : `<w:p><w:r><w:t xml:space="preserve">${escapeXml(text || '')}</w:t></w:r></w:p>`;
+      // 插入到 </w:body> 之前
+      xml = xml.replace(/<\/w:body>/, `${newParagraph}</w:body>`);
+    } else {
+      return { content: `不支持的修改模式：${mode || 'unknown'}。支持：replace, append`, outcome: ToolOutcome.FAILED };
+    }
+
+    // 重新压缩 document.xml 并重建 ZIP
+    const newDocXml = Buffer.from(xml, 'utf8');
+    zip.set('word/document.xml', newDocXml);
+    const outBuf = zipToBuffer(zip);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, outBuf);
+
+    return {
+      content: `文档已修改：${outPath}（${outBuf.length} bytes）`,
+      path: outPath,
+      bytes: outBuf.length,
+      format: 'docx',
+    };
+  } catch (e) {
+    return {
+      content: `文档修改失败：${e.message}`,
+      outcome: ToolOutcome.FAILED,
+      error: { code: 'DOC_MODIFY_FAILED', message: e.message },
+    };
+  }
+}
+
+function escapeXml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildDocxHeading(text, level) {
+  const styleName = level === 1 ? 'Heading1' : level === 2 ? 'Heading2' : `Heading${level}`;
+  return `<w:p><w:pPr><w:pStyle w:val="${styleName}"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
+}
+
+/**
+ * 将 Map<string, Buffer> 重建为 ZIP 文件 Buffer。
+ * 只支持 DEFLATE 压缩（与 parseZip 兼容）。
+ */
+function crc32(buf) {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (0xEDB88320 & (-(crc & 1)));
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zipToBuffer(entries) {
+  const localHeaders = [];
+  const centralDir = [];
+  let offset = 0;
+
+  for (const [name, data] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const compressed = zlib.deflateRawSync(data);
+    const crc = crc32(data);
+
+    // Local file header
+    const lfh = Buffer.alloc(30 + nameBuf.length);
+    lfh.writeUInt32LE(0x04034b50, 0);  // signature
+    lfh.writeUInt16LE(20, 4);           // version needed
+    lfh.writeUInt16LE(0, 6);            // flags
+    lfh.writeUInt16LE(8, 8);            // compression: DEFLATE
+    lfh.writeUInt16LE(0, 10);           // mod time
+    lfh.writeUInt16LE(0x21, 12);        // mod date (arbitrary)
+    lfh.writeUInt32LE(crc >>> 0, 14);   // crc32
+    lfh.writeUInt32LE(compressed.length, 18); // compressed size
+    lfh.writeUInt32LE(data.length, 22);      // uncompressed size
+    lfh.writeUInt16LE(nameBuf.length, 26);   // name length
+    lfh.writeUInt16LE(0, 28);               // extra length
+    nameBuf.copy(lfh, 30);
+
+    localHeaders.push(lfh, compressed);
+
+    // Central directory entry
+    const cdh = Buffer.alloc(46 + nameBuf.length);
+    cdh.writeUInt32LE(0x02014b50, 0);   // signature
+    cdh.writeUInt16LE(20, 4);            // version made by
+    cdh.writeUInt16LE(20, 6);            // version needed
+    cdh.writeUInt16LE(0, 8);             // flags
+    cdh.writeUInt16LE(8, 10);            // compression
+    cdh.writeUInt16LE(0, 12);            // mod time
+    cdh.writeUInt16LE(0x21, 14);         // mod date
+    cdh.writeUInt32LE(crc >>> 0, 16);    // crc32
+    cdh.writeUInt32LE(compressed.length, 20); // compressed size
+    cdh.writeUInt32LE(data.length, 24);       // uncompressed size
+    cdh.writeUInt16LE(nameBuf.length, 28);   // name length
+    cdh.writeUInt16LE(0, 30);              // extra length
+    cdh.writeUInt16LE(0, 32);              // comment length
+    cdh.writeUInt16LE(0, 34);              // disk number
+    cdh.writeUInt16LE(0, 36);              // internal attrs
+    cdh.writeUInt32LE(0, 38);             // external attrs
+    cdh.writeUInt32LE(offset, 42);        // local header offset
+    nameBuf.copy(cdh, 46);
+
+    centralDir.push(cdh);
+    offset += lfh.length + compressed.length;
+  }
+
+  const cdBuf = Buffer.concat(centralDir);
+  const cdOffset = offset;
+
+  // EOCD
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.size, 8);
+  eocd.writeUInt16LE(entries.size, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localHeaders, cdBuf, eocd]);
+}
+
+// ── 注册 modify_word_doc 工具 ──────────────────────────────────────
+export function registerModifyWordTools(registry, workspaceGuard) {
+  const ws = workspaceGuard || { resolve: (p) => p, relative: (p) => p };
+
+  registry.register({
+    name: 'modify_word_doc',
+    description: '修改现有 Word (.docx) 文件。支持 replace（替换指定段落文本）和 append（追加新段落/标题）。' +
+      '绝不覆盖原始文件，始终写入新路径。',
+    parameters: {
+      type: 'object',
+      required: ['input', 'output', 'mode'],
+      properties: {
+        input: { type: 'string', description: '源 DOCX 文件路径' },
+        output: { type: 'string', description: '输出文件路径（必须不同于 input）' },
+        mode: { type: 'string', description: '修改模式：replace（替换文本）或 append（追加段落）' },
+        searchText: { type: 'string', description: 'replace 模式：要查找的文本' },
+        replaceText: { type: 'string', description: 'replace 模式：替换后的文本' },
+        text: { type: 'string', description: 'append 模式：追加的段落文本' },
+        heading: { type: 'string', description: 'append 模式：追加的标题文本（可选，指定 level）' },
+        level: { type: 'number', description: 'append 模式：标题级别 1-6（默认 1）' },
+      },
+    },
+    sideEffect: true,
+    timeoutMs: 30000,
+    handler: async (args) => {
+      const result = await modifyWordDoc(args, { workspace: ws });
+      return {
+        content: result.content,
+        outcome: result.outcome,
+        artifact: result.path,
+        error: result.error,
+      };
+    },
+  });
 }
 
 /**

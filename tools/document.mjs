@@ -175,7 +175,7 @@ export function readWithEncoding(filePath) {
  * @param {Buffer} buf 完整 ZIP 文件内容
  * @returns {Map<string, Buffer>} 文件名 → 解压后内容
  */
-function parseZip(buf) {
+export function parseZip(buf) {
   const entries = new Map();
 
   // 找 End of Central Directory (EOCD) 记录
