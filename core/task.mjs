@@ -33,6 +33,7 @@ import { runTask } from './loop.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
+import { registerDocumentTools } from '../tools/document.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 
 /**
@@ -90,6 +91,7 @@ export function registerDelegationTool(registry, {
       artifactDir: childSession.artifactDir,
     });
     registerFsTools(childRegistry);
+    registerDocumentTools(childRegistry);
     registerTerminalTools(childRegistry);
  // 不注册 delegate_task → 子任务无法再拆（有限深度）
 

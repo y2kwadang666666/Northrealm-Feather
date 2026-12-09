@@ -20,6 +20,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
+import { registerDocumentTools } from '../tools/document.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { createHttpGetTool } from '../tools/http.mjs';
@@ -167,6 +168,7 @@ async function bootstrap(cfg) {
     artifactDir: path.join(cfg.dataDir, 'artifacts', '_pending'),
   });
   registerFsTools(registry);
+  registerDocumentTools(registry);
   registerTerminalTools(registry);
   // §NRF-WO-037 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
   // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
