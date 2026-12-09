@@ -541,6 +541,22 @@ The trash preserves original directory structure and file metadata. Each
 deletion gets a unique operation ID, so duplicate filenames never overwrite
 each other.
 
+### Reliability enhancements (v0.7.0)
+
+- **Cross-volume (EXDEV) fault tolerance.** When a same-volume `rename` fails
+  with EXDEV, the fallback is split into three independent stages: (1) copy,
+  (2) size verification, (3) source unlink. If the source unlink fails after a
+  successful copy, both the original and the trash copy are preserved — the
+  trash copy is never destroyed.
+- **Restore verification.** Cross-volume restore verifies file size after copy
+  and before deleting the trash copy. An incomplete copy is removed and the
+  trash copy is preserved.
+- **Metadata write protection.** A failure writing `metadata.json` no longer
+  throws an unhandled exception. The file is already safely in the trash; the
+  user is warned that `list_trash` may not show the entry.
+- **18 fault-injection tests** covering all EXDEV scenarios, full lifecycle
+  closure, Windows Junction/symlink handling, and Git exclude compatibility.
+
 ### Delete interception and Git protection
 
 In addition to the built-in `delete_file` tool, Feather intercepts common
@@ -573,7 +589,8 @@ Feather's file protection is intentionally limited:
 - **Implemented**: built-in trash tools, pre-execution interception of common
   destructive commands, Git coverage-operation protection, and trash data
   integrity (no overwrite, symlink-safe, path-traversal guarded, source
-  preserved on failure).
+  preserved on failure, EXDEV cross-volume fault tolerance, restore
+  verification, metadata write protection).
 - **Limitation**: interception is string-level. Deletions inside scripts
   (`fs.unlink()`, `shutil.rmtree()`, `os.remove()`) are not intercepted —
   that would require OS-level permission isolation, which Feather does not
@@ -584,6 +601,7 @@ Feather's file protection is intentionally limited:
 
 ## Roadmap
 
+- **v0.7.0** — Data protection upgrade: trash reliability (EXDEV fault tolerance + restore verification + metadata protection + 18 fault-injection tests), Git proxy real-connectivity verification (GitHub six-stage pass).
 - **v0.6.2** — Project trash (safe delete with restore), Git proxy (standard env vars), delete command interception with Git coverage-operation protection.
 - **v0.6.1** — Git-native development, `http_get` tool, proxy support (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.

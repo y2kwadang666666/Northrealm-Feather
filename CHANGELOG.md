@@ -2,6 +2,57 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.7.0] - 2026-12-09
+
+### Security — Data Protection & Project Integrity
+
+This release consolidates all data-safety work from v0.6.2 through v0.6.5 into a single,
+production-grade data-protection layer. The core principle is unchanged: **Feather never
+permanently deletes user files** — every deletion is a reversible move to the project
+trash, and the user retains final control over when files are removed.
+
+#### File Deletion Protection
+- **Safe delete with restore.** `delete_file` moves files/directories to `.feather-trash/`
+  with full metadata (original path, timestamp, file list, size, operation ID).
+  `restore_file` puts them back; `list_trash` browses the trash.
+- **Pre-execution command interception.** Common destructive commands (`rm`, `rm -rf`,
+  `rmdir`, `del`, `erase`, `Remove-Item`, `git clean -f/-fd/-x`, `git rm`) are blocked
+  before execution when they target workspace files. The model is redirected to the
+  safe `delete_file` tool. Quoted paths, paths with spaces, and absolute paths are all
+  correctly identified.
+- **Git coverage-operation protection.** Commands that overwrite uncommitted work
+  (`git reset --hard`, `git restore <file>`, `git checkout -- <file>`, `git switch -f`,
+  `git checkout -f`) are intercepted. `git restore --staged` and `git clean -n` (dry-run)
+  are allowed through — normal Git development is preserved.
+
+#### Trash Reliability (v0.6.5)
+- **EXDEV cross-volume fault tolerance.** The move fallback is split into three
+  independent stages: (1) copy, (2) size verification, (3) source unlink. A failed
+  unlink no longer destroys the already-copied trash entry — both copies survive.
+- **Restore verification.** Cross-volume restore verifies file size before deleting
+  the trash copy. An incomplete copy is removed and the trash copy is preserved.
+- **Metadata write protection.** A failure writing `metadata.json` no longer throws an
+  unhandled exception. The file is already safely in the trash; the user is warned.
+- **18 new fault-injection tests** covering all EXDEV scenarios, full lifecycle
+  closure, Windows Junction/symlink handling, and Git exclude compatibility.
+
+#### Git & Network
+- **Git proxy integration.** Git commands (clone, fetch, pull, push) share the same
+  proxy configuration as `http_get`. Standard `http_proxy` / `HTTPS_PROXY` environment
+  variables are injected into the Git subprocess. SOCKS5 is injected as `socks5h://`
+  for proxy-side DNS resolution. Verified against GitHub (Git 2.55.0.windows.3).
+- **Proxy types:** HTTP, HTTPS, SOCKS5, SOCKS5H. No global Git config is modified;
+  SSH agent and Credential Manager are unaffected.
+
+#### Testing
+- 81 deterministic tests passing (trash 20 + trash-r1 18 + trash-r2 17 + Git proxy 8
+  + trash-r3 18).
+- Full regression: 549/550 (P5 fault-matrix timeout is pre-existing — model
+  inference hangs on local endpoints; R01–R03 fault-handling logic passes).
+- Delete protection verified with real file operations: 21/22 (one case intercepted
+  by the policy blacklist before the delete-interception layer — expected two-layer
+  defense).
+
 ## [0.6.5] - 2026-12-09
 
 ### Fixed
