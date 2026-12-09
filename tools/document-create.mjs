@@ -811,6 +811,61 @@ function pdfToWordSpec(pdfContent) {
 
 // ── 多源综合报告（GEN-12）────────────────────────────────────────────
 /**
+ * 将 parseXlsx 返回的 content 文本（"行N: A1=值 | B1=值 ..."）重建为表格数组。
+ * 【做什么】按工作表分节，解析每行单元格引用（A1/B1/C1...），按列号对齐成行，
+ * 第一个工作表的第一行作为表头。
+ * 【为什么存在】read_document 只返回工作表名 + 行号文本，没有结构化行数据；
+ * 而 mergeMultiSources 需要真正的表格（headers + rows）才能在 Word 里渲染。
+ * 【与谁关联】parseXlsx (tools/document.mjs)、merged.tables
+ */
+function xlsxContentToTables(content) {
+  if (!content) return [];
+  const tables = [];
+  // 按 "=== 工作表: 名称 ===" 分节
+  const blocks = content.split(/=== 工作表: .*? ===/).filter(b => b.trim());
+  if (blocks.length === 0) {
+    // 无分节标记，整体当单表处理
+    blocks.push(content);
+  }
+  const cellRefRe = /([A-Z]+)(\d+)=([^\|]*)/g;
+  for (const block of blocks) {
+    const rows = [];
+    for (const line of block.split('\n')) {
+      const m = line.match(/^\s*行(\d+):\s*(.+)$/);
+      if (!m) continue;
+      const rowNum = Number(m[1]);
+      const cellPart = m[2];
+      const cells = {};
+      let cm;
+      while ((cm = cellRefRe.exec(cellPart)) !== null) {
+        const col = cm[1];
+        const val = cm[3].trim();
+        if (!(col in cells) || cells[col].length < val.length) cells[col] = val;
+      }
+      if (Object.keys(cells).length > 0) {
+        rows.push({ rowNum, cells });
+      }
+    }
+    if (rows.length === 0) continue;
+    // 按列号排序成有序列（A,B,C,...），处理 AA/AB 等
+    const colKeys = [...new Set(rows.flatMap(r => Object.keys(r.cells)))]
+      .sort((a, b) => (colToNum(a) - colToNum(b)) || a.length - b.length);
+    const allRows = rows.map(r => colKeys.map(k => r.cells[k] ?? ''));
+    if (allRows.length > 0) {
+      tables.push({ headers: allRows[0], rows: allRows.slice(1) });
+    }
+  }
+  return tables;
+}
+
+/** 列字母 → 列号（A=1, B=2, ..., Z=26, AA=27） */
+function colToNum(col) {
+  let n = 0;
+  for (const ch of col) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+/**
  * 合并多个 source 文件的解析结果为统一 spec。
  * 【做什么】读取多个不同格式的文件（MD/DOCX/XLSX/PDF/图片），各自解析后
  * 合并为一个统一的文档 spec，供 create_document 生成综合报告。
@@ -860,34 +915,35 @@ async function mergeMultiSources(sources, ctx, baseSpec) {
         merged.sections.push(...(mdSpec.sections || []));
         merged.tables.push(...(mdSpec.tables || []));
         sourceSummary.push({ file: src, status: 'ok', type: 'markdown', sections: (mdSpec.sections || []).length });
-      } else if (['docx', 'xlsx', 'pptx', 'pdf'].includes(ext)) {
-        // Office/PDF: 用 read_document 提取文本
+      } else if (ext === 'xlsx') {
+        // Excel: 用 parseXlsx 直接从工作簿提取单元格数据，重建表格
+        // （read_document 的 sheets 字段是工作表名数组，不含行数据，无法直接取数）
+        const { parseXlsx } = await import('./document.mjs');
+        const xbuf = fs.readFileSync(srcPath);
+        const xr = parseXlsx(xbuf, { maxCells: 5000 });
+        // 从 content 的"行N: A1=... | B1=..."格式重建表格
+        const tables = xlsxContentToTables(xr.content);
+        for (const t of tables) {
+          if (t.rows.length > 0) merged.tables.push(t);
+        }
+        merged.paragraphs.push(`[数据来源: ${src}（${xr.totalSheets} 个工作表，${xr.totalRows} 行）]`);
+        sourceSummary.push({ file: src, status: 'ok', type: 'excel', sheets: xr.totalSheets, rows: xr.totalRows });
+      } else if (['docx', 'pptx', 'pdf'].includes(ext)) {
+        // DOCX/PPTX/PDF: 用 read_document 提取文本
         const docResult = await readDocument({ path: src }, ctx);
         const content = docResult.content || '';
 
-        if (ext === 'xlsx') {
-          // Excel: 尝试提取表格数据
-          const sheets = docResult.sheets || [];
-          for (const sh of sheets) {
-            if (sh.rows && sh.rows.length > 0) {
-              merged.tables.push({
-                headers: sh.headers || sh.rows[0],
-                rows: sh.rows.slice(1),
-              });
-            }
-          }
-          merged.paragraphs.push(`[数据来源: ${src}（${sheets.length} 个工作表）]`);
-          sourceSummary.push({ file: src, status: 'ok', type: 'excel', sheets: sheets.length });
+        // DOCX/PPTX: 提取文本段落
+        const lines = content.split('\n').filter(l => l.trim() && !/^\s*(行\d+|===)/.test(l));
+        if (lines.length > 0) {
+          const section = { heading: `${src} 摘要`, level: 1, paragraphs: lines.slice(0, 20) };
+          merged.sections.push(section);
+        }
+        // PDF: 从 content 文本检测扫描件（read_document 返回的 result 没有 scanned 字段）
+        if (ext === 'pdf' && /扫描件|无可提取的文本层|无法读取扫描件内容/.test(content)) {
+          merged.paragraphs.push(`[注意: ${src} 为扫描 PDF，无法提取文本内容]`);
+          sourceSummary.push({ file: src, status: 'scanned', type: ext });
         } else {
-          // DOCX/PPTX/PDF: 提取文本段落
-          const lines = content.split('\n').filter(l => l.trim());
-          if (lines.length > 0) {
-            const section = { heading: `${src} 摘要`, level: 1, paragraphs: lines.slice(0, 20) };
-            merged.sections.push(section);
-          }
-          if (ext === 'pdf' && docResult.scanned) {
-            merged.paragraphs.push(`[注意: ${src} 为扫描 PDF，无法提取文本内容]`);
-          }
           sourceSummary.push({ file: src, status: 'ok', type: ext, lines: lines.length });
         }
       } else if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(ext)) {

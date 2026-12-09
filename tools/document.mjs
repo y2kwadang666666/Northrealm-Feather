@@ -378,25 +378,25 @@ function headingLevel(style) {
  * @param {{ sheet?: string, range?: string, maxCells?: number }} [opts]
  * @returns {{ structure: string, sheets: string[], content: string, totalSheets: number, totalRows: number }}
  */
-function parseXlsx(buf, opts = {}) {
+export function parseXlsx(buf, opts = {}) {
   const zip = parseZip(buf);
   const maxCells = opts.maxCells || MAX_SHEET_CELLS;
 
   // 读取 workbook.xml 获取工作表列表
+  // 逐个提取 <sheet ...> 元素，再独立解析 name/sheetId/r:id 属性，
+  // 不依赖属性顺序（exceljs 生成的 sheet 元素在 name 与 r:id 之间夹有 state 属性，
+  // 旧的固定顺序正则会漏掉这类工作表）。
   const wbXml = (zip.get('xl/workbook.xml') || Buffer.from('')).toString('utf8');
   const sheetNames = [];
-  const sheetIdToName = new Map();
-  const sheetRe = /<sheet[^>]*name="([^"]*)"[^>]*sheetId="(\d+)"[^>]*r:id="(rId\d+)"/g;
-  let sm;
-  while ((sm = sheetRe.exec(wbXml)) !== null) {
-    sheetNames.push({ name: sm[1], sheetId: sm[2], rId: sm[3] });
-  }
-  // 也尝试 r:id 在 name 之前的情况
-  const sheetRe2 = /<sheet[^>]*r:id="(rId\d+)"[^>]*name="([^"]*)"[^>]*sheetId="(\d+)"/g;
-  while ((sm = sheetRe2.exec(wbXml)) !== null) {
-    if (!sheetNames.find(s => s.rId === sm[1])) {
-      sheetNames.push({ name: sm[2], sheetId: sm[3], rId: sm[1] });
-    }
+  const sheetTagRe = /<sheet\s+([^>]*?)\/?>/g;
+  let st;
+  while ((st = sheetTagRe.exec(wbXml)) !== null) {
+    const attrs = st[1];
+    const nameM = attrs.match(/name="([^"]*)"/);
+    const idM = attrs.match(/sheetId="(\d+)"/);
+    const ridM = attrs.match(/r:id="(rId\d+)"/);
+    if (!nameM || !ridM) continue;
+    sheetNames.push({ name: nameM[1], sheetId: idM ? idM[1] : '', rId: ridM[1] });
   }
 
   // 读取 sharedStrings.xml
