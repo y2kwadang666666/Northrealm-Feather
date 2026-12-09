@@ -307,7 +307,7 @@ async function generateXlsx(spec, ctx, args) {
 
   if (spec.sheets) {
     for (const s of spec.sheets) {
-      const ws = wb.addWorksheet(s.name);
+      const ws = wb.addWorksheet(normalizeWorksheetName(s.name));
       if (s.freeze) ws.views = [{ state: 'frozen', ySplit: s.freeze }];
       if (s.autoFilter) ws.autoFilter = s.autoFilter;
 
@@ -398,7 +398,7 @@ async function generateXlsx(spec, ctx, args) {
             });
           }
           nativeCharts.push({
-            sheet: s.name,
+            sheet: normalizeWorksheetName(s.name),
             anchorRow: anchorRow0,      // 0-based 行
             anchorCol: anchorCol0,      // 0-based 列
             type: (ch.type || 'bar').toLowerCase(),
@@ -425,6 +425,29 @@ async function generateXlsx(spec, ctx, args) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, finalBuf);
   return { path: outPath, bytes: finalBuf.length, format: 'xlsx' };
+}
+
+/**
+ * Normalize Excel worksheet names before creating the workbook or chart
+ * references. ExcelJS rejects names whose first or last character is a
+ * single quote; OOXML still supports quoting embedded quotes inside sheet
+ * references. Moving the quote one cell name position outward preserves the
+ * requested identity while producing a valid worksheet name.
+ */
+function normalizeWorksheetName(name) {
+  let result = String(name || 'Sheet1').trim() || 'Sheet1';
+  // ExcelJS rejects first/last single quotes. For ordinary quoted names, move
+  // the quote into the name body so the sheet remains valid and predictable.
+  if (result.length > 1 && (result.startsWith("'") || result.endsWith("'"))) {
+    const inner = result.replace(/^'/, '').replace(/'$/, '');
+    result = `'${inner || result}'`;
+  }
+  // Remove the remaining leading/trailing quote if ExcelJS would still reject
+  // it, then ensure the name is not empty.
+  while (result.length > 1 && (result.startsWith("'") || result.endsWith("'"))) {
+    result = result.replace(/^'/, '').replace(/'$/, '');
+  }
+  return result.trim() || 'Sheet1';
 }
 
 // ── Excel 原生可编辑图表（OOXML chart part）──────────────────────────
@@ -503,7 +526,7 @@ function postProcessNativeCharts(buf, charts) {
       const catRef = `${colLetter(ch.catCol + 1)}2:${colLetter(ch.catCol + 1)}${ch.dataRows + 1}`;
       const seriesRefs = ch.seriesCols.map(c => `${colLetter(c + 1)}1:${colLetter(c + 1)}${ch.dataRows + 1}`);
 
-      const chartXml = buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS);
+      const chartXml = buildChartXml({ ...ch, sheet: ch.sheet || 'Sheet1' }, catRef, seriesRefs, C_NS, A_NS);
       const drawingXml = buildDrawingXml(ch, 'rId2', XDR_NS, A_NS, R_NS);
 
       // 写 chart part
@@ -569,20 +592,24 @@ function colToNumStr(n1) {
 /** 生成 OOXML 图表定义 XML（c:chartSpace），柱状/折线/饼图 */
 function buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS) {
   const ns = `xmlns:c="${C_NS}" xmlns:a="${A_NS}"`;
-  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // OOXML worksheet references use the visible sheet name. Names containing a
+  // single quote must double the quote, while XML special characters are escaped
+  // inside the <c:f> element value.
+  const sheetRef = `'${String(ch.sheet || 'Sheet1').replace(/'/g, "''")}'`;
   // 系列 XML：每个系列 c:cat + c:val
   const seriesXml = (ch.series || []).map((sr, i) => {
     const valRef = seriesRefs[i] || '';
     // 系列标题（从表头单元格引用：分类/系列列第 1 行）
     const titleCol = colToNumStr(ch.seriesCols[i] + 1);
-    const titleRef = `'Sheet1'!$${titleCol}$1`;
+    const titleRef = `${sheetRef}!$${titleCol}$1`;
     return `
     <c:ser>
       <c:idx val="${i}"/>
       <c:order val="${i}"/>
-      <c:tx><c:strRef><c:f>${titleRef}</c:f></c:strRef></c:tx>
-      <c:cat><c:strRef><c:f>'Sheet1'!${catRef}</c:f></c:cat>
-      <c:val><c:numRef><c:f>'Sheet1'!${valRef}</c:f></c:numRef></c:val>
+      <c:tx><c:strRef><c:f>${esc(titleRef)}</c:f></c:strRef></c:tx>
+      <c:cat><c:strRef><c:f>${esc(`${sheetRef}!${catRef}`)}</c:f></c:cat>
+      <c:val><c:numRef><c:f>${esc(`${sheetRef}!${valRef}`)}</c:f></c:numRef></c:val>
     </c:ser>`;
   }).join('');
 
@@ -961,14 +988,15 @@ ${body}
  */
 function parseMarkdownToSpec(mdContent) {
   const lines = mdContent.split('\n');
-  // paragraphs 初始化为空数组：MD 首个 H1 之前的正文段落会落入 spec.paragraphs，
-  // 后续被 Object.assign 进 generateDocx 的 spec 后需要是数组才能 for...of 遍历。
+  // Markdown H1 is the document title. Subsequent H1 headings are demoted to
+  // sections so they remain visible instead of being silently ignored.
   const spec = { title: '', subtitle: '', paragraphs: [], sections: [], tables: [] };
   let currentSection = null;
   let inCodeBlock = false;
   let codeLines = [];
   let tableRows = [];
   let inTable = false;
+  let sawH1 = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -995,10 +1023,16 @@ function parseMarkdownToSpec(mdContent) {
     if (hMatch) {
       const level = hMatch[1].length;
       const text = hMatch[2];
-      if (level === 1 && !spec.title) {
-        spec.title = text;
-      } else if (level >= 2) {
-        currentSection = { heading: text, level: level - 1, paragraphs: [], bullets: [] };
+      if (level === 1) {
+        if (!sawH1) {
+          sawH1 = true;
+          if (!spec.title) spec.title = text;
+        } else {
+          currentSection = { heading: text, level: 1, paragraphs: [], bullets: [] };
+          spec.sections.push(currentSection);
+        }
+      } else {
+        currentSection = { heading: text, level: Math.max(1, level - 1), paragraphs: [], bullets: [] };
         spec.sections.push(currentSection);
       }
       continue;
@@ -1160,10 +1194,26 @@ function colToNum(col) {
  * - 扫描 PDF 无文本层时明确标注，不编造内容
  * - 图片路径必须经 workspace.resolve 校验
  */
+function normalizeMarkdownSectionsForMerge(mdSpec) {
+  // In a multi-source report, each source document keeps its own identity.
+  // A Markdown H1 parsed as that source's title should become a visible source
+  // section rather than being dropped into the merged document title.
+  const sections = [...(mdSpec.sections || [])];
+  if (mdSpec.title) {
+    const firstH1 = sections.find(s => s.heading === mdSpec.title);
+    if (!firstH1) sections.unshift({ heading: mdSpec.title, level: 1, paragraphs: [], bullets: [] });
+  }
+  return {
+    ...mdSpec,
+    title: '',
+    sections,
+  };
+}
+
 async function mergeMultiSources(sources, ctx, baseSpec) {
   const { readDocument } = await import('./document.mjs');
   const merged = {
-    title: baseSpec.title || '综合报告',
+    title: baseSpec.title || '',
     subtitle: baseSpec.subtitle || '',
     paragraphs: baseSpec.paragraphs || [],
     sections: baseSpec.sections || [],
@@ -1185,11 +1235,11 @@ async function mergeMultiSources(sources, ctx, baseSpec) {
       if (ext === 'md' || ext === 'markdown') {
         // Markdown: 解析结构
         const mdText = fs.readFileSync(srcPath, 'utf8');
-        const mdSpec = parseMarkdownToSpec(mdText);
-        if (mdSpec.title && !merged.title) merged.title = mdSpec.title;
+        const mdSpec = normalizeMarkdownSectionsForMerge(parseMarkdownToSpec(mdText));
         merged.paragraphs.push(...(mdSpec.paragraphs || []));
         merged.sections.push(...(mdSpec.sections || []));
         merged.tables.push(...(mdSpec.tables || []));
+        if (!merged.title) merged.title = '综合报告';
         sourceSummary.push({ file: src, status: 'ok', type: 'markdown', sections: (mdSpec.sections || []).length });
       } else if (ext === 'xlsx') {
         // Excel: 用 parseXlsx 直接从工作簿提取单元格数据，重建表格
@@ -1297,7 +1347,15 @@ export async function createDocument(args, ctx) {
         parsedSpec = pdfToWordSpec(docResult.content || '');
       }
       // merge parsed spec into the working spec (source provides content, args provides format/output)
+      // An explicit user title/subtitle takes precedence over a Markdown H1
+      // or parsed PDF title, while source content still supplies body/sections.
+      const parsedTitle = parsedSpec.title || '';
+      const parsedSubtitle = parsedSpec.subtitle || '';
       Object.assign(spec, parsedSpec);
+      if (args.title) spec.title = args.title;
+      else if (parsedTitle) spec.title = parsedTitle;
+      if (args.subtitle) spec.subtitle = args.subtitle;
+      else if (parsedSubtitle) spec.subtitle = parsedSubtitle;
     }
 
     let result;

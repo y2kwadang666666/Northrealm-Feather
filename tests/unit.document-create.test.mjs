@@ -1530,13 +1530,12 @@ test('DOC-113: 多源综合报告 — 来源归因标注', async () => {
   } finally { cleanup(root); }
 });
 
-test('DOC-113b: 多源 H1 标题吞为 title 的已知限制', async () => {
+test('DOC-113b: 多源 H1 标题保留为来源章节', async () => {
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
-    // H1 在 parseMarkdownToSpec 中被映射为 spec.title
-    // mergeMultiSources 的 `if (mdSpec.title && !merged.title)` 仅在 merged.title 为空时替换
-    // 但 Object.assign 后 title 始终是 "综合报告"，所以 H1 标题被丢弃
+    // R6 fixes the prior limitation: Markdown H1 headings in multi-source
+    // reports are retained as visible source sections instead of being lost.
     fs.writeFileSync(path.join(root, 'h1.md'), '# H1标题\n\n正文段落。');
 
     const result = await createDocument({
@@ -1547,12 +1546,9 @@ test('DOC-113b: 多源 H1 标题吞为 title 的已知限制', async () => {
     assert.ok(result.path);
 
     const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
-    // H1 标题 "H1标题" 不在输出中（被吞为 title，而 title 是 "综合报告"）
-    assert.ok(!docXml.includes('H1标题'), 'H1 title consumed (known limitation)');
-    // 但段落内容保留
+    assert.ok(docXml.includes('H1标题'), 'H1 title preserved as visible section');
     assert.ok(docXml.includes('正文段落'), 'paragraph preserved');
-    // title 是 "综合报告"
-    assert.ok(docXml.includes('综合报告'), 'default title used');
+    assert.ok(docXml.includes('综合报告'), 'default merged title used');
   } finally { cleanup(root); }
 });
 
@@ -1598,5 +1594,159 @@ test('DOC-115: 生成失败时不留下部分文件', async () => {
     assert.ok(!fs.existsSync(path.join(root, 'should-not-exist.docx')), 'no partial file at root');
     // block 文件内容不变
     assert.equal(fs.readFileSync(path.join(root, 'block'), 'utf8'), 'x', 'block file intact');
+  } finally { cleanup(root); }
+});
+
+// ── R6 定向修复回归：Markdown H1 与 Excel 图表工作表引用 ─────────────
+
+test('DOC-120: MD 首个 H1 之前正文不丢失', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const md = '前置正文\n\n# 标题\n\n后续正文';
+    fs.writeFileSync(path.join(root, 'h1.md'), md);
+    const out = await createDocument({ format: 'docx', output: 'h1-before.docx', source: 'h1.md' }, ctx);
+    assert.ok(out.path);
+    const xml = parseZip(fs.readFileSync(out.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('前置正文'), 'text before first H1 preserved');
+    assert.ok(xml.includes('标题'), 'first H1 preserved as title');
+    assert.ok(xml.includes('后续正文'), 'text after first H1 preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-121: MD 多个 H1 不丢失且不与主标题冲突', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    fs.writeFileSync(path.join(root, 'h1s.md'), '# 主标题\n\n第一段\n\n# 第二标题\n\n第二段');
+    const out = await createDocument({ format: 'docx', output: 'h1s.docx', source: 'h1s.md' }, ctx);
+    const xml = parseZip(fs.readFileSync(out.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('主标题'), 'first H1 preserved');
+    assert.ok(xml.includes('第二标题'), 'second H1 preserved as section');
+    assert.ok(xml.includes('第一段'), 'first section text preserved');
+    assert.ok(xml.includes('第二段'), 'second section text preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-122: MD 无 H1 时用户指定标题保留', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    fs.writeFileSync(path.join(root, 'noh1.md'), '正文内容\n\n## 小节');
+    const out = await createDocument({ format: 'docx', output: 'noh1.docx', source: 'noh1.md', title: '用户标题' }, ctx);
+    const xml = parseZip(fs.readFileSync(out.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('用户标题'), 'explicit title preserved');
+    assert.ok(xml.includes('正文内容'), 'body preserved');
+    assert.ok(xml.includes('小节'), 'section heading preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-123: MD 到 HTML 保留 H1 标题', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    fs.writeFileSync(path.join(root, 'h1-html.md'), '# 主标题\n\n正文');
+    const out = await createDocument({ format: 'html', output: 'h1.html', source: 'h1-html.md' }, ctx);
+    const html = fs.readFileSync(out.path, 'utf8');
+    assert.ok(html.includes('<h1'), 'H1 renders as HTML heading');
+    assert.ok(html.includes('主标题'), 'title text preserved');
+    assert.ok(html.includes('正文'), 'body preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-124: 多源 MD 的 H1 标题不丢失', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    fs.writeFileSync(path.join(root, 'a.md'), '# A标题\n\nA正文');
+    fs.writeFileSync(path.join(root, 'b.md'), '# B标题\n\nB正文');
+    const out = await createDocument({ format: 'docx', output: 'multi-h1.docx', sources: ['a.md', 'b.md'] }, ctx);
+    const xml = parseZip(fs.readFileSync(out.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('A标题'), 'source A H1 preserved');
+    assert.ok(xml.includes('B标题'), 'source B H1 preserved');
+    assert.ok(xml.includes('A正文'), 'source A body preserved');
+    assert.ok(xml.includes('B正文'), 'source B body preserved');
+    assert.ok(/综合了以下/.test(xml), 'source attribution present');
+  } finally { cleanup(root); }
+});
+
+test('DOC-125: Excel 原生图表引用中文工作表名', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'xlsx',
+      output: 'sheet-cn.xlsx',
+      sheets: [{
+        name: '销售数据',
+        headers: ['月份', '销售'],
+        rows: [['1月', 10], ['2月', 20]],
+        charts: [{ type: 'bar', title: '销售', categories: ['1月', '2月'], series: [{ name: '销售', data: [10, 20] }] }],
+      }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(path.join(root, 'sheet-cn.xlsx')));
+    const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
+    assert.ok(chartXml.includes("'销售数据'!"), 'chart references actual Chinese sheet name');
+    assert.ok(!chartXml.includes("'Sheet1'!"), 'chart does not hardcode Sheet1');
+  } finally { cleanup(root); }
+});
+
+test('DOC-126: Excel 原生图表引用带单引号的工作表名', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const sheetName = "Sales 'Data'";
+    await createDocument({
+      format: 'xlsx',
+      output: 'sheet-quote.xlsx',
+      sheets: [{
+        name: sheetName,
+        headers: ['月份', '值'],
+        rows: [['A', 1]],
+        charts: [{ type: 'bar', title: '值', categories: ['A'], series: [{ name: '值', data: [1] }] }],
+      }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(path.join(root, 'sheet-quote.xlsx')));
+    const workbook = zip.get('xl/workbook.xml').toString('utf8');
+    const sheetMatch = workbook.match(/<sheet [^>]*name="([^"]+)"/);
+    assert.ok(sheetMatch, 'workbook declares normalized sheet name');
+    const normalized = sheetMatch[1].replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
+    assert.ok(chartXml.includes(`'${normalized.replace(/'/g, "''")}'!`), 'chart reference matches normalized sheet name');
+    assert.ok(!chartXml.includes("'Sheet1'!"), 'chart does not hardcode Sheet1');
+  } finally { cleanup(root); }
+});
+
+test('DOC-127: 多个工作表图表不串用数据', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'xlsx',
+      output: 'multi-chart-sheets.xlsx',
+      sheets: [
+        {
+          name: 'Alpha',
+          headers: ['x', 'a'],
+          rows: [[1, 11]],
+          charts: [{ type: 'bar', title: 'Alpha', categories: ['1'], series: [{ name: 'a', data: [11] }], col: 5 }],
+        },
+        {
+          name: 'Beta',
+          headers: ['x', 'b'],
+          rows: [[2, 22]],
+          charts: [{ type: 'bar', title: 'Beta', categories: ['2'], series: [{ name: 'b', data: [22] }], col: 5 }],
+        },
+      ],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(path.join(root, 'multi-chart-sheets.xlsx')));
+    const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k)).sort();
+    assert.equal(chartParts.length, 2, 'two chart parts');
+    const first = zip.get(chartParts[0]).toString('utf8');
+    const second = zip.get(chartParts[1]).toString('utf8');
+    assert.ok(first.includes("'Alpha'!"), 'first chart references Alpha sheet');
+    assert.ok(second.includes("'Beta'!"), 'second chart references Beta sheet');
+    assert.ok(!first.includes("'Beta'!"), 'first chart does not reference Beta sheet');
+    assert.ok(!second.includes("'Alpha'!"), 'second chart does not reference Alpha sheet');
   } finally { cleanup(root); }
 });
