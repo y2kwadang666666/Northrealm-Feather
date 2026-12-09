@@ -20,70 +20,133 @@ import { spawn } from 'node:child_process';
 import { checkCommand } from '../runtime/policy.mjs';
 import { moveToTrash } from '../core/trash.mjs';
 import path from 'node:path';
+import fs from 'node:fs';
 
 const isWin = process.platform === 'win32';
 const DEFAULT_TIMEOUT = 60000;
 const MAX_CAPTURE = 512 * 1024; // 单流最多捕获，超出截断
 
 /**
- * 【做什么】检测命令是否为工作区内的文件删除操作，返回引导提示。
- * 【设计】不硬拦截（Fail-Open），而是在命令前附加提示，引导模型使用 delete_file（回收站）。
- * 【原因】终端删除命令是正常开发工具的一部分（rm 临时文件、git clean 等），
- *   硬拦截会破坏正常开发流。但需要让模型意识到"工作区删除应该优先走回收站"。
- * 【匹配规则】
- * - git clean（清理未跟踪文件）
- * - git rm（从 Git 索引移除）
- * - rm / del / Remove-Item 指向工作区内路径
- * 【不匹配】系统级删除（盘根/系统目录）——那些已被 policy.mjs 黑名单拦截。
+ * §NRF-WO-038-R1 【做什么】执行前拦截工作区文件删除命令。
+ * 【设计】对常见直接删除命令，在执行前阻止并返回结构化引导，
+ *   引导模型使用 delete_file 工具（移入回收站，可恢复）。
+ * 【允许通过（不拦截）】
+ * - git clean -n：只读预览，不实际删除
+ * - git rm --cached：仅从索引移除，不删除工作区文件
+ * - 系统级删除（盘根/系统目录）：已被 policy.mjs 黑名单拦截
+ * - 非文件删除命令（如 rm 环境变量、git checkout 等）
+ * 【拦截规则】
+ * | 命令 | 处理 |
+ * | rm / rm -rf (工作区路径) | 阻止 |
+ * | rmdir / rd /s (工作区路径) | 阻止 |
+ * | del / erase (工作区路径) | 阻止 |
+ * | PowerShell Remove-Item (工作区路径) | 阻止 |
+ * | git clean -f (强制清理) | 阻止 |
+ * | git clean -n (只读预览) | 允许 |
+ * | git rm (实际删除) | 阻止 |
+ * | git rm --cached (仅索引) | 允许 |
+ * 【安全边界声明】这是字符串层的最小拦截，不是 OS 级沙箱。
+ *   脚本内部 fs.unlink()/shutil.rmtree() 等属于当前执行环境接受的有限安全边界。
  *
  * @param {string} command
  * @param {string} workspaceRoot - 工作空间根目录
- * @returns {{ isDelete: boolean, hint?: string }}
+ * @returns {{ blocked: boolean, reason?: string, affectedPaths?: string[], hint?: string, allow?: boolean }}
  */
-function detectWorkspaceDelete(command, workspaceRoot) {
-  const cmd = String(command || '').trim().toLowerCase();
+function interceptWorkspaceDelete(command, workspaceRoot) {
+  const cmd = String(command || '').trim();
+  const lower = cmd.toLowerCase();
 
-  // git clean
-  if (/\bgit\s+clean\b/.test(cmd)) {
-    return {
-      isDelete: true,
-      hint: '提示：git clean 会永久删除未跟踪文件。如需安全删除，建议先用 delete_file 工具移入回收站，再执行 git clean。',
-    };
-  }
-
-  // git rm
-  if (/\bgit\s+rm\b/.test(cmd)) {
-    return {
-      isDelete: true,
-      hint: '提示：git rm 会从 Git 索引移除文件。如需保留文件内容，建议先用 delete_file 工具移入回收站。',
-    };
-  }
-
-  // rm / del / Remove-Item 指向工作区内路径
-  // 只检测明显的文件删除模式，不拦截所有 rm（如 rm 变量、rm -f /tmp/* 等）
-  const rmPatterns = [
-    /\brm\s+(-[a-z]+\s+)*[^\s|;&]+/,          // rm [opts] <path>
-    /\bdel\s+(-[a-z]+\s+)*[^\s|;&]+/,           // del [opts] <path> (Windows CMD)
-    /\bremove-item\b\s+(-[a-z]+\s+)*[^\s|;&]+/, // Remove-Item [opts] <path> (PowerShell)
-  ];
-  for (const re of rmPatterns) {
-    if (re.test(cmd)) {
-      // 提取路径部分，检查是否在工作区内
-      const match = cmd.match(re);
-      if (match) {
-        // 粗略判断：如果命令中包含工作区相对路径特征（src/、tests/、.mjs 等）
-        const hasWorkspacePath = /(src|tests?|docs|data|config|scripts|node_modules|\.mjs|\.js|\.json|\.md|\.ts)\//.test(match[0]);
-        if (hasWorkspacePath) {
-          return {
-            isDelete: true,
-            hint: '提示：检测到工作区文件删除命令。如需安全删除（可恢复），建议使用 delete_file 工具移入回收站。',
-          };
-        }
-      }
+  // ── git clean ──
+  if (/\bgit\s+clean\b/.test(lower)) {
+    // git clean -n：只读预览，允许
+    if (/\bgit\s+clean\s+.*-n\b/.test(lower) || /\bgit\s+clean\s+.*--dry-run\b/.test(lower)) {
+      return { blocked: false, allow: true };
     }
+    // git clean -f / -d / -x / -fd 等：强制清理，阻止
+    if (/\bgit\s+clean\s+.*(-[a-z]*f|-[a-z]*d|-[a-z]*x|-[a-z]*fd|-[a-z]*fx|-[a-z]*dfx|-[a-z]*fdx)\b/.test(lower)) {
+      return {
+        blocked: true,
+        reason: 'git clean 会永久删除未跟踪文件和/或目录，不可恢复。',
+        hint: '如需安全删除未跟踪文件，请逐文件使用 delete_file 工具（移入回收站，可恢复），再执行 git status 确认。' +
+              '如需预览将被删除的文件，可用 git clean -n（只读，不删除）。',
+        affectedPaths: ['(git clean 影响的文件取决于 .gitignore 和工作区状态)'],
+      };
+    }
+    // 普通 git clean（无 -f）：Git 不会实际删除，只提示
+    return { blocked: false, allow: true };
   }
 
-  return { isDelete: false };
+  // ── git rm ──
+  if (/\bgit\s+rm\b/.test(lower)) {
+    // git rm --cached：仅从索引移除，不删除工作区文件
+    if (/--cached\b/.test(lower)) {
+      return { blocked: false, allow: true };
+    }
+    // git rm（实际删除）：阻止
+    const pathMatch = cmd.match(/\bgit\s+rm\s+([^\n|;&]+)/);
+    return {
+      blocked: true,
+      reason: 'git rm 会从 Git 索引移除文件并删除工作区文件，不可恢复。',
+      hint: '如需安全删除文件，请逐文件使用 delete_file 工具（移入回收站，可恢复），再执行 git add + git commit。' +
+            '如需仅从索引移除但保留工作区文件，可用 git rm --cached（不删除文件）。',
+      affectedPaths: pathMatch ? [pathMatch[1].trim()] : ['(git rm 影响的文件)'],
+    };
+  }
+
+  // ── rm / rmdir / del / rd / Remove-Item ──
+  // 只拦截指向工作区相对路径的删除命令
+  // 不拦截：rm 环境变量、rm -f /tmp/* 等系统路径、管道中的 rm
+  const deletePatterns = [
+    // rm [opts] <path>
+    { re: /\brm\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'rm' },
+    // rmdir [opts] <path>
+    { re: /\brmdir\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'rmdir' },
+    // rd /s <path> (Windows)
+    { re: /\brd\s+\/s\s+(\S+)/, cmd: 'rd /s' },
+    // del [opts] <path> (Windows CMD)
+    { re: /\bdel\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'del' },
+    // erase [opts] <path> (Windows CMD, del 的别名)
+    { re: /\berase\s+((-[a-z]+\s+)*)(\S+)/, cmd: 'erase' },
+    // PowerShell Remove-Item [opts] <path>
+    { re: /\bRemove-Item\s+((-[a-zA-Z]+\s+)*)(\S+)/, cmd: 'Remove-Item' },
+  ];
+
+  for (const { re, cmd: cmdName } of deletePatterns) {
+    const match = cmd.match(re);
+    if (!match) continue;
+    const targetPath = match[match.length - 1]; // 最后一个捕获组是路径
+
+    // 跳过：环境变量（rm VARNAME）——环境变量名通常是大写+下划线（如 PATH、NODE_ENV）
+    // 不用 /i 标志，避免误判 "tempdir"、"file.txt" 等普通文件名为环境变量
+    if (/^[A-Z][A-Z_0-9]*$/.test(targetPath) && !targetPath.includes('/') && !targetPath.includes('\\')) continue;
+    if (targetPath.startsWith('>') || targetPath.startsWith('|') || targetPath.startsWith('<')) continue;
+    // 跳过系统路径（C:\, /usr/, /etc/, /tmp/ 等）——那些应由 policy.mjs 或用户自行判断
+    if (/^([a-z]:[\\\/]|\/(usr|etc|boot|proc|sys|dev|var|home)\/)/i.test(targetPath)) continue;
+    // 通配符 * 不拦截（可能是清理临时文件）
+    if (targetPath.includes('*')) continue;
+
+    // 解析为绝对路径，检查是否在工作区内
+    let absTarget;
+    try {
+      absTarget = path.resolve(workspaceRoot, targetPath);
+    } catch { continue; }
+
+    const realRoot = fs.realpathSync(workspaceRoot);
+    if (!absTarget.startsWith(realRoot + path.sep) && absTarget !== realRoot) continue;
+
+    // 确认目标存在
+    if (!fs.existsSync(absTarget)) continue;
+
+    return {
+      blocked: true,
+      reason: `检测到 ${cmdName} 命令将删除工作区文件：${targetPath}`,
+      hint: `如需安全删除（可恢复），请使用 delete_file 工具：delete_file(path="${targetPath}")。` +
+            '这会将文件移入 .feather-trash/ 回收站，随时可用 restore_file 恢复。',
+      affectedPaths: [targetPath],
+    };
+  }
+
+  return { blocked: false, allow: true };
 }
 
 /**
@@ -123,31 +186,66 @@ export function executeCommand(args, ctx) {
     };
   }
 
+  // ── §NRF-WO-038-R1 执行前删除拦截 ──
+  // 对常见工作区文件删除命令，在执行前阻止并引导使用 delete_file（回收站）。
+  // 不硬拦截系统级命令（policy.mjs 已处理），只拦截工作区内的直接删除。
+  const delIntercept = interceptWorkspaceDelete(command, ctx.workspace.root);
+  if (delIntercept.blocked) {
+    return {
+      denied: true,
+      content:
+        `⛔ 命令被拦截（工作区文件删除保护）：\n` +
+        `原因：${delIntercept.reason}\n` +
+        `受影响：${delIntercept.affectedPaths?.join(', ') || '未知'}\n` +
+        `命令：${command}\n\n` +
+        `💡 ${delIntercept.hint}\n` +
+        `此命令未被执行，文件未被删除。`,
+    };
+  }
+
   const cwd = args.cwd ? ctx.workspace.resolve(args.cwd) : ctx.workspace.root;
   const timeoutMs = Number.isInteger(args.timeout_ms)
     ? Math.min(Math.max(args.timeout_ms, 1000), 600000)
     : DEFAULT_TIMEOUT;
 
-  // ── §NRF-WO-038 Git 代理注入 ──
-  // 【做什么】检测 git 命令 + 代理配置存在时，注入 GIT_HTTP_PROXY/GIT_HTTPS_PROXY 环境变量。
-  // 【原理】Git 原生支持 HTTP_PROXY / HTTPS_PROXY 环境变量（GIT_HTTP_PROXY 优先于 HTTP_PROXY）。
-  //   通过 spawn env 注入，不修改用户全局 Git 配置，不影响 Credential Manager 和 SSH Agent。
-  // 【SOCKS5】Git 原生不支持 SOCKS5 代理。如果配置的是 SOCKS5，不注入（Git 保持直连行为）。
-  //   用户需自行配置 git config http.proxy 或使用 socks5http 等桥接工具。
+  // ── §NRF-WO-038-R1 Git 代理注入（修正） ──
+  // 【验证结论】GIT_HTTP_PROXY / GIT_HTTPS_PROXY 不被 Git 2.55 识别（实测超时，0 请求）。
+  //   Git 识别标准环境变量 http_proxy / HTTPS_PROXY（实测 "Proxy CONNECT aborted" 证明经过代理）。
+  // 【修正】改用标准 http_proxy / HTTPS_PROXY 环境变量注入。
+  //   只注入 git 命令，不影响其他命令和模型服务。
+  // 【SOCKS5】Git/libcurl 支持 socks5h:// 协议（代理端 DNS 解析）。
+  //   注入 socks5h://host:port 到 http_proxy/HTTPS_PROXY。
+  // 【模型/代理分离】模型调用（core/loop.mjs → models/）只用 baseURL 直连本地，
+  //   不读 proxy 配置。只有 git 命令和 http_get 工具读 proxy。
   const proxyStr = process.env.FEATHER_PROXY || ctx.configObj?.proxy || '';
   let proxyEnv = {};
   if (proxyStr) {
+    const proxyTrimmed = String(proxyStr).trim();
     let parsed;
-    try { parsed = new URL(String(proxyStr).trim()); } catch { parsed = null; }
-    const scheme = parsed?.protocol?.replace(':', '').toLowerCase();
-    if (scheme === 'http' || scheme === 'https') {
-      // HTTP/HTTPS 代理：Git 原生支持
-      proxyEnv = {
-        GIT_HTTP_PROXY: String(proxyStr).trim(),
-        GIT_HTTPS_PROXY: String(proxyStr).trim(),
-      };
+    try { parsed = new URL(proxyTrimmed); } catch { parsed = null; }
+    if (parsed) {
+      const scheme = parsed.protocol.replace(':', '').toLowerCase();
+      if (scheme === 'http' || scheme === 'https') {
+        // 只有 git 命令注入代理
+        if (/\bgit\b/.test(command.toLowerCase())) {
+          proxyEnv = {
+            http_proxy: proxyTrimmed,
+            HTTPS_PROXY: proxyTrimmed,
+          };
+        }
+      } else if (scheme === 'socks5') {
+        // Git/libcurl 支持 socks5h://（代理端 DNS 解析）
+        // 构造 socks5h URL：socks5h://[user:pass@]host:port
+        const auth = parsed.username ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@` : '';
+        const socks5hUrl = `socks5h://${auth}${parsed.hostname}:${parsed.port}`;
+        if (/\bgit\b/.test(command.toLowerCase())) {
+          proxyEnv = {
+            http_proxy: socks5hUrl,
+            HTTPS_PROXY: socks5hUrl,
+          };
+        }
+      }
     }
-    // SOCKS5：不注入（Git 不支持），保持原有行为
   }
 
   // 合并环境变量：代理 > process.env（代理覆盖系统级 HTTP_PROXY）
@@ -232,11 +330,8 @@ export function executeCommand(args, ctx) {
       if (!stdout && !stderr) parts.push('\n（无输出）');
       if (timedOut) parts.push(`\n⚠️ 命令在 ${timeoutMs}ms 后超时，已强制终止其进程树。`);
 
-      // §NRF-WO-038 删除命令引导：检测到工作区删除操作时附加回收站提示
-      const delCheck = detectWorkspaceDelete(command, ctx.workspace.root);
-      if (delCheck.isDelete && delCheck.hint && !timedOut && !cancelled) {
-        parts.push(`\n💡 ${delCheck.hint}`);
-      }
+      // §NRF-WO-038-R1：删除命令已在执行前拦截（interceptWorkspaceDelete），
+      //   不再需要在执行后追加提示。
       if (cancelled) {
         parts.push('\n⚠️ 命令因取消被终止。该命令可能已产生部分副作用，结果未知；请先核验真实状态再决定是否重试。');
       }

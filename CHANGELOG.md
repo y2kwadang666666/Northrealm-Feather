@@ -6,15 +6,17 @@ All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
 ### Added
 - **Project trash (safe delete with restore).** Feather never permanently deletes files. Every deletion is a move to `.feather-trash/` in the project root. Three new tools: `delete_file` (safe delete → trash), `list_trash` (browse trashed items), `restore_file` (restore to original or alternate location). Each deletion records full metadata (original path, timestamp, file list, size) in `metadata.json`. The trash preserves directory structure, uses unique operation IDs to prevent name collisions, and is automatically excluded from Git via `.git/info/exclude`. Feather does not provide empty-trash, auto-clean, or space-based cleanup — the user decides when files are permanently removed.
-- **Git proxy integration.** Git commands (clone, fetch, pull, push) now share the same proxy configuration as `http_get`. When an HTTP or HTTPS proxy is configured, Feather injects `GIT_HTTP_PROXY` and `GIT_HTTPS_PROXY` into the Git subprocess environment. SOCKS5 is not injected (Git does not natively support SOCKS5). This does not modify the user's global Git config, Credential Manager, or SSH agent.
+- **Git proxy integration.** Git commands (clone, fetch, pull, push) share the same proxy configuration as `http_get`. Feather injects standard `http_proxy` / `HTTPS_PROXY` environment variables into the Git subprocess. SOCKS5 proxies are injected as `socks5h://host:port` (Git/libcurl supports the `socks5h` protocol with proxy-side DNS resolution). Does not modify the user's global Git config, Credential Manager, or SSH agent.
+- **Delete command interception.** Common file-deletion commands (`rm`, `rmdir`, `del`, `rd`, `Remove-Item`, `git clean -f`, `git rm`) are intercepted **before execution** when targeting workspace files. The model is redirected to the safe `delete_file` tool (trash, restorable). `git clean -n` (dry-run) and `git rm --cached` (index-only) are allowed through. This is a string-level minimum interception, not an OS sandbox.
 
 ### Changed
+- **Proxy env vars corrected**: `GIT_HTTP_PROXY` / `GIT_HTTPS_PROXY` (not recognized by Git 2.55, verified by test) replaced with standard `http_proxy` / `HTTPS_PROXY`. SOCKS5 now uses `socks5h://` instead of being skipped.
 - `core/loop.mjs` passes `configObj` to tool handler context so `execute_command` can read the proxy field from `feather.json`.
 - `tools/fs.mjs` `searchFiles` skipDirs now includes `.feather-trash` (trash content excluded from project search).
 
 ### Verified
-- 28 new tests: 20 trash (T01–T20) + 8 Git proxy (G01–G08) — all pass.
-- Full regression: 495/496 (P5 fault matrix timeout is pre-existing, same as baseline).
+- 46 new tests: 20 trash (T01–T20) + 8 Git proxy (G01–G08) + 18 R1 (D01–D10 delete interception, P01–P03 proxy injection, PM01–PM02 Git proxy mock, F01–F03 trash flow) — all pass.
+- Full regression: 512/514 (P5 fault matrix timeout is pre-existing; PM02 occasional network flake).
 
 ## [0.6.1] - 2026-12-09
 

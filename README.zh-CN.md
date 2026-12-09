@@ -450,15 +450,39 @@ $ feather run "用 my_tool 处理 report.csv"
 ### Git 代理集成
 
 Git 命令（clone、fetch、pull、push）与 `http_get` 共享同一套代理配置。
-配置了 HTTP/HTTPS 代理时，灵羽向 Git 子进程注入 `GIT_HTTP_PROXY` 和
-`GIT_HTTPS_PROXY` 环境变量。不修改用户全局 Git 配置、Credential Manager
-或 SSH Agent。
+配置代理时，灵羽向 Git 子进程注入标准 `http_proxy` / `HTTPS_PROXY` 环境变量。
+SOCKS5 代理注入 `socks5h://host:port`（Git/libcurl 支持 `socks5h` 协议，代理端 DNS 解析）。
 
-| 代理类型 | Git 支持 |
+不修改用户全局 Git 配置、Credential Manager 或 SSH Agent。
+只有 Git 命令接收代理注入 — 模型调用和其他命令不受影响。
+
+| 代理类型 | Git 注入 |
 |---|---|
-| `http://host:port` | 支持 — 注入 `GIT_HTTP_PROXY` |
-| `https://host:port` | 支持 — 注入 `GIT_HTTPS_PROXY` |
-| `socks5://host:port` | 不支持 — Git 原生不支持 SOCKS5，需手动配置 `git config http.proxy` 或使用 socks5http 桥接 |
+| `http://host:port` | `http_proxy` + `HTTPS_PROXY` = 代理 URL |
+| `https://host:port` | `http_proxy` + `HTTPS_PROXY` = 代理 URL |
+| `socks5://host:port` | `http_proxy` + `HTTPS_PROXY` = `socks5h://host:port` |
+
+> **注意**：`GIT_HTTP_PROXY` / `GIT_HTTPS_PROXY` **不被** Git 2.55 识别（实测验证）。
+> 灵羽使用标准的 `http_proxy` / `HTTPS_PROXY` 变量。
+
+### 删除命令拦截（v0.6.2）
+
+灵羽在执行**前**拦截常见文件删除命令，引导模型使用安全的 `delete_file` 工具
+（移入回收站，可恢复）：
+
+| 命令 | 处理 |
+|---|---|
+| `rm` / `rm -rf`（工作区路径） | 拦截 → 使用 `delete_file` |
+| `rmdir` / `rd /s`（工作区路径） | 拦截 → 使用 `delete_file` |
+| `del` / `erase`（工作区路径） | 拦截 → 使用 `delete_file` |
+| `Remove-Item`（工作区路径） | 拦截 → 使用 `delete_file` |
+| `git clean -f` / `-fd` / `-x` | 拦截 → 逐文件使用 `delete_file` |
+| `git clean -n`（只读预览） | 允许 |
+| `git rm`（删除工作区文件） | 拦截 → 使用 `delete_file` |
+| `git rm --cached`（仅索引） | 允许（文件保留） |
+
+系统级删除（盘根、系统目录）已由策略引擎拦截。这是字符串层最小拦截，
+**不是** OS 沙箱 — 脚本内直接调用 `fs.unlink()` 不受此保护。
 
 ## 项目回收站（v0.6.2）
 
@@ -480,7 +504,7 @@ Git 命令（clone、fetch、pull、push）与 `http_get` 共享同一套代理�
 
 ## 路线图
 
-- **v0.6.2** — 项目回收站（安全删除 + 恢复）、Git 代理集成。
+- **v0.6.2** — 项目回收站（安全删除 + 恢复）、Git 代理（标准环境变量）、删除命令拦截。
 - **v0.6.1** — Git 原生开发、`http_get` 工具、代理支持（HTTP/HTTPS/SOCKS5）。
 - **v0.6.0** — 扩展接口：通用工具扩展接口、开发者文档、参考示例。
 - Office 文档编辑作为第一个社区扩展案例（不进核心）。

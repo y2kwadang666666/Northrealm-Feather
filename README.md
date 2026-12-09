@@ -483,16 +483,44 @@ reached through a proxy when the network requires it.
 ### Git proxy integration
 
 Git commands (clone, fetch, pull, push) share the same proxy configuration as
-`http_get`. When a proxy is configured (HTTP or HTTPS type), Feather injects
-`GIT_HTTP_PROXY` and `GIT_HTTPS_PROXY` into the Git subprocess environment.
-This does not modify the user's global Git configuration, Credential Manager,
-or SSH agent.
+`http_get`. When a proxy is configured, Feather injects the standard
+`http_proxy` / `HTTPS_PROXY` environment variables into the Git subprocess.
+For SOCKS5 proxies, `socks5h://host:port` is injected (Git/libcurl supports
+the `socks5h` protocol with proxy-side DNS resolution).
 
-| Proxy type | Git support |
+This does not modify the user's global Git configuration, Credential Manager,
+or SSH agent. Only Git commands receive proxy injection — model calls and
+other commands are unaffected.
+
+| Proxy type | Git injection |
 |---|---|
-| `http://host:port` | Yes — injected as `GIT_HTTP_PROXY` |
-| `https://host:port` | Yes — injected as `GIT_HTTPS_PROXY` |
-| `socks5://host:port` | No — Git does not natively support SOCKS5. Configure `git config http.proxy` manually or use a socks5http bridge |
+| `http://host:port` | `http_proxy` + `HTTPS_PROXY` = proxy URL |
+| `https://host:port` | `http_proxy` + `HTTPS_PROXY` = proxy URL |
+| `socks5://host:port` | `http_proxy` + `HTTPS_PROXY` = `socks5h://host:port` |
+
+> **Note**: `GIT_HTTP_PROXY` / `GIT_HTTPS_PROXY` are **not** recognized by
+> Git 2.55 (verified by test). The standard `http_proxy` / `HTTPS_PROXY`
+> variables are used instead.
+
+### Delete protection (v0.6.2)
+
+Feather intercepts common file-deletion commands **before execution** and
+redirects the model to the safe `delete_file` tool (trash, restorable):
+
+| Command | Action |
+|---|---|
+| `rm` / `rm -rf` (workspace path) | Blocked → use `delete_file` |
+| `rmdir` / `rd /s` (workspace path) | Blocked → use `delete_file` |
+| `del` / `erase` (workspace path) | Blocked → use `delete_file` |
+| `Remove-Item` (workspace path) | Blocked → use `delete_file` |
+| `git clean -f` / `-fd` / `-x` | Blocked → use `delete_file` per file |
+| `git clean -n` (dry-run) | Allowed (read-only) |
+| `git rm` (removes working file) | Blocked → use `delete_file` |
+| `git rm --cached` (index only) | Allowed (file preserved) |
+
+System-level deletes (drive root, system dirs) are already blocked by the
+policy engine. This is a string-level minimum interception, **not** an OS
+sandbox — scripts calling `fs.unlink()` directly are outside this protection.
 
 ## Project Trash (v0.6.2)
 
@@ -515,7 +543,7 @@ each other.
 
 ## Roadmap
 
-- **v0.6.2** — Project trash (safe delete with restore), Git proxy integration.
+- **v0.6.2** — Project trash (safe delete with restore), Git proxy (standard env vars), delete command interception.
 - **v0.6.1** — Git-native development, `http_get` tool, proxy support (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.
 - Office document editing as the first community extension case (not in core).
