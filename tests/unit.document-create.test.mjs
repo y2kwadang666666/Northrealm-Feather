@@ -1298,3 +1298,117 @@ test('DOC-95: 修改 Word — 不存在的源文件', async () => {
     assert.match(result.content, /不存在/);
   } finally { cleanup(root); }
 });
+
+// ── WO-040-R4 P2：GEN-13 修改 Word 深度安全审计 ─────────────────────
+
+test('DOC-100: 修改 Word — 含 XML 特殊字符的文本替换', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx', output: 'sp.docx',
+      paragraphs: ['数据: 100% & 50<50 比较。', '第二段。'],
+    }, ctx);
+    const result = await modifyWordDoc({
+      input: 'sp.docx', output: 'sp-out.docx',
+      mode: 'replace',
+      searchText: '100% & 50<50 比较。',
+      replaceText: '90% & 40<40 新值。',
+    }, ctx);
+    assert.ok(result.path, 'should produce output on success');
+    const xml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('90% &amp; 40&lt;40 新值。'), 'new text escaped correctly');
+    assert.ok(!xml.includes('100% &amp; 50&lt;50'), 'old text gone');
+    assert.ok(xml.includes('第二段。'), 'other paragraph preserved');
+    assert.ok(xml.includes('</w:body>'), 'XML well-formed');
+    // 原文件未被覆盖
+    const orig = parseZip(fs.readFileSync(path.join(root, 'sp.docx'))).get('word/document.xml').toString('utf8');
+    assert.ok(orig.includes('100% &amp; 50&lt;50'), 'original file intact');
+  } finally { cleanup(root); }
+});
+
+test('DOC-101: 修改 Word — 含正则元字符的搜索词（字面匹配）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    await createDocument({
+      format: 'docx', output: 're.docx',
+      paragraphs: ['价格: 9.99*10 元。', 'x。'],
+    }, ctx);
+    const result = await modifyWordDoc({
+      input: 're.docx', output: 're-out.docx',
+      mode: 'replace',
+      searchText: '9.99*10 元。',
+      replaceText: '9.99*20 元。',
+    }, ctx);
+    assert.ok(result.path, 'should produce output on success');
+    const xml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    assert.ok(xml.includes('9.99*20 元。'), 'replaced');
+    assert.ok(xml.includes('x。'), 'other preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-102: 修改 Word — 复杂文档结构保留（图片/表格/页眉页脚）', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    // 1x1 红色 PNG
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwAEhgXawf+UqQD/AFc9bAqFAAAAAElFTkSuQmCC', 'base64');
+    fs.writeFileSync(path.join(root, 'img.png'), png);
+    const orig = await createDocument({
+      format: 'docx', output: 'c.docx',
+      title: '复杂文档',
+      header: '页眉',
+      footer: '页脚',
+      paragraphs: ['目标段落。', '保留段。'],
+      sections: [{ heading: '章节', level: 1, images: [{ path: 'img.png', width: 100, height: 50, caption: '图' }] }],
+      tables: [{ headers: ['A', 'B'], rows: [['1', '2']] }],
+    }, ctx);
+    const origZip = parseZip(fs.readFileSync(orig.path));
+    const origEntries = [...origZip.keys()].sort();
+
+    const result = await modifyWordDoc({
+      input: 'c.docx', output: 'c-out.docx',
+      mode: 'replace',
+      searchText: '目标段落。',
+      replaceText: '新段落。',
+    }, ctx);
+    assert.ok(result.path, 'should produce output on success');
+    const modZip = parseZip(fs.readFileSync(result.path));
+    const modEntries = [...modZip.keys()].sort();
+    // 条目数一致（图片/样式/页眉页脚都保留）
+    assert.equal(modEntries.length, origEntries.length, 'all ZIP entries preserved');
+    const modXml = modZip.get('word/document.xml').toString('utf8');
+    assert.ok(modXml.includes('新段落。'), 'replaced');
+    assert.ok(modXml.includes('保留段。'), 'other para preserved');
+    assert.ok(modXml.includes('章节'), 'heading preserved');
+    // 图片 media 保留
+    assert.ok(modEntries.some(k => /media/.test(k)), 'image media preserved');
+    // 页眉页脚保留
+    assert.ok(modEntries.some(k => /header1\.xml/.test(k)), 'header preserved');
+    assert.ok(modEntries.some(k => /footer1\.xml/.test(k)), 'footer preserved');
+  } finally { cleanup(root); }
+});
+
+test('DOC-103: 修改 Word — 修改失败时不产生输出文件且原文件完整', async () => {
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const orig = await createDocument({
+      format: 'docx', output: 'nf2.docx',
+      paragraphs: ['原文。'],
+    }, ctx);
+    const result = await modifyWordDoc({
+      input: 'nf2.docx', output: 'nf2-out.docx',
+      mode: 'replace',
+      searchText: '完全不存在的XYZ',
+      replaceText: 'y',
+    }, ctx);
+    assert.equal(result.outcome, 'FAILED');
+    assert.match(result.content, /未找到/);
+    assert.ok(!fs.existsSync(path.join(root, 'nf2-out.docx')), 'no output on failure');
+    // 原文件完整
+    const origXml = parseZip(fs.readFileSync(orig.path)).get('word/document.xml').toString('utf8');
+    assert.ok(origXml.includes('原文。'), 'original intact');
+  } finally { cleanup(root); }
+});

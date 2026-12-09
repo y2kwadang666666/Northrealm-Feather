@@ -1401,8 +1401,37 @@ export async function modifyWordDoc(args, ctx) {
         return { content: 'replace 模式需要 searchText 和 replaceText 参数。', outcome: ToolOutcome.FAILED };
       }
       const before = xml;
-      // 在 w:t 标签中查找并替换
-      xml = xml.replace(new RegExp(`(<w:t[^>]*>)${escapeXml(searchText)}(<\\/w:t>)`, 'g'), `$1${escapeXml(replaceText)}$2`);
+      // 在 w:t 标签中查找并替换。
+      // 搜索与替换都需经 escapeXml：docx 库把文字里的 & < > " 以 XML 转义形式
+      // （&amp; &lt; &gt; &quot;）存入 <w:t>，用户传入的是原始文本，
+      // 必须同样转义后才能在 XML 中匹配到 / 写回合法 XML。
+      // 用 lastIndexOf 定位（不走 RegExp，避免 escapeRegExp 把 &amp; 中的 &
+      // 转义成 \& 损坏正则模式，也避免用户文本的正则元字符被误当模式）：
+      //   1. 找到转义搜索词在 XML 中的位置；
+      //   2. 向前回退到最近的 <w:t...> 开标签，确认搜索词整体位于该 w:t 内；
+      //   3. 仅当开标签...搜索词...</w:t> 完整匹配时才替换。
+      const findPart = escapeXml(searchText);
+      const repPart = escapeXml(replaceText);
+      let idx = xml.indexOf(findPart);
+      while (idx !== -1) {
+        const openStart = xml.lastIndexOf('<w:t', idx);
+        if (openStart !== -1) {
+          const openEnd = xml.indexOf('>', openStart);
+          if (openEnd !== -1) {
+            // 开标签内不能含搜索词的起点之前有其它 '>'（确保 <w:t...> 完整）
+            const openTag = xml.slice(openStart, openEnd + 1);
+            const closeIdx = xml.indexOf('</w:t>', idx);
+            if (closeIdx !== -1 && openTag.startsWith('<w:t')) {
+              // 确认搜索词起点在开标签之后
+              if (openEnd < idx) {
+                xml = xml.slice(0, openEnd + 1) + repPart + xml.slice(closeIdx);
+                break;
+              }
+            }
+          }
+        }
+        idx = xml.indexOf(findPart, idx + 1);
+      }
       if (xml === before) {
         return { content: `未找到包含"${searchText}"的段落，文档未修改。`, outcome: ToolOutcome.FAILED };
       }
