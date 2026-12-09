@@ -411,18 +411,18 @@
             </div>
           </div>
           <div id="model-presets" class="model-presets">
-            <button class="preset-btn" data-preset="deepseek">DeepSeek</button>
-            <button class="preset-btn" data-preset="zhipu">智谱 GLM</button>
-            <button class="preset-btn" data-preset="openai">OpenAI</button>
-            <button class="preset-btn" data-preset="anthropic">Anthropic</button>
-            <button class="preset-btn" data-preset="moonshot">月之暗面</button>
-            <button class="preset-btn" data-preset="doubao">豆包</button>
-            <button class="preset-btn" data-preset="qwen">通义千问</button>
-            <button class="preset-btn" data-preset="openrouter">OpenRouter</button>
-            <button class="preset-btn" data-preset="ollama">Ollama</button>
-            <button class="preset-btn" data-preset="vllm">vLLM</button>
-            <button class="preset-btn" data-preset="llamacpp">llama.cpp</button>
-            <button class="preset-btn" data-preset="custom">自定义</button>
+            <button class="preset-btn" data-preset="deepseek" data-i18n="model.presetDeepseek">DeepSeek</button>
+            <button class="preset-btn" data-preset="zhipu" data-i18n="model.presetZhipu">Zhipu GLM</button>
+            <button class="preset-btn" data-preset="openai" data-i18n="model.presetOpenai">OpenAI</button>
+            <button class="preset-btn" data-preset="anthropic" data-i18n="model.presetAnthropic">Anthropic</button>
+            <button class="preset-btn" data-preset="moonshot" data-i18n="model.presetMoonshot">Moonshot</button>
+            <button class="preset-btn" data-preset="doubao" data-i18n="model.presetDoubao">Doubao</button>
+            <button class="preset-btn" data-preset="qwen" data-i18n="model.presetQwen">Qwen</button>
+            <button class="preset-btn" data-preset="openrouter" data-i18n="model.presetOpenrouter">OpenRouter</button>
+            <button class="preset-btn" data-preset="ollama" data-i18n="model.presetOllama">Ollama</button>
+            <button class="preset-btn" data-preset="vllm" data-i18n="model.presetVllm">vLLM</button>
+            <button class="preset-btn" data-preset="llamacpp" data-i18n="model.presetLlamacpp">llama.cpp</button>
+            <button class="preset-btn" data-preset="custom" data-i18n="model.presetCustom">Custom</button>
           </div>
           <div id="model-list" class="model-list"></div>
           <div class="setting-row">
@@ -497,7 +497,7 @@
           <h3 class="sc-subtitle" data-i18n="memory.project">项目约定</h3>
           <div class="setting-row"><span class="stat-k" data-i18n="memory.docPath">AGENTS.md 路径</span><span id="sc-agents-path" class="sc-mono"></span></div>
           <div class="setting-row"><span class="stat-k" data-i18n="memory.docFound">状态</span><span id="sc-agents-found" class="stat-v"></span></div>
-          <textarea id="sc-agents-edit" class="sc-textarea" rows="10" style="width:100%;margin-top:10px" placeholder="AGENTS.md 内容（可编辑）"></textarea>
+          <textarea id="sc-agents-edit" class="sc-textarea" rows="10" style="width:100%;margin-top:10px" data-i18n-ph="memory.editPh" placeholder="AGENTS.md content (editable)"></textarea>
           <div class="sc-card-actions" style="margin-top:8px">
             <button id="btn-save-agents" class="btn-primary" data-i18n="memory.saveDoc">保存</button>
             <span id="sc-agents-save-status" class="sc-save-status"></span>
@@ -568,7 +568,7 @@
               </svg>
             </span>
             <div>
-              <div class="about-name">北境灵羽 · NORTHREALM FEATHER</div>
+              <div class="about-name" id="about-name" data-i18n="about.name">NORTHREALM FEATHER</div>
               <div class="about-ver" id="about-version">—</div>
             </div>
           </div>
@@ -594,8 +594,8 @@
     <div class="modal-body">
       <input type="hidden" id="model-edit-idx">
       <div class="form-row">
-        <label>名称</label>
-        <input id="model-edit-name" type="text" placeholder="例如 Qwen4 Local" class="input">
+        <label data-i18n="me.name">Name</label>
+        <input id="model-edit-name" type="text" placeholder="e.g. Qwen4 Local" class="input">
       </div>
       <div class="form-row">
         <label>Base URL</label>
@@ -606,42 +606,42 @@
         <input id="model-edit-modelid" type="text" placeholder="qwen4" class="input">
       </div>
       <div class="form-row">
-        <label>API Key</label>
-        <input id="model-edit-key" type="password" placeholder="（可选）" class="input">
+        <label data-i18n="me.key">API Key</label>
+        <input id="model-edit-key" type="password" data-i18n-ph="me.keyPh" placeholder="(optional)" class="input">
       </div>
       <div class="form-row two-col">
         <div>
-          <label>上下文窗口</label>
+          <label data-i18n="me.ctx">Context Window</label>
           <input id="model-edit-ctx" type="number" min="2048" max="1000000" value="32768" class="input">
         </div>
         <div>
-          <label>最大输出</label>
+          <label data-i18n="me.maxOut">Max Output</label>
           <input id="model-edit-out" type="number" min="256" max="131072" value="4096" class="input">
         </div>
       </div>
       <div class="form-row">
-        <label>能力声明</label>
+        <label data-i18n="me.caps">Capabilities</label>
         <div class="cap-checkboxes">
-          <label class="cap-check"><input type="checkbox" id="model-edit-cap-vision"> 视觉 (Vision)</label>
-          <label class="cap-check"><input type="checkbox" id="model-edit-cap-reasoning"> 推理 (Reasoning)</label>
-          <label class="cap-check"><input type="checkbox" id="model-edit-cap-tools" checked> 工具 (Tools)</label>
-          <label class="cap-check"><input type="checkbox" id="model-edit-cap-streaming" checked> 流式 (Streaming)</label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-vision"><span data-i18n="me.vision">Vision</span></label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-reasoning"><span data-i18n="me.reasoning">Reasoning</span></label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-tools" checked><span data-i18n="me.tools">Tools</span></label>
+          <label class="cap-check"><input type="checkbox" id="model-edit-cap-streaming" checked><span data-i18n="me.streaming">Streaming</span></label>
         </div>
       </div>
       <div class="form-row">
-        <label>推理强度</label>
+        <label data-i18n="me.reasoningEffort">Reasoning Effort</label>
         <select id="model-edit-reasoning-effort" class="select">
-          <option value="">默认（不发送）</option>
-          <option value="low">低 (low)</option>
-          <option value="medium">中 (medium)</option>
-          <option value="high">高 (high)</option>
-          <option value="xhigh">极高 (xhigh)</option>
+          <option value="" data-i18n="me.effDefault">Default (not sent)</option>
+          <option value="low" data-i18n="me.effLow">Low</option>
+          <option value="medium" data-i18n="me.effMed">Medium</option>
+          <option value="high" data-i18n="me.effHigh">High</option>
+          <option value="xhigh" data-i18n="me.effXhigh">X-High</option>
         </select>
       </div>
     </div>
     <div class="modal-footer">
-      <button id="btn-cancel-model" class="btn-ghost">取消</button>
-      <button id="btn-save-model" class="btn-primary">保存</button>
+      <button id="btn-cancel-model" class="btn-ghost" data-i18n="cancel">Cancel</button>
+      <button id="btn-save-model" class="btn-primary" data-i18n="save">Save</button>
     </div>
   </div>
 </div>

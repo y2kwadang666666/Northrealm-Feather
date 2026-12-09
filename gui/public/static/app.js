@@ -93,12 +93,25 @@ const I18N = {
     pref: { language: '语言', langZh: '中文', langEn: 'English', theme: '主题', light: '浅色', dark: '深色', system: '跟随系统' },
     personal: { appearance: '界面外观', anim: '动画', layout: '布局偏好', sidebars: '左右栏宽度 / 展开', resetLayout: '恢复默认布局', layoutHint: '拖动栏边缘调整宽度，自动记忆；恢复默认将清除本地记忆。', instructions: '用户个性化指令' },
     persona: { ph: '例如：回答尽量简洁；优先中文；代码注释用中文', clear: '清空', note: '该指令计入上下文预算，会追加到系统提示，不覆盖安全规则。', saved: '已保存', cleared: '已清空', failed: '保存失败' },
-    model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', none: '未配置模型', configCustom: '配置模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。' },
+    model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', none: '未配置模型', configCustom: '配置模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。',
+      presetDeepseek: 'DeepSeek', presetZhipu: '智谱 GLM', presetOpenai: 'OpenAI', presetAnthropic: 'Anthropic',
+      presetMoonshot: '月之暗面', presetDoubao: '豆包', presetQwen: '通义千问', presetOpenrouter: 'OpenRouter',
+      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetCustom: '自定义',
+      hintDeepseek: '需要 DeepSeek API Key', hintZhipu: '需要智谱 API Key', hintOpenai: '需要 OpenAI API Key',
+      hintAnthropic: '需要 Anthropic API Key（需 OpenAI 兼容代理）', hintMoonshot: '需要 Moonshot API Key',
+      hintDoubao: '需要火山引擎 API Key', hintQwen: '需要阿里云 DashScope API Key',
+      hintOpenrouter: '需要 OpenRouter API Key（可聚合多家模型）', hintOllama: '本地 Ollama，无需 Key',
+      hintVllm: '本地 vLLM，无需 Key', hintLlamacpp: '本地 llama.cpp，无需 Key', hintCustom: '自定义 OpenAI 兼容端点' },
     agent: { maxSteps: '最大步数（默认）', maxStepsHint: '单个任务的最大工具调用步数，超出即停止。默认 20，可在 1–200 调整。', advanced: '高级（已内置稳定策略）', budget: '动态执行预算', recall: '历史结果召回', inject: '插话优先回答', builtin: '内置 · 按剩余预算自适应', advHint: '以上为经过验证的核心能力，非可关闭开关；为保持行为稳定不对外暴露。' },
     memory: { project: '项目约定', docPath: 'AGENTS.md 路径', docFound: '状态', sessions: '会话', total: '会话总数', empty: '空会话', dataDir: '存储位置', cleanEmpty: '清理空会话', cleanHint: '仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。', confirmed: '已清理 {n} 个空会话', failed: '清理失败', notFound: '未找到', found: '已找到', saveDoc: '保存', docHint: '编辑项目约定后保存，Agent 每次任务会自动读取并遵循。留空则无项目约定。' },
     sec: { workspace: '工作区保护', pathGuard: '路径穿越防护', scope: '访问范围', local: '本地服务', listen: '监听', origin: 'Host / Origin 校验', enabled: '已启用', note: '仅绑定本机回环，不对外网开放；设置中心不提供放宽安全边界的开关。' },
     data: { config: '配置导入 / 导出', exportCfg: '导出配置', importCfg: '导入配置', credNote: '导出默认排除 API Key；导入前先预览与校验，合并导入优先，覆盖需确认。', session: '会话导出', exportSess: '导出当前会话', exported: '已导出', imported: '已导入', importInvalid: '导入失败：文件不合法', noSession: '当前没有活动会话' },
-    about: { node: 'Node 运行时', env: '运行环境', dataDir: '数据目录' },
+    about: { node: 'Node 运行时', env: '运行环境', dataDir: '数据目录', name: '北境灵羽 · NORTHREALM FEATHER' },
+    me: { name: '名称', key: 'API Key', keyPh: '（可选）', ctx: '上下文窗口', maxOut: '最大输出',
+          caps: '能力声明', vision: '视觉 (Vision)', reasoning: '推理 (Reasoning)', tools: '工具 (Tools)',
+          streaming: '流式 (Streaming)', reasoningEffort: '推理强度',
+          effDefault: '默认（不发送）', effLow: '低 (low)', effMed: '中 (medium)', effHigh: '高 (high)', effXhigh: '极高 (xhigh)' },
+    memory: { editPh: 'AGENTS.md 内容（可编辑）' },
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -166,12 +179,25 @@ const I18N = {
     pref: { language: 'Language', langZh: '中文', langEn: 'English', theme: 'Theme', light: 'Light', dark: 'Dark', system: 'System' },
     personal: { appearance: 'Appearance', anim: 'Animation', layout: 'Layout', sidebars: 'Sidebar width / expand', resetLayout: 'Reset layout', layoutHint: 'Drag a panel edge to resize (remembered). Reset clears local memory.', instructions: 'Personal instructions' },
     persona: { ph: 'e.g. Answer concisely; prefer Chinese; code comments in Chinese', clear: 'Clear', note: 'Appended to the system prompt within the context budget; never overrides safety rules.', saved: 'Saved', cleared: 'Cleared', failed: 'Save failed' },
-    model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', none: 'No models configured', configCustom: 'Configure models', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.' },
+    model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', none: 'No models configured', configCustom: 'Configure models', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.',
+      presetDeepseek: 'DeepSeek', presetZhipu: 'Zhipu GLM', presetOpenai: 'OpenAI', presetAnthropic: 'Anthropic',
+      presetMoonshot: 'Moonshot', presetDoubao: 'Doubao', presetQwen: 'Qwen', presetOpenrouter: 'OpenRouter',
+      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetCustom: 'Custom',
+      hintDeepseek: 'Requires DeepSeek API key', hintZhipu: 'Requires Zhipu API key', hintOpenai: 'Requires OpenAI API key',
+      hintAnthropic: 'Requires Anthropic API key (OpenAI-compatible proxy)', hintMoonshot: 'Requires Moonshot API key',
+      hintDoubao: 'Requires Volcano Engine API key', hintQwen: 'Requires Aliyun DashScope API key',
+      hintOpenrouter: 'Requires OpenRouter API key (aggregates multiple models)', hintOllama: 'Local Ollama, no key needed',
+      hintVllm: 'Local vLLM, no key needed', hintLlamacpp: 'Local llama.cpp, no key needed', hintCustom: 'Custom OpenAI-compatible endpoint' },
     agent: { maxSteps: 'Max steps (default)', maxStepsHint: 'Max tool-call steps per task. Default 20, range 1–200.', advanced: 'Advanced (built-in stable policies)', budget: 'Dynamic execution budget', recall: 'History result recall', inject: 'Interruption priority', builtin: 'Built-in · adaptive to remaining budget', advHint: 'These are verified core capabilities, not togglable switches; kept hidden to preserve stable behavior.' },
     memory: { project: 'Project conventions', docPath: 'AGENTS.md path', docFound: 'Status', sessions: 'Sessions', total: 'Total sessions', empty: 'Empty sessions', dataDir: 'Storage location', cleanHint: 'Removes only empty sessions (no messages, attachments or task state). Real history is kept.', confirmed: 'Cleaned {n} empty sessions', failed: 'Cleanup failed', notFound: 'Not found', found: 'Found', saveDoc: 'Save', docHint: 'Edit project conventions and save. The agent reads and follows them on every task. Leave empty for none.' },
     sec: { workspace: 'Workspace protection', pathGuard: 'Path traversal guard', scope: 'Access scope', local: 'Local service', listen: 'Listening', origin: 'Host / Origin check', enabled: 'Enabled', note: 'Bound to loopback only, never exposed to the network; no switch here weakens these boundaries.' },
     data: { config: 'Config import / export', exportCfg: 'Export config', importCfg: 'Import config', credNote: 'Export excludes API keys by default. Import previews & validates first; merge preferred, overwrite requires confirmation.', session: 'Session export', exportSess: 'Export current session', exported: 'Exported', imported: 'Imported', importInvalid: 'Import failed: invalid file', noSession: 'No active session' },
-    about: { node: 'Node runtime', env: 'Runtime', dataDir: 'Data directory' },
+    about: { node: 'Node runtime', env: 'Runtime', dataDir: 'Data directory', name: 'NORTHREALM FEATHER' },
+    me: { name: 'Name', key: 'API Key', keyPh: '(optional)', ctx: 'Context Window', maxOut: 'Max Output',
+          caps: 'Capabilities', vision: 'Vision', reasoning: 'Reasoning', tools: 'Tools',
+          streaming: 'Streaming', reasoningEffort: 'Reasoning Effort',
+          effDefault: 'Default (not sent)', effLow: 'Low', effMed: 'Medium', effHigh: 'High', effXhigh: 'X-High' },
+    memory: { editPh: 'AGENTS.md content (editable)' },
   },
 };
 
@@ -278,6 +304,29 @@ function applyI18n() {
   const es = $('#empty-state .empty-sub');
   if (et) et.textContent = t('emptyTitle');
   if (es) es.textContent = t('emptySub');
+ // 重新渲染 chip 按钮（语言切换时 chip 文案必须跟随更新）
+  const chipWrap = $('#empty-state .empty-chips');
+  if (chipWrap) {
+    chipWrap.innerHTML = '';
+    for (const key of ['emptyChipWrite', 'emptyChipFix', 'emptyChipExplore', 'emptyChipSummarize']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'empty-chip';
+      b.textContent = t(key);
+      b.dataset.prompt = key === 'emptyChipWrite' ? t('emptyChipWritePrompt')
+        : key === 'emptyChipFix' ? t('emptyChipFixPrompt')
+        : key === 'emptyChipExplore' ? t('emptyChipExplorePrompt')
+        : t('emptyChipSummarizePrompt');
+      b.onclick = () => {
+        chatInput.value = b.dataset.prompt;
+        chatInput.focus();
+        chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      chipWrap.appendChild(b);
+    }
+  }
+ // 会话标题（语言切换时同步更新）
+  if (sessionTitle) sessionTitle.textContent = t('newChat');
  // 分界线把手标题
   const handleBtn = $('#btn-toggle-panel');
   if (handleBtn) handleBtn.title = t('closePreview');
@@ -647,19 +696,20 @@ function renderModelPicker(data) {
 }
 
 // 预设模板：点击自动填充模型编辑表单
+// name/hint 使用 i18n key（'model.presetXxx' / 'model.hintXxx'），运行时通过 t() 解析为当前语言
 const MODEL_PRESETS = {
-  deepseek:   { name: 'DeepSeek',    baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat', hint: '需要 DeepSeek API Key' },
-  zhipu:      { name: '智谱 GLM',    baseURL: 'https://open.bigmodel.cn/api/paas/v4', modelId: 'glm-4-flash', hint: '需要智谱 API Key' },
-  openai:     { name: 'OpenAI',      baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o-mini', hint: '需要 OpenAI API Key' },
-  anthropic:  { name: 'Anthropic',   baseURL: 'https://api.anthropic.com/v1', modelId: 'claude-sonnet-4-20250514', hint: '需要 Anthropic API Key（需 OpenAI 兼容代理）' },
-  moonshot:   { name: '月之暗面',    baseURL: 'https://api.moonshot.cn/v1', modelId: 'moonshot-v1-8k', hint: '需要 Moonshot API Key' },
-  doubao:     { name: '豆包',        baseURL: 'https://ark.cn-beijing.volces.com/api/v3', modelId: 'doubao-lite-4k', hint: '需要火山引擎 API Key' },
-  qwen:       { name: '通义千问',    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelId: 'qwen-plus', hint: '需要阿里云 DashScope API Key' },
-  openrouter: { name: 'OpenRouter',  baseURL: 'https://openrouter.ai/api/v1', modelId: 'meta-llama/llama-3.1-8b-instruct', hint: '需要 OpenRouter API Key（可聚合多家模型）' },
-  ollama:     { name: 'Ollama',      baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:9b', hint: '本地 Ollama，无需 Key' },
-  vllm:       { name: 'vLLM',        baseURL: 'http://127.0.0.1:8085/v1', modelId: '', hint: '本地 vLLM，无需 Key' },
-  llamacpp:   { name: 'llama.cpp',   baseURL: 'http://127.0.0.1:8080/v1', modelId: '', hint: '本地 llama.cpp，无需 Key' },
-  custom:     { name: '',            baseURL: '', modelId: '', hint: '自定义 OpenAI 兼容端点' },
+  deepseek:   { nameKey: 'model.presetDeepseek',   baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat', hintKey: 'model.hintDeepseek' },
+  zhipu:      { nameKey: 'model.presetZhipu',      baseURL: 'https://open.bigmodel.cn/api/paas/v4', modelId: 'glm-4-flash', hintKey: 'model.hintZhipu' },
+  openai:     { nameKey: 'model.presetOpenai',     baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o-mini', hintKey: 'model.hintOpenai' },
+  anthropic:  { nameKey: 'model.presetAnthropic',  baseURL: 'https://api.anthropic.com/v1', modelId: 'claude-sonnet-4-20250514', hintKey: 'model.hintAnthropic' },
+  moonshot:   { nameKey: 'model.presetMoonshot',   baseURL: 'https://api.moonshot.cn/v1', modelId: 'moonshot-v1-8k', hintKey: 'model.hintMoonshot' },
+  doubao:     { nameKey: 'model.presetDoubao',     baseURL: 'https://ark.cn-beijing.volces.com/api/v3', modelId: 'doubao-lite-4k', hintKey: 'model.hintDoubao' },
+  qwen:       { nameKey: 'model.presetQwen',       baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelId: 'qwen-plus', hintKey: 'model.hintQwen' },
+  openrouter: { nameKey: 'model.presetOpenrouter', baseURL: 'https://openrouter.ai/api/v1', modelId: 'meta-llama/llama-3.1-8b-instruct', hintKey: 'model.hintOpenrouter' },
+  ollama:     { nameKey: 'model.presetOllama',     baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:9b', hintKey: 'model.hintOllama' },
+  vllm:       { nameKey: 'model.presetVllm',       baseURL: 'http://127.0.0.1:8085/v1', modelId: '', hintKey: 'model.hintVllm' },
+  llamacpp:   { nameKey: 'model.presetLlamacpp',   baseURL: 'http://127.0.0.1:8080/v1', modelId: '', hintKey: 'model.hintLlamacpp' },
+  custom:     { nameKey: 'model.presetCustom',     baseURL: '', modelId: '', hintKey: 'model.hintCustom' },
 };
 
 function initModelPresets() {
@@ -670,16 +720,16 @@ function initModelPresets() {
       const key = btn.dataset.preset;
       const p = MODEL_PRESETS[key];
       if (!p) return;
-      // 打开编辑弹窗并预填
+      // 打开编辑弹窗并预填（name/hint 经 t() 解析为当前语言）
       openModelEdit(-1);
       setTimeout(() => {
-        const n = $('#me-name'); if (n && p.name) n.value = p.name;
+        const n = $('#me-name'); if (n && p.nameKey) n.value = t(p.nameKey);
         const b = $('#me-base'); if (b && p.baseURL) b.value = p.baseURL;
         const mid = $('#me-modelId'); if (mid && p.modelId) mid.value = p.modelId;
         const key2 = $('#me-key'); if (key2) key2.value = '';
-        if (p.hint) {
+        if (p.hintKey) {
           const hint = $('#me-hint');
-          if (hint) hint.textContent = p.hint;
+          if (hint) hint.textContent = t(p.hintKey);
         }
       }, 100);
     };
