@@ -1655,4 +1655,9 @@ export function registerDocumentCreateTools(registry, workspaceGuard) {
       };
     },
   });
+
+  // 同时注册 modify_word_doc（GEN-13），使三条链路（CLI/GUI/子任务）都能调用
+  // 修改现有 Word 文档的能力。此前 registerModifyWordTools 定义了但从未被接线，
+  // 导致 AgentLoop 中模型看不到该工具，只能退而用 python 脚本改 docx。
+  registerModifyWordTools(registry, ws);
 }
