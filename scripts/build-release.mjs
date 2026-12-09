@@ -107,6 +107,13 @@ for (const d of APP_DIRS) {
 }
 fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(appDir, 'package.json'));
 
+// 复制 npm 依赖（docx/exceljs/pptxgenjs 等文档生成库）
+const nmSrc = path.join(repoRoot, 'node_modules');
+if (fs.existsSync(nmSrc)) {
+  copyDir(nmSrc, path.join(appDir, 'node_modules'));
+  step('  已复制 node_modules/（文档生成依赖）');
+}
+
 //
 // 之前发行包只带 Node 运行时的 MIT 许可证（runtime/node/LICENSE），产品自身的
 // Apache-2.0 LICENSE 没进包。开源发行包不带产品许可证 = 用户拿到代码却不知其许可条款，
@@ -174,8 +181,16 @@ fs.writeFileSync(
     `- SHA256: ${nodeSha}`,
     '- License text: runtime/node/LICENSE',
     '',
-    'No other third-party runtime, library or service is bundled.',
-    'The Feather application code itself has zero npm dependencies.',
+    '## Document generation libraries',
+    '',
+    'The following npm packages are bundled for document creation:',
+    '',
+    '- docx (MIT) — Word .docx generation',
+    '- exceljs (MIT) — Excel .xlsx generation',
+    '- pptxgenjs (MIT) — PowerPoint .pptx generation',
+    '',
+    'These are loaded on-demand when create_document is called with Office formats.',
+    'They are not required for text/code/Markdown/HTML operations.',
     '',
     '## Note on the model service',
     '',
@@ -336,7 +351,8 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
     files: stats.files,
     bytes: stats.bytes,
     verification: verify,
-    zeroNpmDependencies: true,
+    zeroNpmDependencies: false,
+    npmDependencies: ['docx', 'exceljs', 'pptxgenjs'],
     requiresInstall: false,
   };
   fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');

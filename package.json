@@ -18,6 +18,10 @@
     "probe": "node scripts/probe-model.mjs",
     "accept": "node scripts/acceptance.mjs"
   },
-  "dependencies": {},
+  "dependencies": {
+    "docx": "^9.16.2",
+    "exceljs": "^4.4.0",
+    "pptxgenjs": "^4.0.1"
+  },
   "private": true
 }
