@@ -55,9 +55,9 @@ function makeProject(name, files) {
   return projDir;
 }
 
-test('T01 单文件移入回收站', () => {
+test('T01 单文件移入回收站', async () => {
   const proj = makeProject('t01', { 'src/app.mjs': 'console.log("hello")' });
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: path.join(proj, 'src/app.mjs'),
     contextType: 'project',
@@ -76,13 +76,13 @@ test('T01 单文件移入回收站', () => {
   assert.ok(fs.existsSync(path.join(operationDir, 'metadata.json')));
 });
 
-test('T02 目录移入回收站（保留子结构）', () => {
+test('T02 目录移入回收站（保留子结构）', async () => {
   const proj = makeProject('t02', {
     'src/index.mjs': 'export 1',
     'src/utils/helper.mjs': 'export 2',
     'src/utils/deep/leaf.mjs': 'export 3',
   });
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: path.join(proj, 'src'),
     contextType: 'project',
@@ -99,7 +99,7 @@ test('T02 目录移入回收站（保留子结构）', () => {
   assert.strictEqual(result.filesMoved, 3);
 });
 
-test('T03 多文件批量移动', () => {
+test('T03 多文件批量移动', async () => {
   const proj = makeProject('t03', {
     'a.txt': 'A',
     'b.txt': 'B',
@@ -107,7 +107,7 @@ test('T03 多文件批量移动', () => {
   });
   let allOk = true;
   for (const f of ['a.txt', 'b.txt', 'c.txt']) {
-    const r = moveToTrash({
+    const r = await moveToTrash({
       projectRoot: proj,
       sourcePath: path.join(proj, f),
       contextType: 'project',
@@ -122,15 +122,15 @@ test('T03 多文件批量移动', () => {
   }
 });
 
-test('T04 同名文件重复删除（operation-id 隔离）', () => {
+test('T04 同名文件重复删除（operation-id 隔离）', async () => {
   const proj = makeProject('t04', {});
   // 第一次删除
   fs.writeFileSync(path.join(proj, 'dup.txt'), 'first');
-  const r1 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dup.txt') });
+  const r1 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dup.txt') });
   assert.strictEqual(r1.success, true);
   // 第二次删除同名文件
   fs.writeFileSync(path.join(proj, 'dup.txt'), 'second');
-  const r2 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dup.txt') });
+  const r2 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dup.txt') });
   assert.strictEqual(r2.success, true);
   // 两个 operation-id 不同
   assert.notStrictEqual(r1.operationId, r2.operationId);
@@ -139,34 +139,34 @@ test('T04 同名文件重复删除（operation-id 隔离）', () => {
   assert.strictEqual(fs.readFileSync(r2.trashPath, 'utf8'), 'second');
 });
 
-test('T05 不同项目隔离', () => {
+test('T05 不同项目隔离', async () => {
   const proj1 = makeProject('t05-p1', { 'f1.txt': 'P1' });
   const proj2 = makeProject('t05-p2', { 'f2.txt': 'P2' });
-  const r1 = moveToTrash({ projectRoot: proj1, sourcePath: path.join(proj1, 'f1.txt'), contextId: 'proj1' });
-  const r2 = moveToTrash({ projectRoot: proj2, sourcePath: path.join(proj2, 'f2.txt'), contextId: 'proj2' });
+  const r1 = await moveToTrash({ projectRoot: proj1, sourcePath: path.join(proj1, 'f1.txt'), contextId: 'proj1' });
+  const r2 = await moveToTrash({ projectRoot: proj2, sourcePath: path.join(proj2, 'f2.txt'), contextId: 'proj2' });
   // 各自在自己的回收站
   assert.ok(r1.trashPath.startsWith(proj1));
   assert.ok(r2.trashPath.startsWith(proj2));
 });
 
-test('T06 不同对话隔离', () => {
+test('T06 不同对话隔离', async () => {
   const proj = makeProject('t06', {
     'conv-a.txt': 'A',
     'conv-b.txt': 'B',
   });
-  const r1 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conv-a.txt'), contextType: 'conversation', contextId: 'conv-1' });
-  const r2 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conv-b.txt'), contextType: 'conversation', contextId: 'conv-2' });
+  const r1 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conv-a.txt'), contextType: 'conversation', contextId: 'conv-1' });
+  const r2 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conv-b.txt'), contextType: 'conversation', contextId: 'conv-2' });
   assert.ok(r1.trashPath.includes(path.join('conversations', 'conv-1')));
   assert.ok(r2.trashPath.includes(path.join('conversations', 'conv-2')));
 });
 
-test('T07 原始目录结构保留', () => {
+test('T07 原始目录结构保留', async () => {
   const proj = makeProject('t07', {
     'src/components/Button.jsx': 'btn',
     'src/components/Input.jsx': 'inp',
     'src/pages/Home.jsx': 'home',
   });
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: path.join(proj, 'src'),
     contextType: 'project',
@@ -180,12 +180,12 @@ test('T07 原始目录结构保留', () => {
   assert.ok(fs.existsSync(path.join(result.trashPath, 'pages/Home.jsx')));
 });
 
-test('T08 路径穿越防护（源在项目外）', () => {
+test('T08 路径穿越防护（源在项目外）', async () => {
   const proj = makeProject('t08', {});
   // 创建一个项目外的文件
   const outsideFile = path.join(tmpRoot, 'outside-t08.txt');
   fs.writeFileSync(outsideFile, 'outside');
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: outsideFile, // 项目外
     contextType: 'project',
@@ -196,11 +196,11 @@ test('T08 路径穿越防护（源在项目外）', () => {
   assert.ok(fs.existsSync(outsideFile));
 });
 
-test('T09 拒绝删除回收站本身', () => {
+test('T09 拒绝删除回收站本身', async () => {
   const proj = makeProject('t09', {});
   const trashRoot = path.join(proj, getTrashDirName());
   fs.mkdirSync(trashRoot, { recursive: true });
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: trashRoot,
     contextType: 'project',
@@ -211,9 +211,9 @@ test('T09 拒绝删除回收站本身', () => {
   assert.ok(fs.existsSync(trashRoot));
 });
 
-test('T10 源文件不存在', () => {
+test('T10 源文件不存在', async () => {
   const proj = makeProject('t10', {});
-  const result = moveToTrash({
+  const result = await moveToTrash({
     projectRoot: proj,
     sourcePath: path.join(proj, 'nonexistent.txt'),
     contextType: 'project',
@@ -222,53 +222,53 @@ test('T10 源文件不存在', () => {
   assert.ok(result.error.includes('不存在'));
 });
 
-test('T11 恢复单文件', () => {
+test('T11 恢复单文件', async () => {
   const proj = makeProject('t11', { 'restorable.txt': 'content11' });
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'restorable.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'restorable.txt') });
   assert.strictEqual(del.success, true);
 
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.strictEqual(res.success, true);
   assert.ok(fs.existsSync(path.join(proj, 'restorable.txt')));
   assert.strictEqual(fs.readFileSync(path.join(proj, 'restorable.txt'), 'utf8'), 'content11');
 });
 
-test('T12 恢复目录', () => {
+test('T12 恢复目录', async () => {
   const proj = makeProject('t12', {
     'dir/inner.txt': 'inner',
     'dir/sub/leaf.txt': 'leaf',
   });
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dir') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'dir') });
   assert.strictEqual(del.success, true);
 
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.strictEqual(res.success, true);
   assert.ok(fs.existsSync(path.join(proj, 'dir/inner.txt')));
   assert.strictEqual(fs.readFileSync(path.join(proj, 'dir/inner.txt'), 'utf8'), 'inner');
   assert.ok(fs.existsSync(path.join(proj, 'dir/sub/leaf.txt')));
 });
 
-test('T13 恢复路径冲突（目标已存在）', () => {
+test('T13 恢复路径冲突（目标已存在）', async () => {
   const proj = makeProject('t13', { 'conflict.txt': 'original' });
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conflict.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'conflict.txt') });
   assert.strictEqual(del.success, true);
 
   // 在原始位置创建同名文件
   fs.writeFileSync(path.join(proj, 'conflict.txt'), 'new-content');
 
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.strictEqual(res.success, false);
   assert.strictEqual(res.conflict, true);
   // 原有文件未被覆盖
   assert.strictEqual(fs.readFileSync(path.join(proj, 'conflict.txt'), 'utf8'), 'new-content');
 });
 
-test('T14 恢复到其他位置', () => {
+test('T14 恢复到其他位置', async () => {
   const proj = makeProject('t14', { 'move.txt': 'to-be-moved' });
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'move.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'move.txt') });
   assert.strictEqual(del.success, true);
 
-  const res = restoreTrash({
+  const res = await restoreTrash({
     projectRoot: proj,
     operationId: del.operationId,
     restoreTo: path.join(proj, 'restored-other.txt'),
@@ -278,21 +278,21 @@ test('T14 恢复到其他位置', () => {
   assert.strictEqual(fs.readFileSync(path.join(proj, 'restored-other.txt'), 'utf8'), 'to-be-moved');
 });
 
-test('T15 恢复已恢复过的文件（拒绝重复恢复）', () => {
+test('T15 恢复已恢复过的文件（拒绝重复恢复）', async () => {
   const proj = makeProject('t15', { 'once.txt': 'once' });
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'once.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'once.txt') });
   assert.strictEqual(del.success, true);
 
-  const res1 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res1 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.strictEqual(res1.success, true);
 
   // 再次恢复同一 operation
-  const res2 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res2 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.strictEqual(res2.success, false);
   assert.ok(res2.error.includes('恢复'), `error should mention 恢复, got: ${res2.error}`);
 });
 
-test('T16 listTrash 全量查看', () => {
+test('T16 listTrash 全量查看', async () => {
   const proj = makeProject('t16', {
     'l1.txt': '1',
     'l2.txt': '2',
@@ -307,7 +307,7 @@ test('T16 listTrash 全量查看', () => {
   assert.ok(result.totalBytes > 0);
 });
 
-test('T17 listTrash 按项目过滤', () => {
+test('T17 listTrash 按项目过滤', async () => {
   const proj = makeProject('t17', {
     'p.txt': 'P',
     'c.txt': 'C',
@@ -320,7 +320,7 @@ test('T17 listTrash 按项目过滤', () => {
   assert.strictEqual(convsOnly.entries.length, 1);
 });
 
-test('T18 listTrash 按对话过滤', () => {
+test('T18 listTrash 按对话过滤', async () => {
   const proj = makeProject('t18', {
     'cv.txt': 'CV',
   });
@@ -330,7 +330,7 @@ test('T18 listTrash 按对话过滤', () => {
   assert.strictEqual(result.entries[0].contextType, 'conversation');
 });
 
-test('T19 空回收站', () => {
+test('T19 空回收站', async () => {
   const proj = makeProject('t19', {});
   const result = listTrash(proj);
   assert.strictEqual(result.success, true);
@@ -338,7 +338,7 @@ test('T19 空回收站', () => {
   assert.strictEqual(result.totalBytes, 0);
 });
 
-test('T20 Git 兼容（.git/info/exclude）', () => {
+test('T20 Git 兼容（.git/info/exclude）', async () => {
   const proj = makeProject('t20', {});
   // 模拟 Git 仓库
   const gitDir = path.join(proj, '.git');

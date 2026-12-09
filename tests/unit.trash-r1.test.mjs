@@ -249,7 +249,7 @@ test('F01: delete_file → list_trash → restore_file 完整流程', async () =
   fs.writeFileSync(path.join(proj, 'test.txt'), 'hello world');
 
   // 1. 删除
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'test.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'test.txt') });
   assert.ok(del.success, '删除应成功');
   assert.ok(!fs.existsSync(path.join(proj, 'test.txt')), '源文件应不存在');
 
@@ -259,7 +259,7 @@ test('F01: delete_file → list_trash → restore_file 完整流程', async () =
   assert.ok(list.entries[0].sourcePath.includes('test.txt'), '应记录原始路径');
 
   // 3. 恢复
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(res.success, '恢复应成功');
   assert.ok(fs.existsSync(path.join(proj, 'test.txt')), '文件应恢复');
   assert.strictEqual(fs.readFileSync(path.join(proj, 'test.txt'), 'utf8'), 'hello world', '内容应完整');
@@ -271,11 +271,11 @@ test('F02: 目录删除 → 恢复完整目录结构', async () => {
   fs.writeFileSync(path.join(proj, 'mydir/a.txt'), 'A');
   fs.writeFileSync(path.join(proj, 'mydir/sub/b.txt'), 'B');
 
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'mydir') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'mydir') });
   assert.ok(del.success);
   assert.ok(!fs.existsSync(path.join(proj, 'mydir')));
 
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(res.success);
   assert.ok(fs.existsSync(path.join(proj, 'mydir/a.txt')));
   assert.ok(fs.existsSync(path.join(proj, 'mydir/sub/b.txt')));
@@ -286,18 +286,18 @@ test('F03: 同名文件连续删除不覆盖', async () => {
   const proj = fs.mkdtempSync(path.join(tmpRoot, 'f03-'));
   fs.writeFileSync(path.join(proj, 'f.txt'), 'v1');
 
-  const del1 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del1 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del1.success);
 
   // 重新创建同名文件
   fs.writeFileSync(path.join(proj, 'f.txt'), 'v2');
-  const del2 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del2 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del2.success);
   assert.notEqual(del1.operationId, del2.operationId, '两个 operation 应不同');
 
   // 恢复两个
-  const res1 = restoreTrash({ projectRoot: proj, operationId: del1.operationId, restoreTo: path.join(proj, 'f1.txt') });
-  const res2 = restoreTrash({ projectRoot: proj, operationId: del2.operationId, restoreTo: path.join(proj, 'f2.txt') });
+  const res1 = await restoreTrash({ projectRoot: proj, operationId: del1.operationId, restoreTo: path.join(proj, 'f1.txt') });
+  const res2 = await restoreTrash({ projectRoot: proj, operationId: del2.operationId, restoreTo: path.join(proj, 'f2.txt') });
   assert.ok(res1.success && res2.success);
   assert.strictEqual(fs.readFileSync(path.join(proj, 'f1.txt'), 'utf8'), 'v1');
   assert.strictEqual(fs.readFileSync(path.join(proj, 'f2.txt'), 'utf8'), 'v2');

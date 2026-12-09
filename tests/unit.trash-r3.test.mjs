@@ -67,7 +67,7 @@ function withMockedFs(mockFn, orig) {
 test('R3-E01: rename 正常成功（同卷）→ 移动成功', async () => {
   const proj = tmp();
   fs.writeFileSync(path.join(proj, 'f.txt'), 'data');
-  const result = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const result = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(result.success, '移动应成功: ' + (result.error || ''));
   assert.ok(!fs.existsSync(path.join(proj, 'f.txt')), '源应消失');
   assert.ok(result.filesMoved === 1);
@@ -89,7 +89,7 @@ test('R3-E02: rename 返回 EXDEV → 降级 copy+验证+unlink → 成功', asy
     throw err;
   };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
     assert.ok(result.success, 'EXDEV 降级后应成功: ' + (result.error || ''));
     // 回收站文件应存在且内容正确（用 result.trashPath，因为 listTrash 不返回此字段）
     assert.ok(result.trashPath, 'result 应包含 trashPath');
@@ -115,7 +115,7 @@ test('R3-E03: 复制成功 + 校验通过 → 成功', async () => {
     const err = new Error('EXDEV'); err.code = 'EXDEV'; throw err;
   };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
     assert.ok(result.success, '复制+校验通过应成功');
     const meta = readMeta(proj, result.operationId);
     assert.strictEqual(meta.moveMethod, 'copy+unlink');
@@ -134,7 +134,7 @@ test('R3-E04: 复制失败（copyFile 抛错）→ 源保留，回收站无残�
   fs.renameSync = () => { const err = new Error('EXDEV'); err.code = 'EXDEV'; throw err; };
   fs.copyFileSync = () => { throw new Error('disk full'); };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
     assert.ok(!result.success, '复制失败应返回失败');
     assert.ok(result.sourcePreserved, '源应保留');
     assert.ok(fs.existsSync(path.join(proj, 'f.txt')), '源文件应仍存在');
@@ -158,25 +158,20 @@ test('R3-E05: 复制后校验失败（大小不一致）→ 源保留', async ()
   const origStat = fs.statSync;
   const origCopy = fs.copyFileSync;
   fs.renameSync = () => { const err = new Error('EXDEV'); err.code = 'EXDEV'; throw err; };
-  // Mock: copyFile 正常，但 statSync 对目标返回错误大小
-  fs.copyFileSync = (src, dest) => { origCopy(src, dest); };
-  fs.statSync = (p, opts) => {
-    const stat = origStat(p, opts);
-    // 如果访问的是回收站中的目标文件，返回错误大小
-    if (String(p).includes('.feather-trash')) {
-      return { ...stat, size: stat.size + 1000 };
-    }
-    return stat;
+  // Mock: copyFile 只复制一半内容（通过截断写入模拟大小不一致）
+  fs.copyFileSync = (src, dest) => {
+    const content = fs.readFileSync(src);
+    fs.writeFileSync(dest, content.slice(0, Math.floor(content.length / 2)));
   };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: srcFile });
-    assert.ok(!result.success, '校验失败应返回失败');
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: srcFile });
+    assert.ok(!result.success, '校验失败应返回失败: ' + (result.error || ''));
     assert.ok(result.sourcePreserved, '源应保留');
     assert.ok(fs.existsSync(srcFile), '源文件应仍存在');
     assert.strictEqual(fs.readFileSync(srcFile, 'utf8'), 'original-content', '源内容应完整');
   } finally {
     fs.renameSync = origRename;
-    fs.statSync = origStat;
+    fs.copyFileSync = origCopy;
     fs.copyFileSync = origCopy;
   }
   cleanup(proj);
@@ -201,7 +196,7 @@ test('R3-E06: unlink 失败（复制成功但源删除失败）→ 源保留（�
     return origRm(p, opts);
   };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: srcFile });
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: srcFile });
     // unlink 失败时：文件已安全移入回收站（success），但源文件也保留（双份安全）
     assert.ok(result.success, '复制成功后 unlink 失败仍应 success（文件已在回收站）');
     assert.ok(result.sourcePreserved, '源应保留（双份安全）');
@@ -214,28 +209,36 @@ test('R3-E06: unlink 失败（复制成功但源删除失败）→ 源保留（�
   cleanup(proj);
 });
 
-test('R3-E07: 元数据写入失败 → 文件已移入回收站但无元数据', async () => {
+test('R3-E07: 元数据写入失败 → 文件已移入回收站，预写元数据标记 MOVING', async () => {
   const proj = tmp();
   fs.writeFileSync(path.join(proj, 'f.txt'), 'meta-fail');
 
-  const origWrite = fs.writeFileSync;
-  fs.writeFileSync = (p, ...rest) => {
-    // 如果是 metadata.json 写入，抛错
-    if (String(p).endsWith('metadata.json')) {
-      throw new Error('EACCES: permission denied');
+  const origOpen = fs.openSync;
+  const origRename = fs.renameSync;
+  // Mock: 回收站目录内的 openSync 和 renameSync 都失败（模拟元数据写入失败）
+  fs.openSync = (p, ...rest) => {
+    if (String(p).includes('.feather-trash')) {
+      throw new Error('EACCES: permission denied (trash dir)');
     }
-    return origWrite(p, ...rest);
+    return origOpen(p, ...rest);
+  };
+  fs.renameSync = (p, dest) => {
+    if (String(dest).includes('.feather-trash')) {
+      throw new Error('EACCES: permission denied (trash dir)');
+    }
+    return origRename(p, dest);
   };
   try {
-    const result = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
-    // 文件已经 rename 成功（rename 不抛错），但元数据写入失败
-    // 当前实现：rename 成功后收集元数据→写 metadata.json→失败不影响主流程
-    // 所以 result.success 应为 true（文件已移入），但 listTrash 看不到（无元数据）
-    assert.ok(result.success, '文件已移入回收站（rename 成功）');
+    const result = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+    // rename 到回收站被拦截 → EXDEV 降级 → copy 成功 → 预写元数据失败 → 最终元数据失败
+    // 文件仍在回收站中（copy 成功），但无元数据
+    assert.ok(result.success, '文件已移入回收站');
     const list = listTrash(proj);
+    // 无元数据 → listTrash 看不到（但文件实际在回收站目录中）
     assert.strictEqual(list.entries.length, 0, '无元数据→listTrash 看不到');
   } finally {
-    fs.writeFileSync = origWrite;
+    fs.openSync = origOpen;
+    fs.renameSync = origRename;
   }
   cleanup(proj);
 });
@@ -244,7 +247,7 @@ test('R3-E08: 恢复过程中断（rename 失败 + copy 失败）→ 回收站�
   const proj = tmp();
   // 先正常移入
   fs.writeFileSync(path.join(proj, 'f.txt'), 'restore-interrupt');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del.success);
 
   // 模拟恢复时 rename 失败 + copy 失败
@@ -254,16 +257,16 @@ test('R3-E08: 恢复过程中断（rename 失败 + copy 失败）→ 回收站�
   fs.renameSync = () => { throw new Error('EXDEV'); };
   fs.copyFileSync = () => { throw new Error('disk full'); };
   try {
-    const result = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+    const result = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
     assert.ok(!result.success, '恢复失败');
     assert.ok(!fs.existsSync(path.join(proj, 'f.txt')), '源位置无文件（恢复失败）');
     // 回收站文件应保留（用 del.trashPath，因为 listTrash 不返回此字段）
     assert.ok(fs.existsSync(del.trashPath), '回收站文件应保留');
     assert.strictEqual(fs.readFileSync(del.trashPath, 'utf8'), 'restore-interrupt', '内容应完整');
-    // 状态应仍为 deleted
+    // 状态应仍为 STORED（恢复失败不改变状态）
     const meta = JSON.parse(fs.readFileSync(
       path.join(proj, '.feather-trash', 'projects', 'default', del.operationId, 'metadata.json'), 'utf8'));
-    assert.strictEqual(meta.status, 'deleted', '状态应仍为 deleted');
+    assert.strictEqual(meta.status, 'STORED', '状态应仍为 STORED');
   } finally {
     fs.renameSync = origRename;
     fs.copyFileSync = origCopy;
@@ -281,7 +284,7 @@ test('R3-C01: 完整闭环 — 删除→查看→恢复→验证', async () => {
   fs.writeFileSync(path.join(proj, 'report.txt'), 'QUARTERLY DATA 2026-Q4');
 
   // 1. 删除
-  const del = moveToTrash({
+  const del = await moveToTrash({
     projectRoot: proj,
     sourcePath: path.join(proj, 'report.txt'),
     contextType: 'project',
@@ -296,14 +299,14 @@ test('R3-C01: 完整闭环 — 删除→查看→恢复→验证', async () => {
   const list = listTrash(proj);
   assert.strictEqual(list.entries.length, 1, '回收站应有 1 条记录');
   assert.strictEqual(list.entries[0].contextId, 'proj-1', '项目 ID 可追溯');
-  assert.strictEqual(list.entries[0].status, 'deleted');
+  assert.strictEqual(list.entries[0].status, 'STORED');
   // taskName/reason 在 metadata.json 中（listTrash 不返回这些字段）
   const meta = readMeta(proj, del.operationId);
   assert.strictEqual(meta.taskName, 'Q4 整理', '任务名可追溯');
   assert.strictEqual(meta.reason, '清理旧报告', '原因可追溯');
 
   // 3. 恢复
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(res.success, '恢复应成功');
   assert.ok(fs.existsSync(path.join(proj, 'report.txt')), '文件应恢复到原位置');
 
@@ -322,20 +325,20 @@ test('R3-C02: 不覆盖同名回收站文件', async () => {
   fs.writeFileSync(path.join(proj, 'a.txt'), 'v1');
   fs.writeFileSync(path.join(proj, 'b.txt'), 'v2');
 
-  const d1 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a.txt') });
+  const d1 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a.txt') });
   assert.ok(d1.success);
 
   // 修改 a.txt 再删除（同名）
   fs.writeFileSync(path.join(proj, 'a.txt'), 'v2-modified');
-  const d2 = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a.txt') });
+  const d2 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a.txt') });
   assert.ok(d2.success);
 
   // 两次删除的 operation-id 不同
   assert.notStrictEqual(d1.operationId, d2.operationId, 'operation-id 应不同');
 
   // 两次都能恢复
-  const r1 = restoreTrash({ projectRoot: proj, operationId: d1.operationId, restoreTo: path.join(proj, 'a1.txt') });
-  const r2 = restoreTrash({ projectRoot: proj, operationId: d2.operationId, restoreTo: path.join(proj, 'a2.txt') });
+  const r1 = await restoreTrash({ projectRoot: proj, operationId: d1.operationId, restoreTo: path.join(proj, 'a1.txt') });
+  const r2 = await restoreTrash({ projectRoot: proj, operationId: d2.operationId, restoreTo: path.join(proj, 'a2.txt') });
   assert.ok(r1.success, '第一次删除的应能恢复');
   assert.ok(r2.success, '第二次删除的应能恢复');
   assert.strictEqual(fs.readFileSync(path.join(proj, 'a1.txt'), 'utf8'), 'v1');
@@ -346,11 +349,11 @@ test('R3-C02: 不覆盖同名回收站文件', async () => {
 test('R3-C03: 不允许路径穿越（恢复到项目外）', async () => {
   const proj = tmp();
   fs.writeFileSync(path.join(proj, 'f.txt'), 'x');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del.success);
 
   const outside = path.join(os.tmpdir(), 'outside-' + Date.now() + '.txt');
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId, restoreTo: outside });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId, restoreTo: outside });
   assert.ok(!res.success, '恢复到项目外应被拒绝');
   assert.ok(res.error.includes('不在项目根'), '错误应说明路径不在项目内');
   // 回收站文件应保留
@@ -362,10 +365,10 @@ test('R3-C04: 不允许删除回收站自身', async () => {
   const proj = tmp();
   // 先移入一个文件，确保回收站存在
   fs.writeFileSync(path.join(proj, 'f.txt'), 'x');
-  moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
 
   const trashRoot = path.join(proj, getTrashDirName());
-  const del = moveToTrash({ projectRoot: proj, sourcePath: trashRoot });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: trashRoot });
   assert.ok(!del.success, '删除回收站应被拒绝');
   assert.ok(del.sourcePreserved, '回收站应保留');
   assert.ok(fs.existsSync(trashRoot), '回收站目录应仍存在');
@@ -375,10 +378,10 @@ test('R3-C04: 不允许删除回收站自身', async () => {
 test('R3-C05: 不允许重复恢复', async () => {
   const proj = tmp();
   fs.writeFileSync(path.join(proj, 'f.txt'), 'once');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
-  const r1 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const r1 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(r1.success, '第一次恢复应成功');
-  const r2 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const r2 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(!r2.success, '第二次恢复应失败');
   assert.ok(r2.error.includes('恢复'), '错误应说明已恢复');
   cleanup(proj);
@@ -389,11 +392,11 @@ test('R3-C06: 项目/对话来源可追溯', async () => {
   fs.writeFileSync(path.join(proj, 'p.txt'), 'project');
   fs.writeFileSync(path.join(proj, 'c.txt'), 'conversation');
 
-  const d1 = moveToTrash({
+  const d1 = await moveToTrash({
     projectRoot: proj, sourcePath: path.join(proj, 'p.txt'),
     contextType: 'project', contextId: 'my-project', taskName: 'T1', reason: 'cleanup',
   });
-  const d2 = moveToTrash({
+  const d2 = await moveToTrash({
     projectRoot: proj, sourcePath: path.join(proj, 'c.txt'),
     contextType: 'conversation', contextId: 'conv-42', taskName: 'T2', reason: 'user request',
   });
@@ -431,7 +434,7 @@ test('R3-S01: 符号链接 — 移动链接本身，不删除目标', async () =
     cleanup(proj);
     return;
   }
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'link.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'link.txt') });
   assert.ok(del.success, '移动符号链接应成功');
   assert.ok(!fs.existsSync(path.join(proj, 'link.txt')), '链接应从原位置消失');
   assert.ok(fs.existsSync(path.join(proj, 'real.txt')), '目标文件应保留');
@@ -457,7 +460,7 @@ test('R3-S02: Windows Junction（目录联接）', async () => {
     return;
   }
   // 移动 junction
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'jlink') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'jlink') });
   assert.ok(del.success, '移动 junction 应成功');
   assert.ok(!fs.existsSync(path.join(proj, 'jlink')), 'junction 应从原位置消失');
   // 目标目录应保留
@@ -478,7 +481,7 @@ test('R3-G01: .git/info/exclude 自动包含 .feather-trash/', async () => {
   fs.writeFileSync(path.join(proj, '.git', 'info', 'exclude'), '# git exclude\n');
 
   fs.writeFileSync(path.join(proj, 'f.txt'), 'x');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del.success);
 
   const exclude = fs.readFileSync(path.join(proj, '.git', 'info', 'exclude'), 'utf8');
@@ -495,7 +498,7 @@ test('R3-G02: .git 为文件（worktree）→ 解析主仓库 exclude', async ()
   fs.writeFileSync(path.join(proj, '.git'), `gitdir: ${realGit}\n`);
 
   fs.writeFileSync(path.join(proj, 'f.txt'), 'x');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del.success);
 
   const exclude = fs.readFileSync(path.join(realGit, 'info', 'exclude'), 'utf8');

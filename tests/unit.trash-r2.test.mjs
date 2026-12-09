@@ -144,7 +144,7 @@ test('T21: 符号链接 → 移动链接本身，不删除目标', async () => {
   fs.writeFileSync(path.join(proj, 'real.txt'), 'real content');
   try {
     fs.symlinkSync(path.join(proj, 'real.txt'), path.join(proj, 'link.txt'));
-    const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'link.txt') });
+    const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'link.txt') });
     assert.ok(del.success, '移动符号链接应成功');
     assert.ok(fs.existsSync(path.join(proj, 'real.txt')), '原始文件应保留（不跟随符号链接）');
     assert.ok(!fs.existsSync(path.join(proj, 'link.txt')), '符号链接应被移走');
@@ -158,10 +158,10 @@ test('T21: 符号链接 → 移动链接本身，不删除目标', async () => {
 test('T22: 重复恢复 → 第二次拒绝', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t22-'));
   fs.writeFileSync(path.join(proj, 'f.txt'), 'v1');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
-  const r1 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const r1 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(r1.success, '第一次恢复应成功');
-  const r2 = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const r2 = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(!r2.success, '第二次恢复应失败');
   assert.ok(r2.error.includes('恢复'), '错误应说明恢复相关');
   fs.rmSync(proj, { recursive: true, force: true });
@@ -170,17 +170,17 @@ test('T22: 重复恢复 → 第二次拒绝', async () => {
 test('T23: 冲突恢复 → 拒绝覆盖，回收站文件保留', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t23-'));
   fs.writeFileSync(path.join(proj, 'f.txt'), 'original');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   // 在原始位置创建同名文件
   fs.writeFileSync(path.join(proj, 'f.txt'), 'occupied');
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(!res.success, '冲突恢复应失败');
   assert.ok(res.conflict, '应标记冲突');
   assert.ok(fs.readFileSync(path.join(proj, 'f.txt'), 'utf8') === 'occupied', '原文件未被覆盖');
   // 回收站文件应保留
   const list = listTrash(proj);
   assert.ok(list.entries.length === 1, '回收站应有记录');
-  assert.strictEqual(list.entries[0].status, 'deleted', '状态仍为 deleted（未恢复）');
+  assert.strictEqual(list.entries[0].status, 'STORED', '状态仍为 STORED（未恢复）');
   fs.rmSync(proj, { recursive: true, force: true });
 });
 
@@ -199,7 +199,7 @@ test('T24: 损坏元数据 → listTrash 跳过，不影响正常条目', async 
     deletedAt: new Date().toISOString(), sourcePath: path.join(proj, 'g.txt'),
     trashPath: path.join(trashBase, 'op2', 'files', 'g.txt'),
     isDirectory: false, moveMethod: 'rename', totalBytes: 1,
-    files: [{ relPath: 'g.txt', size: 1, type: 'file' }], status: 'deleted',
+    files: [{ relPath: 'g.txt', size: 1, type: 'file' }], status: 'STORED',
   }));
   const list = listTrash(proj);
   assert.strictEqual(list.entries.length, 1, '应只返回正常条目（跳过损坏的）');
@@ -211,8 +211,8 @@ test('T25: 恢复到不存在的父目录 → 自动创建', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t25-'));
   fs.mkdirSync(path.join(proj, 'sub'), { recursive: true });
   fs.writeFileSync(path.join(proj, 'sub', 'f.txt'), 'x');
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'sub', 'f.txt') });
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId, restoreTo: path.join(proj, 'newdir', 'f.txt') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'sub', 'f.txt') });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId, restoreTo: path.join(proj, 'newdir', 'f.txt') });
   assert.ok(res.success, '恢复到新目录应成功');
   assert.ok(fs.existsSync(path.join(proj, 'newdir', 'f.txt')), '文件应存在于新目录');
   assert.strictEqual(fs.readFileSync(path.join(proj, 'newdir', 'f.txt'), 'utf8'), 'x', '内容完整');
@@ -226,11 +226,11 @@ test('T26: 目录递归移动保留层级 + 恢复', async () => {
   fs.writeFileSync(path.join(proj, 'a', 'b', 'mid.txt'), 'MID');
   fs.writeFileSync(path.join(proj, 'a', 'b', 'c', 'deep.txt'), 'DEEP');
 
-  const del = moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a') });
+  const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'a') });
   assert.ok(del.success);
   assert.ok(!fs.existsSync(path.join(proj, 'a')));
 
-  const res = restoreTrash({ projectRoot: proj, operationId: del.operationId });
+  const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(res.success);
   assert.strictEqual(fs.readFileSync(path.join(proj, 'a', 'top.txt'), 'utf8'), 'TOP');
   assert.strictEqual(fs.readFileSync(path.join(proj, 'a', 'b', 'mid.txt'), 'utf8'), 'MID');

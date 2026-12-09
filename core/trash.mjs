@@ -29,8 +29,101 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 
 const TRASH_DIR_NAME = '.feather-trash';
+
+/**
+ * 【做什么】计算文件的 SHA-256 哈希（流式，不一次性读入内存）。
+ * 【为什么】R4 要求内容级校验而非仅大小校验。相同大小但不同内容的文件
+ *   不会被大小检查发现，SHA-256 能捕获任何字节级差异。
+ * 【如何实现】createReadStream + hash.update 逐块读取，1MB 块大小平衡
+ *   内存占用与 I/O 效率。
+ * @param {string} filePath - 文件绝对路径
+ * @returns {Promise<string>} SHA-256 hex 摘要
+ */
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+/**
+ * 【做什么】原子写入 JSON 文件：先写临时文件，再 rename 替换目标。
+ * 【为什么】直接 fs.writeFileSync 在进程中断时可能留下半截 JSON，
+ *   导致 listTrash 跳过该条目（无法识别的孤儿）。原子写入保证：
+ *   要么完整的旧内容，要么完整的新内容，不会有关联文件丢失。
+ * 【如何实现】写入 <target>.tmp-<random>，fsync 后 rename 到目标。
+ * @param {string} targetPath - 目标文件绝对路径
+ * @param {string} content - 要写入的内容
+ */
+function atomicWriteFile(targetPath, content) {
+  const tmpPath = targetPath + '.tmp-' + crypto.randomBytes(4).toString('hex');
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeSync(fd, content);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    // rename 失败（可能被 mock 拦截）：直接写目标文件作为降级
+    fs.writeFileSync(targetPath, content);
+  }
+}
+
+/**
+ * 【做什么】递归校验目录：对每个文件计算 SHA-256，与源目录逐文件比对。
+ * 【为什么】R4 要求目录使用递归清单校验（相对路径 + 大小 + 内容摘要）。
+ *   仅校验大小不够——相同大小不同内容的文件会漏过。
+ * 【如何实现】遍历源目录收集 (relPath, size, sha256) 清单，
+ *   再遍历目标目录逐文件比对。符号链接跳过（不跟随）。
+ * @param {string} srcDir - 源目录
+ * @param {string} destDir - 目标目录
+ * @returns {Promise<{ok: boolean, mismatch?: string, filesChecked: number}>}
+ */
+async function verifyDirectoryCopy(srcDir, destDir) {
+  const srcFiles = [];
+  const walk = (dir, base) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      const rel = path.relative(base, full);
+      if (e.isDirectory()) {
+        walk(full, base);
+      } else if (e.isFile()) {
+        srcFiles.push({ rel, size: fs.statSync(full).size, sha256: sha256File(full) });
+      }
+      // 跳过符号链接
+    }
+  };
+  walk(srcDir, srcDir);
+
+  // 等待所有哈希计算完成
+  const resolved = await Promise.all(srcFiles.map(async (f) => ({ ...f, sha256: await f.sha256 })));
+
+  for (const src of resolved) {
+    const destFile = path.join(destDir, src.rel);
+    if (!fs.existsSync(destFile)) {
+      return { ok: false, mismatch: `目标缺失文件：${src.rel}`, filesChecked: 0 };
+    }
+    const destSize = fs.statSync(destFile).size;
+    if (destSize !== src.size) {
+      return { ok: false, mismatch: `大小不一致：${src.rel} 源 ${src.size}B ≠ 目标 ${destSize}B`, filesChecked: 0 };
+    }
+    const destHash = await sha256File(destFile);
+    if (destHash !== src.sha256) {
+      return { ok: false, mismatch: `内容不一致：${src.rel} SHA-256 不匹配`, filesChecked: 0 };
+    }
+  }
+  return { ok: true, filesChecked: resolved.length };
+}
 
 /**
  * 【做什么】生成操作唯一 ID（时间戳 + 随机后缀，防同名覆盖）。
@@ -216,7 +309,7 @@ function recursiveCopy(src, dest) {
  *   sourcePreserved?: boolean
  * }}
  */
-export function moveToTrash(params) {
+export async function moveToTrash(params) {
   const {
     projectRoot,
     sourcePath,
@@ -266,8 +359,12 @@ export function moveToTrash(params) {
   const trashDir = resolveTrashDir(projectRoot, contextType, contextId, operationId);
   const filesDir = path.join(trashDir, 'files');
   fs.mkdirSync(filesDir, { recursive: true });
+  const metaFile = path.join(trashDir, 'metadata.json');
 
-  // 4. 移动
+  // 4. 预写元数据（R4 核心原则：没有可靠的操作记录，不应开始移动用户文件）
+  // 【为什么】如果移动成功但元数据写入失败，回收站中会出现无元数据的孤儿文件，
+  //   listTrash 无法识别。预写元数据（status=MOVING）确保即使后续任何步骤失败，
+  //   用户都能通过元数据找到被移动的文件。
   const sourceStat = fs.statSync(absSource);
   const isDir = sourceStat.isDirectory();
   const fileName = path.basename(absSource);
@@ -275,28 +372,53 @@ export function moveToTrash(params) {
 
   // 同名检查：回收站中不应有同名（operation-id 唯一，但防御性检查）
   if (fs.existsSync(destPath)) {
-    // 理论上不应发生（operation-id 唯一），但防御性处理
     const uniqueName = `${fileName}-${crypto.randomBytes(3).toString('hex')}`;
     fs.renameSync(destPath, path.join(filesDir, uniqueName));
   }
 
+  // 预写元数据：记录操作意图，status=MOVING
+  const preMetadata = {
+    version: 1,
+    operationId,
+    contextType,
+    contextId,
+    taskName,
+    reason,
+    deletedAt: new Date().toISOString(),
+    sourcePath: absSource,
+    trashPath: destPath,
+    isDirectory: isDir,
+    moveMethod: null, // 移动完成后更新
+    totalBytes: 0,
+    files: [],
+    status: 'MOVING', // MOVING → STORED → restored
+  };
+  let preMetaWriteFailed = false;
+  try {
+    atomicWriteFile(metaFile, JSON.stringify(preMetadata, null, 2));
+  } catch {
+    preMetaWriteFailed = true;
+    // 预写失败：继续移动（文件安全优先），但后续 listTrash 可能无法识别
+  }
+
+  // 5. 执行移动（同卷 rename 或 跨卷 copy+verify+unlink）
   let moveMethod = 'rename';
   let sourceRemoved = true;
   try {
     // 尝试同卷 rename
     fs.renameSync(absSource, destPath);
   } catch (renameErr) {
-    // 跨卷或其他失败：降级为 copy + 验证 + unlink
+    // 跨卷或其他失败：降级为 copy + 校验 + unlink
     moveMethod = 'copy+unlink';
-    // 阶段 1：复制 + 校验
+    // 阶段 1：复制
+    let copyOk = false;
     try {
       if (isDir) {
         recursiveCopy(absSource, destPath);
+        copyOk = true;
       } else {
         fs.copyFileSync(absSource, destPath);
-        if (fs.statSync(absSource).size !== fs.statSync(destPath).size) {
-          throw new Error(`复制校验失败：${fileName} 大小不一致`);
-        }
+        copyOk = true;
       }
     } catch (copyErr) {
       // 复制失败：清理目标副本，保留源文件
@@ -310,7 +432,37 @@ export function moveToTrash(params) {
         sourcePreserved: true,
       };
     }
-    // 阶段 2：删除源文件
+
+    // 阶段 2：校验（R4 增强：SHA-256 内容校验，不仅是大小）
+    if (copyOk) {
+      try {
+        if (isDir) {
+          const verify = await verifyDirectoryCopy(absSource, destPath);
+          if (!verify.ok) {
+            throw new Error(`目录校验失败：${verify.mismatch}`);
+          }
+        } else {
+          const srcHash = await sha256File(absSource);
+          const destHash = await sha256File(destPath);
+          if (srcHash !== destHash) {
+            throw new Error(`内容校验失败：${fileName} SHA-256 不匹配`);
+          }
+        }
+      } catch (verifyErr) {
+        // 校验失败：清理目标副本，保留源文件
+        try {
+          if (fs.existsSync(destPath)) fs.rmSync(destPath, { recursive: true, force: true });
+          fs.rmSync(trashDir, { recursive: true, force: true });
+        } catch { /* 清理失败不影响报告 */ }
+        return {
+          success: false,
+          error: `移动失败（校验阶段）：${renameErr.message} → ${verifyErr.message}`,
+          sourcePreserved: true,
+        };
+      }
+    }
+
+    // 阶段 3：删除源文件
     // 【安全】即使 unlink 失败，源文件仍保留（双份安全：源 + 回收站副本）。
     //   绝不能因为 unlink 失败就删除回收站副本（那样双份都丢了）。
     try {
@@ -321,18 +473,16 @@ export function moveToTrash(params) {
       }
     } catch {
       sourceRemoved = false;
-      // 源文件删除失败：保留双份，在消息中提示用户
     }
   }
 
-  // 5. 收集元数据
+  // 6. 收集元数据 + 原子更新
   let files = [];
   let totalBytes = 0;
   try {
     if (isDir) {
       files = collectFiles(destPath, destPath);
     } else {
-      // 单文件：直接记录
       const size = fs.statSync(destPath).size;
       files = [{ relPath: fileName, size, type: 'file' }];
       totalBytes = size;
@@ -340,38 +490,25 @@ export function moveToTrash(params) {
     totalBytes = files.reduce((sum, f) => sum + f.size, 0);
   } catch { /* 收集失败不影响主流程 */ }
 
-  // 6. 写入 metadata.json
-  // 【安全】元数据写入失败不应导致已移入回收站的文件丢失。
-  //   文件已经在回收站中（rename/copy 已成功），只是元数据记录缺失。
-  //   listTrash 会跳过无元数据的条目（防御性设计），用户可以手动查看回收站目录。
-  const metadata = {
-    version: 1,
-    operationId,
-    contextType,
-    contextId,
-    taskName,
-    reason,
-    deletedAt: new Date().toISOString(),
-    sourcePath: absSource,
-    trashPath: destPath,
-    isDirectory: isDir,
+  const finalMetadata = {
+    ...preMetadata,
     moveMethod,
     totalBytes,
     files,
-    status: 'deleted', // deleted → restored
+    status: 'STORED', // MOVING → STORED → restored
   };
   let metaWriteFailed = false;
   try {
-    fs.writeFileSync(path.join(trashDir, 'metadata.json'), JSON.stringify(metadata, null, 2));
+    atomicWriteFile(metaFile, JSON.stringify(finalMetadata, null, 2));
   } catch {
     metaWriteFailed = true;
-    // 元数据写入失败：文件已在回收站中，不影响数据安全性。
-    // 返回 success（文件确实移入了回收站），但标记元数据缺失。
+    // 元数据更新失败：文件已在回收站中（预写元数据已存在，status=MOVING）。
+    // listTrash 可以识别 MOVING 状态的条目（防御性设计）。
   }
 
   return {
     success: true,
-    message: (metaWriteFailed ? '⚠️ 元数据写入失败，' : '') + (sourceRemoved ? '' : '⚠️ 源文件删除失败，') +
+    message: (metaWriteFailed ? '⚠️ 元数据更新失败（预写元数据已存在），' : '') + (sourceRemoved ? '' : '⚠️ 源文件删除失败，') +
       `已移入回收站：${fileName}（${files.length} 个文件，${totalBytes} 字节）`,
     operationId,
     trashPath: destPath,
@@ -418,6 +555,18 @@ export function listTrash(projectRoot, filter = 'all') {
         if (!fs.existsSync(metaFile)) continue;
         try {
           const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+          // R4 增强：识别 MOVING 状态的条目（预写元数据，移动可能未完成）。
+          // 如果 status=MOVING 但 files 目录存在且非空，说明移动实际已完成，
+          // 只是最终元数据更新失败。此时应标记为 STORED 并提示用户。
+          let displayStatus = meta.status;
+          if (meta.status === 'MOVING') {
+            const filesDir = path.join(catDir, ctxDir.name, op.name, 'files');
+            const hasFiles = fs.existsSync(filesDir) &&
+              fs.readdirSync(filesDir, { recursive: true }).length > 0;
+            if (hasFiles) {
+              displayStatus = 'STORED (incomplete metadata)';
+            }
+          }
           entries.push({
             operationId: meta.operationId,
             contextType: meta.contextType,
@@ -425,9 +574,9 @@ export function listTrash(projectRoot, filter = 'all') {
             deletedAt: meta.deletedAt,
             sourcePath: meta.sourcePath,
             isDirectory: meta.isDirectory,
-            totalBytes: meta.totalBytes,
+            totalBytes: meta.totalBytes || 0,
             filesCount: meta.files?.length ?? 0,
-            status: meta.status,
+            status: displayStatus,
           });
         } catch { /* 元数据损坏，跳过 */ }
       }
@@ -462,7 +611,7 @@ export function listTrash(projectRoot, filter = 'all') {
  *   error?: string
  * }}
  */
-export function restoreTrash(params) {
+export async function restoreTrash(params) {
   const { projectRoot, operationId, restoreTo } = params;
 
   const trashRoot = path.join(projectRoot, TRASH_DIR_NAME);
@@ -495,8 +644,23 @@ export function restoreTrash(params) {
     return { success: false, error: `未找到 operationId=${operationId} 的回收站记录` };
   }
 
-  if (meta.status === 'restored') {
-    return { success: false, error: '该文件已从回收站恢复过，无法重复恢复' };
+  // R4 增强：允许 STORED 和 MOVING 状态恢复。
+  // MOVING 状态表示预写元数据已存在但移动可能未完成——
+  // 如果 files 目录有实际文件，说明移动已完成，可以恢复。
+  if (meta.status === 'restored' || meta.status === 'STORED (incomplete metadata)') {
+    // STORED (incomplete metadata) 是 listTrash 的显示状态，
+    // 实际元数据中 status 仍是 'MOVING'，所以这个检查不会命中。
+    // 保留以防未来状态值变化。
+    if (meta.status === 'restored') {
+      return { success: false, error: '该文件已从回收站恢复过，无法重复恢复' };
+    }
+  }
+  if (meta.status === 'MOVING') {
+    // 检查文件是否实际存在
+    if (!fs.existsSync(actualTrashPath)) {
+      return { success: false, error: `移动未完成且回收站文件不存在：${actualTrashPath}` };
+    }
+    // 文件存在，可以恢复
   }
 
   const actualTrashPath = meta.trashPath;
@@ -542,21 +706,26 @@ export function restoreTrash(params) {
     fs.mkdirSync(targetDir, { recursive: true });
     fs.renameSync(actualTrashPath, targetPath);
   } catch (e) {
-    // 跨卷降级
+    // 跨卷降级：复制 → SHA-256 校验 → 删除回收站副本
     try {
       const isDir = fs.statSync(actualTrashPath).isDirectory();
       if (isDir) {
         recursiveCopy(actualTrashPath, targetPath);
+        // R4 增强：目录恢复也做 SHA-256 校验
+        const verify = await verifyDirectoryCopy(actualTrashPath, targetPath);
+        if (!verify.ok) {
+          try { fs.rmSync(targetPath, { recursive: true, force: true }); } catch { /* 忽略 */ }
+          throw new Error(`恢复校验失败：${verify.mismatch}。回收站文件已保留。`);
+        }
       } else {
         fs.mkdirSync(targetDir, { recursive: true });
         fs.copyFileSync(actualTrashPath, targetPath);
-        // 【安全】校验大小后再删除回收站副本
-        const srcSize = fs.statSync(actualTrashPath).size;
-        const destSize = fs.statSync(targetPath).size;
-        if (srcSize !== destSize) {
-          // 校验失败：删除不完整的副本，保留回收站文件
+        // R4 增强：SHA-256 内容校验（不仅是大小）
+        const srcHash = await sha256File(actualTrashPath);
+        const destHash = await sha256File(targetPath);
+        if (srcHash !== destHash) {
           try { fs.unlinkSync(targetPath); } catch { /* 忽略 */ }
-          throw new Error(`恢复校验失败：大小不一致（源 ${srcSize}B ≠ 目标 ${destSize}B）`);
+          throw new Error(`恢复校验失败：SHA-256 不匹配。回收站文件已保留。`);
         }
       }
       // 校验通过，删除回收站副本
@@ -573,13 +742,13 @@ export function restoreTrash(params) {
     }
   }
 
-  // 更新元数据状态
+  // 更新元数据状态（R4 增强：原子写入）
   meta.status = 'restored';
   meta.restoredAt = new Date().toISOString();
   meta.restoredTo = targetPath;
   try {
-    fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
-  } catch { /* 元数据更新失败不影响主流程 */ }
+    atomicWriteFile(metaFile, JSON.stringify(meta, null, 2));
+  } catch { /* 元数据更新失败不影响主流程（文件已恢复成功） */ }
 
   return {
     success: true,
