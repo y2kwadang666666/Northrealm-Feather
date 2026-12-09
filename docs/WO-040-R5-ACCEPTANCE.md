@@ -232,3 +232,28 @@ modify_word_doc 定义但从未接线的缺陷。
 - 修改后: **69 tests, 69 pass, 0 fail**
 
 ### P2 判定: PASS — 10 项审计全部通过，4 项新增测试全绿，2 项已知限制已记录
+
+---
+
+## P3: AgentLoop 综合工作验收（真实模型）
+
+**模型**: vLLM 8085 — `qwen38-27b-vllm-8093` (27B, 262K context)
+**配置**: FEATHER_BASE=http://127.0.0.1:8085/v1, FEATHER_MODEL=qwen38-27b-vllm-8093
+
+### 4 场景结果
+
+| 场景 | 内容 | 结果 | 状态 | 关键验证 |
+|------|------|------|------|---------|
+| A | 软件开发: 创建 calc.js + calc.test.js, 运行 node --test | **PASS** | COMPLETED | 2 个 JS 文件生成，测试通过 |
+| B | 办公文档: Word(report.docx) + Excel(data.xlsx 含原生柱状图) + PPT(slides.pptx) | **PASS** | COMPLETED | 3 个文件全部生成 |
+| C | 多附件综合: 读取 notes.md + budget.xlsx + spec.docx → 生成 report.docx | **PASS** | COMPLETED | 综合报告生成 |
+| D | 已有文档修改: 读取 original.docx → 修改文本 → 保存 modified.docx | **PASS** | COMPLETED | modified.docx 生成, 原文件完整 |
+
+### 验证要点
+
+- **A (软件开发)**: Agent 自主选择 write_file 工具创建 JS 文件，使用 terminal 工具运行 `node --test`，测试通过
+- **B (办公文档)**: Agent 自主选择 create_document 工具分别生成 DOCX/XLSX/PPTX，XLSX 含原生柱状图
+- **C (多附件综合)**: Agent 先 read_document 读取 3 个源文件，再 create_document 生成综合报告
+- **D (文档修改)**: Agent 先 read_document 读取原文，再 modify_word_doc 替换文本，原文件字节大小不变
+
+### P3 判定: 4/4 PASS — 真实模型 AgentLoop 综合工作能力验证通过
