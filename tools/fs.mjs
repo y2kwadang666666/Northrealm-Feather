@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ToolOutcome } from '../core/contracts.mjs';
 import { estimateText } from '../core/budget.mjs';
+import { moveToTrash, listTrash, restoreTrash, getTrashDirName, ensureGitExclude } from '../core/trash.mjs';
 
 const MAX_READ_BYTES = 256 * 1024;   // 单次读取上限
 const MAX_LIST_ENTRIES = 200;
@@ -273,7 +274,7 @@ export function searchFiles(args, ctx) {
   catch { re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); }
 
   const results = [];
-  const skipDirs = new Set(['.git', 'node_modules', '.feather', 'tmp']);
+  const skipDirs = new Set(['.git', 'node_modules', '.feather', 'tmp', getTrashDirName()]);
 
   const walk = (dir) => {
     if (results.length >= MAX_SEARCH_RESULTS) return;
@@ -643,5 +644,124 @@ export function registerFsTools(registry) {
     sideEffect: false,
     timeoutMs: 15000,
     handler: readAttachment,
+  });
+
+  // ── §NRF-WO-038 回收站工具 ──
+  // 【设计】灵羽删除文件 = 移动到 .feather-trash/，不永久删除。
+  // delete_file 是唯一的删除入口，所有删除操作都走回收站。
+  // list_trash 查看回收站内容，restore_file 恢复文件。
+  // 不提供清空回收站、永久删除、自动清理功能。
+
+  registry.register({
+    name: 'delete_file',
+    description:
+      '删除文件或目录（安全删除，移入回收站 .feather-trash/，不永久删除）。' +
+      '适用于清理临时文件、删除模型生成的文件、删除开发过程中的文件。' +
+      '删除后可用 list_trash 查看、restore_file 恢复。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对工作空间的文件或目录路径' },
+        reason: { type: 'string', description: '删除原因（可选，记录到回收站元数据）' },
+      },
+      required: ['path'],
+    },
+    sideEffect: true,
+    timeoutMs: 30000,
+    handler(args, ctx) {
+      const target = ctx.workspace.resolve(args.path);
+      ensureGitExclude(ctx.workspace.root);
+      const result = moveToTrash({
+        projectRoot: ctx.workspace.root,
+        sourcePath: target,
+        contextType: 'project',
+        contextId: 'default',
+        taskName: ctx.taskName || '',
+        reason: String(args.reason || ''),
+      });
+      if (result.success) {
+        return {
+          content: `✅ ${result.message}\n` +
+            `回收站路径：.feather-trash/projects/default/${result.operationId}/\n` +
+            `如需恢复，调用 restore_file 并传入 operation_id="${result.operationId}"`,
+        };
+      }
+      return {
+        content: `❌ 删除失败：${result.error}` +
+          (result.sourcePreserved ? '\n⚠️ 源文件已保留，未丢失。' : ''),
+      };
+    },
+  });
+
+  registry.register({
+    name: 'list_trash',
+    description:
+      '查看项目回收站（.feather-trash/）中的已删除文件和目录。' +
+      '按时间倒序显示，包含原始路径、删除时间、文件大小。',
+    parameters: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          enum: ['all', 'projects', 'conversations'],
+          description: '过滤类型（默认 all）',
+        },
+      },
+      required: [],
+    },
+    sideEffect: false,
+    timeoutMs: 15000,
+    handler(args, ctx) {
+      const result = listTrash(ctx.workspace.root, args.filter || 'all');
+      if (!result.entries.length) {
+        return { content: '回收站为空。' };
+      }
+      const lines = result.entries.map((e) => {
+        const type = e.isDirectory ? 'd' : 'f';
+        const sizeStr = e.totalBytes > 1024 * 1024
+          ? `${(e.totalBytes / 1024 / 1024).toFixed(1)}MB`
+          : e.totalBytes > 1024
+            ? `${(e.totalBytes / 1024).toFixed(1)}KB`
+            : `${e.totalBytes}B`;
+        return `[${type}] ${e.operationId}  ${e.deletedAt}  ${sizeStr}  ${e.filesCount}文件\n    原路径: ${e.sourcePath}`;
+      });
+      return {
+        content: `回收站共 ${result.entries.length} 项（${result.totalBytes} 字节）：\n\n${lines.join('\n')}`,
+      };
+    },
+  });
+
+  registry.register({
+    name: 'restore_file',
+    description:
+      '从回收站恢复已删除的文件或目录到原始位置。' +
+      '如果原始位置已存在同名文件，拒绝覆盖（需指定 restore_to 到其他路径）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        operation_id: { type: 'string', description: '回收站操作 ID（来自 list_trash 或 delete_file 返回）' },
+        restore_to: { type: 'string', description: '恢复到另一个路径（可选，原始位置冲突时使用）' },
+      },
+      required: ['operation_id'],
+    },
+    sideEffect: true,
+    timeoutMs: 30000,
+    handler(args, ctx) {
+      const result = restoreTrash({
+        projectRoot: ctx.workspace.root,
+        operationId: String(args.operation_id || ''),
+        restoreTo: args.restore_to ? ctx.workspace.resolve(args.restore_to) : undefined,
+      });
+      if (result.success) {
+        return { content: `✅ ${result.message}\n恢复路径：${result.restoredPath}` };
+      }
+      if (result.conflict) {
+        return {
+          content: `⚠️ 恢复冲突：${result.error}\n` +
+            `原始位置已存在同名文件。拒绝覆盖。请指定 restore_to 到其他路径。`,
+        };
+      }
+      return { content: `❌ 恢复失败：${result.error}` };
+    },
   });
 }

@@ -1295,6 +1295,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           batchSize: batchN,
  // §NRF-WO-015：本批预算只够展开前 N 个完整文件，其余只给"一行引用摘要"（真实读过、不伪造）
           referenceOnly: isReadOnly && !expandThis,
+ // §NRF-WO-038：Git 代理注入需要 config 对象（读取 proxy 字段）
+          configObj: config,
         });
 
  //

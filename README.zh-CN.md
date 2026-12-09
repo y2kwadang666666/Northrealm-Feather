@@ -445,10 +445,42 @@ $ feather run "用 my_tool 处理 report.csv"
 | `https://host:port` | TLS 代理 |
 | `socks5://host:port` | SOCKS5 代理（无认证或用户名密码） |
 
-**模型调用不走代理。** 模型始终直连本地 `baseURL`（如 `http://127.0.0.1:11434/v1`）。只有 `http_get` 工具读取代理配置。这是设计意图：模型本地运行，GitHub、API 文档或其他远程资源可通过代理访问。
+**模型调用不走代理。** 模型始终直连本地 `baseURL`（如 `http://127.0.0.1:11434/v1`）。只有 `http_get` 工具和 Git 命令读取代理配置。这是设计意图：模型本地运行，GitHub、API 文档或其他远程资源可通过代理访问。
+
+### Git 代理集成
+
+Git 命令（clone、fetch、pull、push）与 `http_get` 共享同一套代理配置。
+配置了 HTTP/HTTPS 代理时，灵羽向 Git 子进程注入 `GIT_HTTP_PROXY` 和
+`GIT_HTTPS_PROXY` 环境变量。不修改用户全局 Git 配置、Credential Manager
+或 SSH Agent。
+
+| 代理类型 | Git 支持 |
+|---|---|
+| `http://host:port` | 支持 — 注入 `GIT_HTTP_PROXY` |
+| `https://host:port` | 支持 — 注入 `GIT_HTTPS_PROXY` |
+| `socks5://host:port` | 不支持 — Git 原生不支持 SOCKS5，需手动配置 `git config http.proxy` 或使用 socks5http 桥接 |
+
+## 项目回收站（v0.6.2）
+
+灵羽**从不永久删除文件**。所有删除操作都是**移动到项目根目录的
+`.feather-trash/`**：
+
+- **安全删除**：`delete_file` 工具将文件/目录移入回收站，记录完整元数据
+  （原始路径、删除时间、文件列表、大小）。
+- **恢复**：`restore_file` 将文件恢复到原始位置。原始位置已被占用时
+  拒绝恢复（不覆盖）。
+- **浏览**：`list_trash` 按时间倒序显示所有已删除项。
+- **Git 安全**：`.feather-trash/` 自动通过 `.git/info/exclude` 排除出
+  Git 版本管理（本地排除，不提交，不影响其他开发者）。
+- **不自动清理**：灵羽不清空回收站、不按时间删除、不因空间不足清理。
+  文件何时永久消失，由用户决定。
+
+回收站保留原始目录结构和文件元数据。每次删除生成唯一操作 ID，
+同名文件不会互相覆盖。
 
 ## 路线图
 
+- **v0.6.2** — 项目回收站（安全删除 + 恢复）、Git 代理集成。
 - **v0.6.1** — Git 原生开发、`http_get` 工具、代理支持（HTTP/HTTPS/SOCKS5）。
 - **v0.6.0** — 扩展接口：通用工具扩展接口、开发者文档、参考示例。
 - Office 文档编辑作为第一个社区扩展案例（不进核心）。

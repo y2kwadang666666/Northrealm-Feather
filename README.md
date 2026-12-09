@@ -475,13 +475,47 @@ The `http_get` tool supports three proxy types, configurable in
 | `socks5://host:port` | SOCKS5 proxy (no-auth or username/password) |
 
 **Model calls are not proxied.** The model always connects to the local `baseURL`
-directly (e.g. `http://127.0.0.1:11434/v1`). Only the `http_get` tool reads the
-proxy setting. This is the intended design: the model runs locally, while GitHub,
-API documentation, or other remote resources can be reached through a proxy when
-the network requires it.
+directly (e.g. `http://127.0.0.1:11434/v1`). Only the `http_get` tool and Git
+commands read the proxy setting. This is the intended design: the model runs
+locally, while GitHub, API documentation, or other remote resources can be
+reached through a proxy when the network requires it.
+
+### Git proxy integration
+
+Git commands (clone, fetch, pull, push) share the same proxy configuration as
+`http_get`. When a proxy is configured (HTTP or HTTPS type), Feather injects
+`GIT_HTTP_PROXY` and `GIT_HTTPS_PROXY` into the Git subprocess environment.
+This does not modify the user's global Git configuration, Credential Manager,
+or SSH agent.
+
+| Proxy type | Git support |
+|---|---|
+| `http://host:port` | Yes — injected as `GIT_HTTP_PROXY` |
+| `https://host:port` | Yes — injected as `GIT_HTTPS_PROXY` |
+| `socks5://host:port` | No — Git does not natively support SOCKS5. Configure `git config http.proxy` manually or use a socks5http bridge |
+
+## Project Trash (v0.6.2)
+
+Feather never permanently deletes files. Every deletion is a **move to
+`.feather-trash/`** in the project root:
+
+- **Safe delete**: `delete_file` tool moves files/directories to the trash with
+  full metadata (original path, timestamp, file list, size).
+- **Restore**: `restore_file` puts files back to their original location.
+  If the original path is occupied, restoration is refused (no overwrite).
+- **Browse**: `list_trash` shows all trashed items sorted by time.
+- **Git-safe**: `.feather-trash/` is automatically excluded from Git via
+  `.git/info/exclude` (local, not committed, doesn't affect other developers).
+- **No auto-clean**: Feather never empties the trash, deletes by age, or
+  cleans up for space. The user decides when files are permanently removed.
+
+The trash preserves original directory structure and file metadata. Each
+deletion gets a unique operation ID, so duplicate filenames never overwrite
+each other.
 
 ## Roadmap
 
+- **v0.6.2** — Project trash (safe delete with restore), Git proxy integration.
 - **v0.6.1** — Git-native development, `http_get` tool, proxy support (HTTP/HTTPS/SOCKS5).
 - **v0.6.0** — Extension API: generic tool interface, developer documentation, reference examples.
 - Office document editing as the first community extension case (not in core).

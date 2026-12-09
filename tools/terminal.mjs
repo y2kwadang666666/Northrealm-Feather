@@ -18,10 +18,73 @@
 
 import { spawn } from 'node:child_process';
 import { checkCommand } from '../runtime/policy.mjs';
+import { moveToTrash } from '../core/trash.mjs';
+import path from 'node:path';
 
 const isWin = process.platform === 'win32';
 const DEFAULT_TIMEOUT = 60000;
 const MAX_CAPTURE = 512 * 1024; // 单流最多捕获，超出截断
+
+/**
+ * 【做什么】检测命令是否为工作区内的文件删除操作，返回引导提示。
+ * 【设计】不硬拦截（Fail-Open），而是在命令前附加提示，引导模型使用 delete_file（回收站）。
+ * 【原因】终端删除命令是正常开发工具的一部分（rm 临时文件、git clean 等），
+ *   硬拦截会破坏正常开发流。但需要让模型意识到"工作区删除应该优先走回收站"。
+ * 【匹配规则】
+ * - git clean（清理未跟踪文件）
+ * - git rm（从 Git 索引移除）
+ * - rm / del / Remove-Item 指向工作区内路径
+ * 【不匹配】系统级删除（盘根/系统目录）——那些已被 policy.mjs 黑名单拦截。
+ *
+ * @param {string} command
+ * @param {string} workspaceRoot - 工作空间根目录
+ * @returns {{ isDelete: boolean, hint?: string }}
+ */
+function detectWorkspaceDelete(command, workspaceRoot) {
+  const cmd = String(command || '').trim().toLowerCase();
+
+  // git clean
+  if (/\bgit\s+clean\b/.test(cmd)) {
+    return {
+      isDelete: true,
+      hint: '提示：git clean 会永久删除未跟踪文件。如需安全删除，建议先用 delete_file 工具移入回收站，再执行 git clean。',
+    };
+  }
+
+  // git rm
+  if (/\bgit\s+rm\b/.test(cmd)) {
+    return {
+      isDelete: true,
+      hint: '提示：git rm 会从 Git 索引移除文件。如需保留文件内容，建议先用 delete_file 工具移入回收站。',
+    };
+  }
+
+  // rm / del / Remove-Item 指向工作区内路径
+  // 只检测明显的文件删除模式，不拦截所有 rm（如 rm 变量、rm -f /tmp/* 等）
+  const rmPatterns = [
+    /\brm\s+(-[a-z]+\s+)*[^\s|;&]+/,          // rm [opts] <path>
+    /\bdel\s+(-[a-z]+\s+)*[^\s|;&]+/,           // del [opts] <path> (Windows CMD)
+    /\bremove-item\b\s+(-[a-z]+\s+)*[^\s|;&]+/, // Remove-Item [opts] <path> (PowerShell)
+  ];
+  for (const re of rmPatterns) {
+    if (re.test(cmd)) {
+      // 提取路径部分，检查是否在工作区内
+      const match = cmd.match(re);
+      if (match) {
+        // 粗略判断：如果命令中包含工作区相对路径特征（src/、tests/、.mjs 等）
+        const hasWorkspacePath = /(src|tests?|docs|data|config|scripts|node_modules|\.mjs|\.js|\.json|\.md|\.ts)\//.test(match[0]);
+        if (hasWorkspacePath) {
+          return {
+            isDelete: true,
+            hint: '提示：检测到工作区文件删除命令。如需安全删除（可恢复），建议使用 delete_file 工具移入回收站。',
+          };
+        }
+      }
+    }
+  }
+
+  return { isDelete: false };
+}
 
 /**
  * 杀掉整棵进程树。
@@ -65,6 +128,31 @@ export function executeCommand(args, ctx) {
     ? Math.min(Math.max(args.timeout_ms, 1000), 600000)
     : DEFAULT_TIMEOUT;
 
+  // ── §NRF-WO-038 Git 代理注入 ──
+  // 【做什么】检测 git 命令 + 代理配置存在时，注入 GIT_HTTP_PROXY/GIT_HTTPS_PROXY 环境变量。
+  // 【原理】Git 原生支持 HTTP_PROXY / HTTPS_PROXY 环境变量（GIT_HTTP_PROXY 优先于 HTTP_PROXY）。
+  //   通过 spawn env 注入，不修改用户全局 Git 配置，不影响 Credential Manager 和 SSH Agent。
+  // 【SOCKS5】Git 原生不支持 SOCKS5 代理。如果配置的是 SOCKS5，不注入（Git 保持直连行为）。
+  //   用户需自行配置 git config http.proxy 或使用 socks5http 等桥接工具。
+  const proxyStr = process.env.FEATHER_PROXY || ctx.configObj?.proxy || '';
+  let proxyEnv = {};
+  if (proxyStr) {
+    let parsed;
+    try { parsed = new URL(String(proxyStr).trim()); } catch { parsed = null; }
+    const scheme = parsed?.protocol?.replace(':', '').toLowerCase();
+    if (scheme === 'http' || scheme === 'https') {
+      // HTTP/HTTPS 代理：Git 原生支持
+      proxyEnv = {
+        GIT_HTTP_PROXY: String(proxyStr).trim(),
+        GIT_HTTPS_PROXY: String(proxyStr).trim(),
+      };
+    }
+    // SOCKS5：不注入（Git 不支持），保持原有行为
+  }
+
+  // 合并环境变量：代理 > process.env（代理覆盖系统级 HTTP_PROXY）
+  const env = { ...process.env, ...proxyEnv };
+
   return new Promise((resolve) => {
     const started = performance.now();
     let stdout = '';
@@ -77,7 +165,7 @@ export function executeCommand(args, ctx) {
       cwd,
       shell: true,
       windowsHide: true,
-      env: process.env,
+      env,
     });
 
     const pid = child.pid;
@@ -143,6 +231,12 @@ export function executeCommand(args, ctx) {
       if (stderr) parts.push(`\n--- stderr ---\n${stderr.trimEnd()}`);
       if (!stdout && !stderr) parts.push('\n（无输出）');
       if (timedOut) parts.push(`\n⚠️ 命令在 ${timeoutMs}ms 后超时，已强制终止其进程树。`);
+
+      // §NRF-WO-038 删除命令引导：检测到工作区删除操作时附加回收站提示
+      const delCheck = detectWorkspaceDelete(command, ctx.workspace.root);
+      if (delCheck.isDelete && delCheck.hint && !timedOut && !cancelled) {
+        parts.push(`\n💡 ${delCheck.hint}`);
+      }
       if (cancelled) {
         parts.push('\n⚠️ 命令因取消被终止。该命令可能已产生部分副作用，结果未知；请先核验真实状态再决定是否重试。');
       }
