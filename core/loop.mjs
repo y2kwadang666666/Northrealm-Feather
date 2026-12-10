@@ -129,7 +129,19 @@ export function defaultSystemPrompt(toolNames, opts = {}) {
     '- When the task is done, reply with a short summary of what actually changed on disk.',
     '- If a tool result is unknown or a command timed out, verify the real state instead of repeating the call.',
     '',
-    // §NRF-WO-050-PROJECT-PLAN P4：模型自检提示——全部用提示词完成，允许模型自我审视
+    // §NRF-WO-050-PROJECT-PLAN R3：自适应开发模式——模型根据任务复杂度自行选择规划深度
+    // 设计原则：
+    //   - 不强制五级流程，不建状态机，仅用提示词引导模型判断
+    //   - 简单任务直接开发（0 计划文件），复杂任务最多 1 个合并规划文件
+    //   - 避免 R2 发现的过度规划问题（3 文件任务创建 4 个计划文件，规划 token 占 60%）
+    'Adaptive development: Judge the task complexity and choose your planning depth accordingly.',
+    '  - Small tasks (≤3 files, no cross-module dependencies): code directly. Do NOT create any planning files.',
+    '  - Medium tasks (4-7 files or with dependencies): create ONE PROJECT_BLUEPRINT.md that combines goals, architecture, interfaces, and a task list. Do NOT split into multiple planning files.',
+    '  - Large tasks (≥8 files or new architecture): create PROJECT_BLUEPRINT.md. Add TASK_PLAN.md only if the task list exceeds ~10 items.',
+    '  - Never duplicate information across planning files. Each interface, dependency, and acceptance criterion is written once.',
+    '  - If a PROJECT_BLUEPRINT.md already exists in the workspace, update it rather than creating a new one.',
+    '',
+    // §NRF-WO-050-PROJECT-PLAN R1：模型自检提示——全部用提示词完成，允许模型自我审视
     // 核心原则："自己看看，写对没"——模型用自己的工具（read_file/search_files/execute_command）验证自己的代码
     // 不新建外部检查工具，不强制状态机，仅用提示词引导模型主动审视
     'Self-verification (CRITICAL): After completing each module or phase, you MUST verify your own work by:',
@@ -702,18 +714,21 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       // （9B/4B 小模型不会自发检索，需明确指令；§7.1 检索流程）
       systemPrompt += `\nMemory retrieval: when the user references the past, prior decisions, project history, or asks "what did we do before", call the search_memory tool (kind="all") to retrieve long-term memory before answering. Do not invent history.`;
       
-      // §NRF-WO-050-PROJECT-PLAN P2：检测工作区是否存在 PROJECT_BLUEPRINT.md，若存在则注入路径提示
+      // §NRF-WO-050-PROJECT-PLAN R3：检测工作区是否存在项目规划文件（任一即注入提示）
       // 设计原则：
-      //   - 蓝图是项目级持久化工作记忆，每次 drive 启动时从磁盘重读（不缓存，确保上下文压缩后能恢复）
+      //   - 规划文件是项目级持久化工作记忆，每次 drive 启动时从磁盘检测存在性（不缓存）
       //   - 不新建复杂项目管理系统，仅用现有 fs 工具检测文件存在性
-      //   - 注入提示让模型知道"开发前必须先读取蓝图"，而非自动注入全部内容（避免挤占上下文）
+      //   - 注入提示让模型知道"开发前先读规划文件"，而非自动注入全部内容（避免挤占上下文）
+      //   - R3 扩展：检测 3 个可能的规划文件名（BLUEPRINT/OUTLINE/TASK_PLAN），
+      //     R1 只检测 PROJECT_BLUEPRINT.md，R3 自适应模式可能创建不同名称的文件
       try {
-        const blueprintPath = path.join(config.workspace, 'PROJECT_BLUEPRINT.md');
-        if (fs.existsSync(blueprintPath)) {
-          systemPrompt += `\n\nPROJECT_BLUEPRINT.md exists in the workspace. Before starting any development task, you MUST read this file to understand the project architecture, module responsibilities, interface contracts, and implementation progress. Update the blueprint's implementation progress section as you complete each module.`;
+        const planFiles = ['PROJECT_BLUEPRINT.md', 'PROJECT_OUTLINE.md', 'TASK_PLAN.md'];
+        const existing = planFiles.filter(f => fs.existsSync(path.join(config.workspace, f)));
+        if (existing.length > 0) {
+          systemPrompt += `\n\n${existing.join(', ')} exists in the workspace. Before starting any development task, read the relevant planning file(s) to understand the project architecture, module responsibilities, interface contracts, and implementation progress. Update the planning file's progress section as you complete each module. Do not re-create an existing planning file — update it instead.`;
         }
       } catch {
-        // 蓝图检测失败不阻断任务（降级：无蓝图提示继续）
+        // 规划文件检测失败不阻断任务（降级：无规划提示继续）
       }
     } catch {
       // 项目记忆加载失败不阻断任务（降级：无记忆继续，§11.4 记忆整理失败不得破坏任务）
