@@ -165,6 +165,8 @@ export function defaultSystemPrompt(toolNames, opts = {}) {
     '    2. The module\'s existing code (read_file on the specific file)',
     '    3. The interface contracts of modules it calls or is called by (signatures only, not full implementation)',
     '  - When context is running low: narrow your scope. Read one design section, implement one function, verify, then move to the next. Do NOT try to understand the entire project in one pass.',
+    '  - Write each file completely in one write_file call. If a file already exists and only needs a small change, use edit_file on the specific line rather than rewriting the whole file.',
+    '  - After a test run passes, do not re-run the same test to double-check. A passing test is objective evidence; summarize and finish.',
     '  - For global integration checks after all modules are done: use check_blueprint with the "module" parameter to check one module at a time (e.g. check_blueprint module="parser", then module="router", etc.), rather than reading all files at once.',
     '  - Keep cross-module interface contracts in the planning file so they survive context eviction.',
     '',
@@ -1616,24 +1618,25 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         emit('turn.nudge', { taskId: task.id, step, reason: 'explore_stall', reads: toolStats.calls, writes: 0 });
       }
 
- // §NRF-WO-014 验证通过后的"收尾纠偏"（确定性、一次性、零模型调用）
- // 【问题】实测 8K 三次重复：2 次出现"第 6 步测试已全绿（退出码 0/14 passed），随后继续重复
- // read_file 确认到第 22 步 → 纠偏预算耗尽 → 任务被标 FAILED"，而工作区完全正确（验收 PASS），
- // 且累计 token 从 25.8K 恶化到 83K。这是"状态与成果不一致"，必须修（工作令 §16）。
- // 【判据】① 最近一次 execute_command 客观通过；② 本轮请求的调用**全部是只读**（说明模型在"再确认"
- // 而不是在"继续修改"）。两条同时成立才提示收尾，避免干扰仍在写文件的任务。
- // 【边界】只注入一次；只陈述客观结果并请模型给结论，绝不替模型判定任务已完成（§7 约束）。
+ // 验证通过后的"收尾纠偏"（确定性、一次性、零模型调用）
+ // 问题：模型跑通测试后常反复用只读工具/重复跑同一测试来确认，最终耗尽纠偏预算被误判 FAILED，
+ //       而工作区实际正确。需识别"工作已完成、在原地确认"并提示收尾。
+ // 判据：① 最近一次 execute_command 客观通过（exit 0 + 测试命令 + 有通过计数 + 无失败 + 之后无写）；
+ //       ② 本轮无 write_file/edit_file（没在改代码，只在验证或读取）。两条同时成立才提示收尾。
+ //       判据②放宽为"无写文件"而非"全只读"，是因为重复跑测试属于 execute_command（非只读），
+ //       若要求全只读则重复验证场景永不触发。仍保留"有写文件就不打扰"的边界。
+ // 边界：只注入一次；只陈述客观结果并请模型给结论，绝不替模型判定任务已完成。
       if (!verificationNudged) {
-        const allReadOnly = resp.toolCalls.length > 0 && resp.toolCalls.every((c) => READ_ONLY_TOOLS.has(c.name));
-        if (allReadOnly) {
+        const noWriteThisTurn = resp.toolCalls.length > 0 && resp.toolCalls.every((c) => c.name !== 'write_file' && c.name !== 'edit_file');
+        if (noWriteThisTurn) {
           const ev = extractLastVerification(session.messages);
           if (ev && ev.passed) {
             verificationNudged = true;
             const nudge =
               `[系统提示 · 验证已通过] 你最近一次执行 \`${ev.cmd}\` 返回退出码 ${ev.exit}` +
               `${ev.passLine ? ` · ${ev.passLine}` : ''}，这是客观完成证据。` +
-              '请不要再用只读工具重复确认；立即基于已完成的工作给出简短总结（改了什么、验证结果）。' +
-              '若你认为任务目标仍有未满足的部分，请明确指出缺什么，而不是反复读取同一批文件。';
+              '请不要再用只读工具或重复运行测试来反复确认；立即基于已完成的工作给出简短总结（改了什么、验证结果）。' +
+              '若你认为任务目标仍有未满足的部分，请明确指出缺什么，而不是反复读取同一批文件或重复跑同一个测试。';
             const msg = { role: 'user', content: nudge, _source: 'system-verification-passed' };
             session.messages.push(msg);
             session.events.append('message', { message: msg });
