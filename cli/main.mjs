@@ -24,6 +24,7 @@ import { registerDocumentTools } from '../tools/document.mjs';
 import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
+import { registerBlueprintCheckTools } from '../tools/blueprint-check.mjs';
 import { createHttpGetTool } from '../tools/http.mjs';
 import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
@@ -177,6 +178,8 @@ async function bootstrap(cfg) {
   registry.register(createHttpGetTool({ configObj: cfg }));
   // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
+  // §NRF-WO-050-PROJECT-PLAN P4：注册蓝图检查工具（确定性外部检查，验证蓝图与代码一致性）
+  registerBlueprintCheckTools(registry, { workspace });
 
   // §NRF-WO-036 P1：加载外部工具扩展（开发者自定义工具，不影响内置工具）
   // 扩展目录默认在 dataDir/extensions/，可通过 FEATHER_EXTENSIONS_DIR 覆盖。
