@@ -615,7 +615,11 @@ function postProcessNativeCharts(buf, charts) {
     const ctPath = '[Content_Types].xml';
     let ct = (zip.get(ctPath) || Buffer.from(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)).toString('utf8');
-    const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml+xml"/>`;
+    // 【R12 修复】drawing part 的 ContentType 必须用 OOXML 标准值 ...drawing+xml（spreadsheetDrawing）。
+    //   原实现误用 ...drawingml+xml（那是 WordprocessingML 图形用的类型）。Excel 16 校验 [Content_Types].xml
+    //   时发现 drawing part 类型非法 → 拒绝整个绘图部件（"已删除的部件：绘图形状"）。
+    //   chart part 用 ...drawingml.chart+xml 是正确的（与 Excel 原生一致），保持不变。
+    const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`;
     if (!ct.includes(drawOv)) ct = ct.replace(/<\/Types>$/, `${drawOv}</Types>`);
     for (const { chartIdx: ci } of entry.charts) {
       const chartOv = `<Override PartName="/xl/charts/chart${ci}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
@@ -714,9 +718,20 @@ function buildDrawingAnchorXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
   const rowPx = ch.height || 400;
   const fromCol = ch.anchorCol;
   const fromRow = ch.anchorRow;
-  const toCol = Math.min(fromCol + Math.max(1, Math.ceil(colPx / 84.5)), 10);
-  const toRow = Math.min(fromRow + Math.max(1, Math.ceil(rowPx / 20)), 30);
-  // EMU 偏移（1px = 9525 EMU），here 用 0 offset 简化
+  // 【R12 修复】to 锚点必须严格大于 from 锚点（toCol>fromCol 且 toRow>fromRow）。
+  //   原实现 `Math.min(fromCol + width, 10)` 当 fromCol≥10 时（如第 3 个图 col:12）
+  //   会算出 toCol=10 < fromCol=12 → 反向锚点。Excel 16 严格校验 twoCellAnchor 要求
+  //   to 在 from 的右下方，反向即判"内容损坏"弹修复框并删除绘图部件。
+  //   修复：去掉 10/30 的绝对上界钳制，改为从 from 起按尺寸推算跨度，仅保证 to>from。
+  const toCol = fromCol + Math.max(1, Math.ceil(colPx / 84.5));
+  const toRow = fromRow + Math.max(1, Math.ceil(rowPx / 20));
+  // 【R12 修复】对齐 Excel 原生 drawing 结构（金标准：openpyxl 生成、Excel 16 接受、不弹修复框）。
+  //   两处关键差异导致 Excel 拒绝"绘图形状"（openpyxl/lxml 不校验这些细节，能加载）：
+  //   1) twoCellAnchor 下 <xdr:xfrm> 必须是空的 <xdr:xfrm/>（位置/范围由 from/to 决定）。
+  //      原实现塞入 <a:off x=0 y=0/><a:ext cx=0 cy=0/>——Excel 将其判为非法绘图形状并删除。
+  //   2) <a:graphic> 必须显式声明 xmlns:a（drawingml main 命名空间）。
+  //      原实现依赖外层 <xdr:wsDr> 继承 a 前缀，但 Excel 严格解析 graphicFrame 内部时要求显式声明。
+  //   锚点位置算法（colPx/rowPx → from/to 行列）保持不变，只修正 xfrm 与命名空间声明。
   // 只返回 <xdr:twoCellAnchor> 片段——命名空间由外层 <xdr:wsDr> 统一声明（xdr/a/r/c），
   // 片段内不再重复声明，也不再带 <?xml?> / <xdr:wsDr> 根。
   return `
@@ -728,8 +743,8 @@ function buildDrawingAnchorXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
         <xdr:cNvPr id="100" name="Chart"/>
         <xdr:cNvGraphicFramePr/>
       </xdr:nvGraphicFramePr>
-      <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
-      <a:graphic>
+      <xdr:xfrm/>
+      <a:graphic xmlns:a="${A_NS}">
         <a:graphicData uri="${XDR_NS.replace('spreadsheetDrawing', 'chart')}">
           <c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${chartRelId}"/>
         </a:graphicData>
