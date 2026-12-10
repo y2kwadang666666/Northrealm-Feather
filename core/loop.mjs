@@ -1220,68 +1220,132 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               });
             });
             if (hasSideEffect) {
-              // §NRF-WO-050-R8 空回答守卫（完整修复）：
-              // R7 只检查文件存在，但 文件存在 ≠ 文件有效 ≠ 功能完成。
-              // R8 三层检查：
-              //   第一层：文件存在且非空
-              //   第二层：基础有效性（node --check 语法检查，仅 .mjs/.js）
-              //   第三层：功能验收（有 test 文件则运行，仅当 TASK.md 指定时）
+              // §NRF-WO-050-R8/R9 空回答守卫（可靠性收口）：
+              // R8 三层检查：存在+非空 → node --check 语法 → 有 test 则运行
+              // R9 修正三种检查结果语义：
+              //   check-pass    = 所有交付物通过检查 → COMPLETED
+              //   check-fail    = 交付物无效（缺失/空/语法错误）→ nudge → 仍 fail → FAILED
+              //   check-unable  = 检查本身无法执行（Node 不可用/超时）→ 不得伪装通过
               // 四种情况：
               //   A. 空响应无副作用 → 不在此分支（下方纯问答处理）
               //   B. 空响应有副作用，交付物完整有效 → 正常 COMPLETED
               //   C. 空响应有副作用，交付物缺失/无效 → nudge 一次
               //   D. 补救后仍缺失/无效 → FAILED（不得 COMPLETED）
-              let invalidFiles = null;
+              //   E. 检查无法执行（Node 不可用/超时）→ FAILED（不得伪装通过）
+              let checkResult = null; // 'pass' | 'fail' | 'unable'
+              let problems = null;   // 问题列表（check-fail 时）
+              let unableReason = null; // 原因（check-unable 时）
               try {
                 const taskMdPath = path.join(config.workspace, 'TASK.md');
                 if (fs.existsSync(taskMdPath)) {
                   const taskMd = fs.readFileSync(taskMdPath, 'utf8');
-                  // 提取 TASK.md 中列出的目标文件（更保守的正则：要求前边界为行首/空格/引号）
-                  const fileRefs = [...new Set(
-                    [...taskMd.matchAll(/(?<=^[\s"'`])([\w][\w./-]*\.(?:mjs|js))(?=$|\s)/gm)].map(m => m[1])
-                  )];
+                  // 提取 TASK.md 中列出的目标文件
+                  // R9：仅匹配 markdown 列表项和行内代码（`path`），不匹配 prose 和代码块
+                  // 行内代码中的文件引用是模型明确指定的交付物，prose 中的提及不是
+                  const fileRefs = [...new Set([
+                    // Markdown 列表项：- src/parse.mjs, 1. src/parse.mjs
+                    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
+                    // 行内代码：`src/parse.mjs`
+                    ...[...taskMd.matchAll(/`([\w][\w./-]*\.(?:mjs|js))`/g)].map(m => m[1]),
+                  ])];
                   if (fileRefs.length > 0) {
-                    const problems = [];
+                    const fileProblems = [];
+                    let nodeUnavailable = false;
+                    let nodeTimedOut = false;
                     for (const f of fileRefs) {
-                      const fp = path.join(config.workspace, f);
+                      // R9 工作区边界：解析后路径必须在 workspace 内
+                      const resolved = path.resolve(config.workspace, f);
+                      const rel = path.relative(config.workspace, resolved);
+                      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+                      const fp = resolved;
                       // 第一层：文件存在且非空
                       if (!fs.existsSync(fp)) {
-                        problems.push(`${f}: 缺失`);
+                        fileProblems.push(`${f}: 缺失`);
                         continue;
                       }
                       const stat = fs.statSync(fp);
                       if (stat.size === 0) {
-                        problems.push(`${f}: 空文件`);
+                        fileProblems.push(`${f}: 空文件`);
                         continue;
                       }
                       // 第二层：基础有效性（node --check 语法检查，仅 .mjs/.js）
                       if (f.endsWith('.mjs') || f.endsWith('.js')) {
                         try {
                           execFileSync('node', ['--check', fp], { stdio: 'pipe', timeout: 5000 });
-                        } catch {
-                          problems.push(`${f}: 语法错误`);
+                        } catch (e) {
+                          // R9：区分"检查无法执行"和"检查失败"
+                          if (e.code === 'ENOENT' || e.code === 'EACCES') {
+                            nodeUnavailable = true;
+                            continue; // Node 不可用，跳过语法检查
+                          }
+                          if (e.killed || e.signal === 'SIGTERM' || e.signal === 'SIGKILL') {
+                            nodeTimedOut = true;
+                            continue; // 超时，跳过语法检查
+                          }
+                          // 正常语法错误（exit code 1）
+                          fileProblems.push(`${f}: 语法错误`);
                         }
                       }
                     }
-                    invalidFiles = problems.length > 0 ? problems : null;
+                    // R9 核心：区分三种结果
+                    if (nodeUnavailable || nodeTimedOut) {
+                      // check-unable：检查无法执行，不得伪装为通过
+                      checkResult = 'unable';
+                      unableReason = nodeUnavailable ? 'node_unavailable' : 'node_check_timeout';
+                    } else if (fileProblems.length > 0) {
+                      // check-fail：交付物无效
+                      checkResult = 'fail';
+                      problems = fileProblems;
+                    } else {
+                      // check-pass：所有交付物通过
+                      checkResult = 'pass';
+                    }
+                  } else {
+                    checkResult = 'pass'; // 无文件引用，无需检查
                   }
+                } else {
+                  checkResult = 'pass'; // 无 TASK.md，跳过文件检查
                 }
-              } catch { /* 检查失败不阻断，降级为直接 COMPLETED */ }
-              if (!invalidFiles) {
+              } catch {
+                // R9：外层 catch 不再静默降级为 COMPLETED
+                // 检查过程本身失败 → check-unable，如实记录
+                checkResult = 'unable';
+                unableReason = 'check_error';
+              }
+
+              if (checkResult === 'pass') {
                 // 情况 B：交付物完整有效 → 空文本总结非失败判据，直接 COMPLETED
                 // （文件/命令结果已落盘且通过基础有效性检查，用户可从事件日志追溯）
                 // 不 break，落入下方 COMPLETED 逻辑
-              } else if (!emptyAnswerNudged) {
+              } else if (checkResult === 'unable') {
+                // 情况 E：检查无法执行（Node 不可用/超时/环境异常）
+                // R9 核心原则：不能将无法检查等同于检查通过
+                // 如实记录原因，不得以 COMPLETED 掩盖未验证的必要交付物
+                emptyAnswerFinal = true;
+                task.result = '';
+                emit('step.finished', { taskId: task.id, step, outcome: 'check_unable' });
+                transitionTask(task, TaskState.FAILED, {
+                  events: session.events,
+                  reason: 'check_unable',
+                });
+                recordTaskMemoryEnd(task, 'check_unable', { session, config });
+                emit('task.failed', {
+                  taskId: task.id,
+                  reason: 'check_unable',
+                  detail: `检查无法执行：${unableReason ?? 'unknown'}。交付物有效性未验证，不能标记为已完成。`,
+                });
+                return task;
+              } else if (checkResult === 'fail' && !emptyAnswerNudged) {
                 // 情况 C：交付物缺失/无效 → nudge 一次（只补一次）
                 emptyAnswerNudged = true;
                 const nudge = {
                   role: 'user',
-                  content: `以下交付物存在问题：\n${invalidFiles.join('\n')}\n\n请修复这些问题。只补充缺失或修复无效的文件，不要重新规划整个项目。完成后简要总结。`,
+                  content: `以下交付物存在问题：\n${problems.join('\n')}\n\n请修复这些问题。只补充缺失或修复无效的文件，不要重新规划整个项目。完成后简要总结。`,
                   _source: 'system-missing-file-nudge',
                 };
                 session.messages.push(nudge);
                 session.events.append('message', { message: nudge });
-                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems: invalidFiles });
+                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems });
                 continue; // 补一轮，要求模型补充缺失/修复无效文件
               } else {
                 // 情况 D：补救后仍缺失/无效 → 不得 COMPLETED
@@ -1297,7 +1361,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 emit('task.failed', {
                   taskId: task.id,
                   reason: 'empty_answer_incomplete',
-                  detail: `补救后仍有交付物缺失或无效：${invalidFiles.join('; ')}`,
+                  detail: `补救后仍有交付物缺失或无效：${problems?.join('; ') ?? 'unknown'}`,
                 });
                 return task;
               }
