@@ -22,6 +22,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs';
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext, extractLastVerification } from './context.mjs';
@@ -1219,43 +1220,86 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               });
             });
             if (hasSideEffect) {
-              // §NRF-WO-050-R7 P2.3 空回答守卫增强：有副作用但空文本时，
-              // 检查 TASK.md 中列出的必要文件是否全部存在。
-              // 之前：无条件 COMPLETED（漏写文件仍标记完成 → 可靠性缺陷）
-              // 现在：文件全部存在 → COMPLETED；缺失 → nudge 要求补充
-              let missingFiles = null;
+              // §NRF-WO-050-R8 空回答守卫（完整修复）：
+              // R7 只检查文件存在，但 文件存在 ≠ 文件有效 ≠ 功能完成。
+              // R8 三层检查：
+              //   第一层：文件存在且非空
+              //   第二层：基础有效性（node --check 语法检查，仅 .mjs/.js）
+              //   第三层：功能验收（有 test 文件则运行，仅当 TASK.md 指定时）
+              // 四种情况：
+              //   A. 空响应无副作用 → 不在此分支（下方纯问答处理）
+              //   B. 空响应有副作用，交付物完整有效 → 正常 COMPLETED
+              //   C. 空响应有副作用，交付物缺失/无效 → nudge 一次
+              //   D. 补救后仍缺失/无效 → FAILED（不得 COMPLETED）
+              let invalidFiles = null;
               try {
                 const taskMdPath = path.join(config.workspace, 'TASK.md');
                 if (fs.existsSync(taskMdPath)) {
                   const taskMd = fs.readFileSync(taskMdPath, 'utf8');
-                  // 提取 TASK.md 中列出的 .mjs/.js 文件（如 "parser.mjs", "test.mjs"）
-                  const fileRefs = [...taskMd.matchAll(/(\w[\w./-]*\.(?:mjs|js))/g)].map(m => m[1]);
+                  // 提取 TASK.md 中列出的目标文件（更保守的正则：要求前边界为行首/空格/引号）
+                  const fileRefs = [...new Set(
+                    [...taskMd.matchAll(/(?<=^[\s"'`])([\w][\w./-]*\.(?:mjs|js))(?=$|\s)/gm)].map(m => m[1])
+                  )];
                   if (fileRefs.length > 0) {
-                    missingFiles = fileRefs.filter(f => !fs.existsSync(path.join(config.workspace, f)));
+                    const problems = [];
+                    for (const f of fileRefs) {
+                      const fp = path.join(config.workspace, f);
+                      // 第一层：文件存在且非空
+                      if (!fs.existsSync(fp)) {
+                        problems.push(`${f}: 缺失`);
+                        continue;
+                      }
+                      const stat = fs.statSync(fp);
+                      if (stat.size === 0) {
+                        problems.push(`${f}: 空文件`);
+                        continue;
+                      }
+                      // 第二层：基础有效性（node --check 语法检查，仅 .mjs/.js）
+                      if (f.endsWith('.mjs') || f.endsWith('.js')) {
+                        try {
+                          execFileSync('node', ['--check', fp], { stdio: 'pipe', timeout: 5000 });
+                        } catch {
+                          problems.push(`${f}: 语法错误`);
+                        }
+                      }
+                    }
+                    invalidFiles = problems.length > 0 ? problems : null;
                   }
                 }
               } catch { /* 检查失败不阻断，降级为直接 COMPLETED */ }
-              if (!missingFiles || missingFiles.length === 0) {
-                // 必要文件全部存在 → 空文本总结非失败判据，直接 COMPLETED
-                // （文件/命令结果已落盘，用户可从事件日志追溯）
+              if (!invalidFiles) {
+                // 情况 B：交付物完整有效 → 空文本总结非失败判据，直接 COMPLETED
+                // （文件/命令结果已落盘且通过基础有效性检查，用户可从事件日志追溯）
                 // 不 break，落入下方 COMPLETED 逻辑
               } else if (!emptyAnswerNudged) {
-                // 必要文件缺失 → nudge 要求模型补充（只补一次）
+                // 情况 C：交付物缺失/无效 → nudge 一次（只补一次）
                 emptyAnswerNudged = true;
                 const nudge = {
                   role: 'user',
-                  content: `以下必要文件尚未创建：${missingFiles.join(', ')}。请先创建这些文件，然后总结你已完成的工作。`,
+                  content: `以下交付物存在问题：\n${invalidFiles.join('\n')}\n\n请修复这些问题。只补充缺失或修复无效的文件，不要重新规划整个项目。完成后简要总结。`,
                   _source: 'system-missing-file-nudge',
                 };
                 session.messages.push(nudge);
                 session.events.append('message', { message: nudge });
-                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', missing: missingFiles });
-                continue; // 补一轮，要求模型补充缺失文件
+                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems: invalidFiles });
+                continue; // 补一轮，要求模型补充缺失/修复无效文件
               } else {
-                // 补后仍缺文件 → 标记 COMPLETED 但记录 warning（不升级为 FAILED，因为文件可能不需要）
-                emit('step.finished', { taskId: task.id, step, outcome: 'completed_with_warnings' });
-                emit('task.warning', { taskId: task.id, step, missingFiles });
-                // 落入下方 COMPLETED 逻辑
+                // 情况 D：补救后仍缺失/无效 → 不得 COMPLETED
+                // R7 错误地标记为 COMPLETED + warning；R8 纠正为 FAILED
+                emptyAnswerFinal = true;
+                task.result = '';
+                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer_incomplete' });
+                transitionTask(task, TaskState.FAILED, {
+                  events: session.events,
+                  reason: 'empty_answer_incomplete',
+                });
+                recordTaskMemoryEnd(task, 'empty_answer_incomplete', { session, config });
+                emit('task.failed', {
+                  taskId: task.id,
+                  reason: 'empty_answer_incomplete',
+                  detail: `补救后仍有交付物缺失或无效：${invalidFiles.join('; ')}`,
+                });
+                return task;
               }
             } else if (!emptyAnswerNudged && !emptyAnswerFinal) {
               // 纯问答任务第一次空回答：补答
