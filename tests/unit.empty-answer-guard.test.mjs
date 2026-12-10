@@ -56,10 +56,10 @@ function guardDecision({ respContent, emptyAnswerNudged, emptyAnswerFinal, hasSi
  */
 function extractDeliverableFiles(taskMd, workspace) {
   const refs = [...new Set([
-    // Markdown 列表项：- src/parse.mjs, 1. src/parse.mjs
-    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
-    // 行内代码：`src/parse.mjs`
-    ...[...taskMd.matchAll(/`([\w][\w./-]*\.(?:mjs|js))`/g)].map(m => m[1]),
+    // Markdown 列表项：- src/parse.mjs, - src\parse.mjs (R10: 支持反斜杠)
+    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./\\-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
+    // 行内代码：`src/parse.mjs` 或 `src\parse.mjs`
+    ...[...taskMd.matchAll(/`([\w][\w./\\-]*\.(?:mjs|js))`/g)].map(m => m[1]),
   ])];
   // 工作区边界校验
   return refs.filter(f => {
@@ -253,6 +253,21 @@ test('文件提取：markdown 列表项 → 正确提取', () => {
 `;
   const files = extractDeliverableFiles(taskMd, '/project');
   assert.deepEqual(files.sort(), ['src/ast.mjs', 'src/lexer.mjs', 'src/parser.mjs']);
+});
+
+test('文件提取：Windows 反斜杠路径 → 正确提取（R10）', () => {
+  const taskMd = `# Task
+- src\\parser.mjs
+- src\\lexer.mjs
+`;
+  const files = extractDeliverableFiles(taskMd, 'C:/project');
+  assert.deepEqual(files, ['src\\parser.mjs', 'src\\lexer.mjs']);
+});
+
+test('文件提取：Windows 行内代码反斜杠 → 正确提取（R10）', () => {
+  const taskMd = `Create \`src\\main.js\` and \`src\\utils.js\`.`;
+  const files = extractDeliverableFiles(taskMd, 'C:/project');
+  assert.deepEqual(files, ['src\\main.js', 'src\\utils.js']);
 });
 
 test('文件提取：行内代码 → 正确提取', () => {

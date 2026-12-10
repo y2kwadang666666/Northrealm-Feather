@@ -1242,11 +1242,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                   // 提取 TASK.md 中列出的目标文件
                   // R9：仅匹配 markdown 列表项和行内代码（`path`），不匹配 prose 和代码块
                   // 行内代码中的文件引用是模型明确指定的交付物，prose 中的提及不是
+                  // R10：字符类加入反斜杠（\），支持 Windows 路径 src\parser.mjs
                   const fileRefs = [...new Set([
-                    // Markdown 列表项：- src/parse.mjs, 1. src/parse.mjs
-                    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
-                    // 行内代码：`src/parse.mjs`
-                    ...[...taskMd.matchAll(/`([\w][\w./-]*\.(?:mjs|js))`/g)].map(m => m[1]),
+                    // Markdown 列表项：- src/parse.mjs, - src\parse.mjs
+                    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./\\-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
+                    // 行内代码：`src/parse.mjs` 或 `src\parse.mjs`
+                    ...[...taskMd.matchAll(/`([\w][\w./\\-]*\.(?:mjs|js))`/g)].map(m => m[1]),
                   ])];
                   if (fileRefs.length > 0) {
                     const fileProblems = [];
