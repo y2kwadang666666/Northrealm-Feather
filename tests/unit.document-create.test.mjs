@@ -1909,3 +1909,198 @@ test('DOC-127: 多个工作表图表不串用数据', async () => {
     assert.ok(!second.includes("'Alpha'!"), 'second chart does not reference Alpha sheet');
   } finally { cleanup(root); }
 });
+
+// ── WO-040-R11: XLSX 原生图表 drawing/chart XML 严格合法性回归 ────────────
+// 【为什么存在】R8/R9/R10 历轮只查 chart part 存在、graphicFrame 数量、rId 映射（字符串正则），
+// 从未做严格 XML 解析，导致两类真实缺陷漏检：
+//   ① buildDrawingXml 返回完整独立文档（<?xml?> + <xdr:wsDr> 根）被 postProcessNativeCharts
+//      外层再包一层 wsDr 后 .join() 拼接 → 重复 XML 声明 + 嵌套根（R10 发现，Excel 弹修复框）。
+//   ② buildChartXml 的 <c:cat><c:strRef><c:f>... 漏 </c:strRef> 闭合；
+//      buildDrawingAnchorXml 的 <a:graphicData> 漏 </a:graphicData> 闭合（R11 新发现）。
+// 本组测试用栈式标签配对校验（非正则计数）锁住：声明唯一且在开头、根元素唯一、
+// 无嵌套根、所有标签正确配对、chart/drawing/rels 严格可解析。
+// 【不可破坏】只验证 XML 合法性，不改变图表算法/类型/rId/锚点/系列数据。
+
+/**
+ * 严格 XML 合法性校验（栈式标签配对 + 声明/根约束）。
+ * 比正则计数严格：能检出"mismatched tag"（开闭不配对）这一类正则抓不到的错误。
+ * @returns {{ok:boolean, error?:string}}
+ */
+function strictXmlCheck(xml) {
+  // 1) 声明唯一且在最开头
+  const declCount = (xml.match(/<\?xml/g) || []).length;
+  if (declCount !== 1) return { ok: false, error: `XML declaration count=${declCount} (must be 1)` };
+  if (!xml.startsWith('<?xml')) return { ok: false, error: 'XML declaration not at document start' };
+  // 2) 去掉声明后的主体
+  const body = xml.slice(xml.indexOf('?>') + 2);
+  // 3) 栈式扫描：逐 token 读 <tag ...> / </tag> / <tag .../>
+  const tagRe = /<(\/)?([A-Za-z_][\w.:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>(?!\?)/g;
+  const stack = [];
+  let m;
+  while ((m = tagRe.exec(body)) !== null) {
+    const isClose = m[1] === '/';
+    const name = m[2];
+    const attrs = m[3] || '';
+    const isSelfClose = attrs.trimEnd().endsWith('/');
+    if (isClose) {
+      const top = stack.pop();
+      if (top !== name) return { ok: false, error: `mismatched tag: expected </${top ?? 'EMPTY'}> but found </${name}>` };
+    } else if (!isSelfClose) {
+      stack.push(name);
+    }
+    // 自闭合标签不入栈
+  }
+  if (stack.length > 0) return { ok: false, error: `unclosed tags: ${stack.join(',')}` };
+  return { ok: true };
+}
+
+/** 校验一个 drawing part：严格解析 + 声明唯一 + 单根 + 无嵌套 wsDr + anchor 数 */
+function checkDrawingPart(zip, drawingFile, expectAnchors) {
+  const raw = zip.get(drawingFile).toString('utf8');
+  const res = strictXmlCheck(raw);
+  if (!res.ok) return { ok: false, error: `${drawingFile}: ${res.error}` };
+  const roots = (raw.match(/<xdr:wsDr/g) || []).length;
+  if (roots !== 1) return { ok: false, error: `${drawingFile}: <xdr:wsDr> root count=${roots} (must be 1, no nesting)` };
+  const anchors = (raw.match(/<xdr:twoCellAnchor>/g) || []).length;
+  if (expectAnchors != null && anchors !== expectAnchors) return { ok: false, error: `${drawingFile}: twoCellAnchor=${anchors} (expected ${expectAnchors})` };
+  return { ok: true };
+}
+
+/** 校验全部 chart part 严格可解析 */
+function checkAllChartParts(zip) {
+  const parts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
+  for (const p of parts) {
+    const res = strictXmlCheck(zip.get(p).toString('utf8'));
+    if (!res.ok) return { ok: false, error: `${p}: ${res.error}` };
+  }
+  return { ok: true, count: parts.length };
+}
+
+test('XLSX-R11-01: 单工作表单图表 drawing/chart XML 严格合法', async () => {
+  const root = makeTempDir('r11-01-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'single.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'v'], rows: [['a', 1], ['b', 2], ['c', 3]],
+        charts: [{ type: 'bar', title: 'T', categories: ['a', 'b', 'c'], series: [{ name: 'v', data: [1, 2, 3] }], row: 5, col: 0 }] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 1);
+    assert.ok(d.ok, `drawing1 invalid: ${d.error}`);
+    const c = checkAllChartParts(zip);
+    assert.ok(c.ok, `chart invalid: ${c.error}`);
+    assert.equal(c.count, 1, 'one chart part');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R11-02: 单工作表双图表 drawing/chart XML 严格合法', async () => {
+  const root = makeTempDir('r11-02-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'double.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b'], rows: [['x', 1, 2], ['y', 3, 4]],
+        charts: [
+          { type: 'bar', title: '图1', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 3] }], row: 4, col: 0 },
+          { type: 'line', title: '图2', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 4] }], row: 4, col: 4 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 2);
+    assert.ok(d.ok, `drawing1 (2 anchors) invalid: ${d.error}`);
+    const c = checkAllChartParts(zip);
+    assert.ok(c.ok, `chart invalid: ${c.error}`);
+    assert.equal(c.count, 2, 'two chart parts');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R11-03: 单工作表多图表（3 图）drawing/chart XML 严格合法', async () => {
+  const root = makeTempDir('r11-03-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'triple.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b', 'd'], rows: [['x', 1, 2, 3], ['y', 4, 5, 6]],
+        charts: [
+          { type: 'bar', title: 'B', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 4] }], row: 4, col: 0 },
+          { type: 'line', title: 'L', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 5] }], row: 4, col: 4 },
+          { type: 'pie', title: 'P', categories: ['x', 'y'], series: [{ name: 'd', data: [3, 6] }], row: 4, col: 8 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 3);
+    assert.ok(d.ok, `drawing1 (3 anchors) invalid: ${d.error}`);
+    const c = checkAllChartParts(zip);
+    assert.ok(c.ok, `chart invalid: ${c.error}`);
+    assert.equal(c.count, 3, 'three chart parts');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R11-04: 多工作表各自含图表 drawing/chart XML 严格合法', async () => {
+  const root = makeTempDir('r11-04-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'multi-sheet.xlsx',
+      sheets: [
+        { name: 'Alpha', headers: ['c', 'v'], rows: [['a', 10], ['b', 20]],
+          charts: [{ type: 'bar', title: 'A', categories: ['a', 'b'], series: [{ name: 'v', data: [10, 20] }], row: 4, col: 0 }] },
+        { name: 'Beta', headers: ['c', 'v'], rows: [['x', 5], ['y', 6]],
+          charts: [{ type: 'line', title: 'B', categories: ['x', 'y'], series: [{ name: 'v', data: [5, 6] }], row: 4, col: 0 }] },
+      ],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    for (const dn of ['xl/drawings/drawing1.xml', 'xl/drawings/drawing2.xml']) {
+      const d = checkDrawingPart(zip, dn, 1);
+      assert.ok(d.ok, `${dn} invalid: ${d.error}`);
+    }
+    const c = checkAllChartParts(zip);
+    assert.ok(c.ok, `chart invalid: ${c.error}`);
+    assert.equal(c.count, 2, 'two chart parts across sheets');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R11-05: 不同图表类型组合（bar+line+pie）全部严格合法', async () => {
+  const root = makeTempDir('r11-05-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'types.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b', 'd'], rows: [['x', 1, 2, 3], ['y', 4, 5, 6]],
+        charts: [
+          { type: 'bar', title: 'Bar', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 4] }], row: 4, col: 0 },
+          { type: 'line', title: 'Line', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 5] }], row: 4, col: 4 },
+          { type: 'pie', title: 'Pie', categories: ['x', 'y'], series: [{ name: 'd', data: [3, 6] }], row: 4, col: 8 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 3);
+    assert.ok(d.ok, `drawing1 invalid: ${d.error}`);
+    const c = checkAllChartParts(zip);
+    assert.ok(c.ok, `chart invalid: ${c.error}`);
+    // 三种类型都在
+    const all = zip.get('xl/charts/chart1.xml').toString('utf8') + zip.get('xl/charts/chart2.xml').toString('utf8') + zip.get('xl/charts/chart3.xml').toString('utf8');
+    assert.match(all, /c:barChart/); assert.match(all, /c:lineChart/); assert.match(all, /c:pieChart/);
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R11-06: 无图表普通 XLSX 全部 part 严格合法', async () => {
+  const root = makeTempDir('r11-06-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'nochart.xlsx',
+      sheets: [{ name: 'S1', headers: ['a', 'b', 'c'], rows: [[1, 2, 3], [4, 5, 6]] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    // 全部 .xml / .rels part 严格解析
+    const parts = [...zip.keys()].filter(k => k.endsWith('.xml') || k.endsWith('.rels'));
+    for (const p of parts) {
+      const res = strictXmlCheck(zip.get(p).toString('utf8'));
+      assert.ok(res.ok, `${p} invalid: ${res.error}`);
+    }
+    // 不应有 chart/drawing part
+    assert.equal([...zip.keys()].filter(k => /^xl\/(charts|drawings)\//.test(k)).length, 0, 'no chart/drawing parts for plain xlsx');
+  } finally { cleanup(root); }
+});
