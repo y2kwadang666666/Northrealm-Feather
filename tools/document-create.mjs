@@ -566,8 +566,10 @@ function postProcessNativeCharts(buf, charts) {
       ? (sheetNameToFile.get(entry.charts[0].ch.sheet) || `xl/worksheets/sheet${sheetNum}.xml`)
       : `xl/worksheets/sheet${sheetNum}.xml`;
 
-    // 1) drawing part：每个 chart 一个 <xdr:graphicFrame>，rId 各自独立
-    const frames = entry.charts.map(({ ch, drawRId }) => buildDrawingXml(ch, drawRId, XDR_NS, A_NS, R_NS)).join('');
+    // 1) drawing part：一份 <?xml?> 声明 + 一个 <xdr:wsDr> 根 + 多个 <xdr:twoCellAnchor> 片段 + 一个闭合。
+    //    [R11 修复] 原 buildDrawingXml 返回完整独立文档被这里再包一层 wsDr 后拼接 → 非法 XML（重复声明/嵌套根）。
+    //    现 buildDrawingAnchorXml 只返回 <xdr:twoCellAnchor> 片段，由本处统一组装成合法 XML。
+    const frames = entry.charts.map(({ ch, drawRId }) => buildDrawingAnchorXml(ch, drawRId, XDR_NS, A_NS, R_NS)).join('');
     const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
       `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
       frames +
@@ -656,7 +658,7 @@ function buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS) {
       <c:idx val="${i}"/>
       <c:order val="${i}"/>
       <c:tx><c:strRef><c:f>${esc(titleRef)}</c:f></c:strRef></c:tx>
-      <c:cat><c:strRef><c:f>${esc(`${sheetRef}!${catRef}`)}</c:f></c:cat>
+      <c:cat><c:strRef><c:f>${esc(`${sheetRef}!${catRef}`)}</c:f></c:strRef></c:cat>
       <c:val><c:numRef><c:f>${esc(`${sheetRef}!${valRef}`)}</c:f></c:numRef></c:val>
     </c:ser>`;
   }).join('');
@@ -697,9 +699,16 @@ function buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS) {
 </c:chartSpace>`;
 }
 
-/** 生成 drawing part（twoCellAnchor 锚定，graphicFrame 引用图表） */
-function buildDrawingXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
-  const ns = `xmlns:xdr="${XDR_NS}" xmlns:a="${A_NS}" xmlns:r="${R_NS}"`;
+/**
+ * 生成单个图表锚点片段（<xdr:twoCellAnchor>...</xdr:twoCellAnchor>），graphicFrame 引用图表。
+ * 【R11 修复】原 buildDrawingXml 返回完整独立文档（<?xml?> 声明 + <xdr:wsDr> 根元素），
+ * 被 postProcessNativeCharts 外层再包一层 wsDr 后 .join() 拼接 → 重复 XML 声明 + 嵌套根元素，
+ * 产生非法 XML（Excel 弹"内容损坏修复"框，openpyxl/lxml 严格解析拒绝）。
+ * 现拆分为两层：本函数只返回锚点片段（无声明/无根元素），由 postProcessNativeCharts 统一组装
+ * 一份声明 + 一个 <xdr:wsDr> 根 + 多个 anchor + 一个闭合，构成合法 XML。
+ * 保留：锚点位置/尺寸算法、graphicFrame 结构、chart 关系引用（r:id）、命名空间。
+ */
+function buildDrawingAnchorXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
   // 锚点：from = (anchorCol, anchorRow)，to = 从尺寸推算（1 列 ≈ 84.5px，1 行 ≈ 20px）
   const colPx = ch.width || 600;
   const rowPx = ch.height || 400;
@@ -708,8 +717,9 @@ function buildDrawingXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
   const toCol = Math.min(fromCol + Math.max(1, Math.ceil(colPx / 84.5)), 10);
   const toRow = Math.min(fromRow + Math.max(1, Math.ceil(rowPx / 20)), 30);
   // EMU 偏移（1px = 9525 EMU），here 用 0 offset 简化
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<xdr:wsDr ${ns}>
+  // 只返回 <xdr:twoCellAnchor> 片段——命名空间由外层 <xdr:wsDr> 统一声明（xdr/a/r/c），
+  // 片段内不再重复声明，也不再带 <?xml?> / <xdr:wsDr> 根。
+  return `
   <xdr:twoCellAnchor>
     <xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
     <xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
@@ -722,12 +732,11 @@ function buildDrawingXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
       <a:graphic>
         <a:graphicData uri="${XDR_NS.replace('spreadsheetDrawing', 'chart')}">
           <c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${chartRelId}"/>
-        </a:graphic>
+        </a:graphicData>
       </a:graphic>
     </xdr:graphicFrame>
     <xdr:clientData/>
-  </xdr:twoCellAnchor>
-</xdr:wsDr>`;
+  </xdr:twoCellAnchor>`;
 }
 
 
