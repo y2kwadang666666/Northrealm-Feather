@@ -515,6 +515,10 @@ function postProcessNativeCharts(buf, charts) {
   const sheetNameToFile = new Map(sheetOrder.map((so, i) => [so.name, sheetFileByOrder[i]]));
 
   let chartIdx = 1;
+  const perSheetDrawings = new Map();   // sheetNum → { rIds: [chartRelRId...], charts: [{ch, chartIdx}] }
+  const sheetOrderNums = [];           // 保序：每个 sheet 首次出现时记下
+  const seenSheets = new Set();
+
   for (const ch of charts) {
     try {
       const sheetFile = sheetNameToFile.get(ch.sheet) || sheetFiles[0];
@@ -527,51 +531,95 @@ function postProcessNativeCharts(buf, charts) {
       const seriesRefs = ch.seriesCols.map(c => `${colLetter(c + 1)}1:${colLetter(c + 1)}${ch.dataRows + 1}`);
 
       const chartXml = buildChartXml({ ...ch, sheet: ch.sheet || 'Sheet1' }, catRef, seriesRefs, C_NS, A_NS);
-      const drawingXml = buildDrawingXml(ch, 'rId2', XDR_NS, A_NS, R_NS);
 
-      // 写 chart part
+      // 写 chart part（每个图表独立 chart part，编号递增）
       zip.set(`xl/charts/chart${chartIdx}.xml`, Buffer.from(chartXml, 'utf8'));
-      // 写 drawing part
-      zip.set(`xl/drawings/drawing${sheetNum}.xml`, Buffer.from(drawingXml, 'utf8'));
-      // drawing rels: rId2 → chart
-      zip.set(`xl/drawings/_rels/drawing${sheetNum}.xml.rels`, Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        `<Relationship Id="rId2" Type="${R_NS}/chart" Target="../charts/chart${chartIdx}.xml"/>` +
-        `</Relationships>`, 'utf8'));
 
-      // 工作表追加 <drawing r:id="rId1"/>（必须在 </worksheet> 之前）
-      let sheetXml = (zip.get(sheetFile) || Buffer.from('')).toString('utf8');
-      if (!/<drawing\s/.test(sheetXml)) {
-        sheetXml = sheetXml.replace(/<\/worksheet>$/,
-          `<drawing r:id="rId1"/></worksheet>`);
-        zip.set(sheetFile, Buffer.from(sheetXml, 'utf8'));
+      // ── 同工作表多图表聚合到一个 drawing part ──
+      // OOXML 规范：一个 worksheet 通过 <drawing r:id> 指向一个 drawing part，
+      // 该 drawing part 内可包含多个 <xdr:graphicFrame>，每个 graphicFrame 通过
+      // 自己的 rId 指向各自独立的 chart part。旧实现按 sheetNum 写 drawing，
+      // 同 sheet 第二个图会 zip.set 覆盖第一个 → 第一个 chart 关系链丢失成孤儿。
+      // 修复：同一 sheetNum 只写一次 drawing part（含全部 graphicFrame），
+      // 后续同 sheet 图表只追加 graphicFrame 到已有 drawing 的 rels。
+      let entry = perSheetDrawings.get(sheetNum);
+      if (!entry) {
+        entry = { rIds: [], charts: [] };
+        perSheetDrawings.set(sheetNum, entry);
+        sheetOrderNums.push(sheetNum);
+        seenSheets.add(sheetNum);
       }
-      // 工作表 rels: rId1 → drawing
-      const wsRelsPath = `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`;
-      let wsRels = (zip.get(wsRelsPath) || Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)).toString('utf8');
-      if (!/drawing\d+\.xml/.test(wsRels)) {
-        wsRels = wsRels.replace(/<\/Relationships>$/,
-          `<Relationship Id="rId1" Type="${R_NS}/drawing" Target="../drawings/drawing${sheetNum}.xml"/></Relationships>`);
-        zip.set(wsRelsPath, Buffer.from(wsRels, 'utf8'));
-      }
-
-      // [Content_Types].xml 追加 chart + drawing Override
-      const ctPath = '[Content_Types].xml';
-      let ct = (zip.get(ctPath) || Buffer.from(
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)).toString('utf8');
-      const chartOv = `<Override PartName="/xl/charts/chart${chartIdx}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
-      const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml+xml"/>`;
-      if (!ct.includes(chartOv)) ct = ct.replace(/<\/Types>$/, `${chartOv}</Types>`);
-      if (!ct.includes(drawOv)) ct = ct.replace(/<\/Types>$/, `${drawOv}</Types>`);
-      zip.set(ctPath, Buffer.from(ct, 'utf8'));
-
+      const drawRId = `rId${entry.charts.length + 2}`; // rId2, rId3, rId4...
+      entry.rIds.push(drawRId);
+      entry.charts.push({ ch, chartIdx, drawRId });
       chartIdx++;
     } catch (e) {
-      // 单个图表失败：跳过该图表，不影响其他
-      continue;
+      chartIdx++; // 保持编号连续，单个图失败不影响后续
     }
+  }
+
+  // ── 按 sheet 写 drawing part / drawing.rels / worksheet / worksheet.rels / Content_Types ──
+  for (const sheetNum of sheetOrderNums) {
+    const entry = perSheetDrawings.get(sheetNum);
+    if (!entry || entry.charts.length === 0) continue;
+    const sheetFile = entry.charts.length === 1
+      ? (sheetNameToFile.get(entry.charts[0].ch.sheet) || `xl/worksheets/sheet${sheetNum}.xml`)
+      : `xl/worksheets/sheet${sheetNum}.xml`;
+
+    // 1) drawing part：每个 chart 一个 <xdr:graphicFrame>，rId 各自独立
+    const frames = entry.charts.map(({ ch, drawRId }) => buildDrawingXml(ch, drawRId, XDR_NS, A_NS, R_NS)).join('');
+    const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+      frames +
+      `</xdr:wsDr>`;
+    zip.set(`xl/drawings/drawing${sheetNum}.xml`, Buffer.from(drawingXml, 'utf8'));
+
+    // 2) drawing.rels：每个 chart 一条 Relationship，rId 唯一
+    const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      entry.charts.map(({ chartIdx: ci, drawRId }) =>
+        `<Relationship Id="${drawRId}" Type="${R_NS}/chart" Target="../charts/chart${ci}.xml"/>`).join('') +
+      `</Relationships>`;
+    zip.set(`xl/drawings/_rels/drawing${sheetNum}.xml.rels`, Buffer.from(relsXml, 'utf8'));
+
+    // 3) worksheet 追加 <drawing r:id="rId1"/>（幂等：已存在则跳过）
+    let sheetXml = (zip.get(sheetFile) || Buffer.from('')).toString('utf8');
+    if (sheetXml && !/<drawing\s/.test(sheetXml)) {
+      sheetXml = sheetXml.replace(/<\/worksheet>$/, `<drawing r:id="rId1"/></worksheet>`);
+      zip.set(sheetFile, Buffer.from(sheetXml, 'utf8'));
+    }
+
+    // 4) worksheet.rels：rId1 → drawing（幂等 + 兼容 ExcelJS 自闭合写法）
+    const wsRelsPath = `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`;
+    let wsRels = (zip.get(wsRelsPath) || Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)).toString('utf8');
+    if (!/drawing\d+\.xml/.test(wsRels)) {
+      const rel = `<Relationship Id="rId1" Type="${R_NS}/drawing" Target="../drawings/drawing${sheetNum}.xml"/>`;
+      // ExcelJS writes worksheet .rels as a SELF-CLOSING <Relationships .../> element
+      // (no closing tag), so a replace anchored on </Relationships> silently does
+      // nothing and the drawing relationship is never injected — the worksheet keeps
+      // <drawing r:id="rId1"/> pointing at a relationship that does not exist, and
+      // Excel COM sees zero ChartObjects. Expand the self-closing form into an open +
+      // close pair before inserting, so the relationship lands inside the element.
+      if (/<\/Relationships>/.test(wsRels)) {
+        wsRels = wsRels.replace(/<\/Relationships>$/, `${rel}</Relationships>`);
+      } else {
+        wsRels = wsRels.replace(/<Relationships([^>]*)\/>$/, `<Relationships$1>${rel}</Relationships>`);
+      }
+      zip.set(wsRelsPath, Buffer.from(wsRels, 'utf8'));
+    }
+
+    // 5) [Content_Types].xml 追加 chart + drawing Override（幂等）
+    const ctPath = '[Content_Types].xml';
+    let ct = (zip.get(ctPath) || Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)).toString('utf8');
+    const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml+xml"/>`;
+    if (!ct.includes(drawOv)) ct = ct.replace(/<\/Types>$/, `${drawOv}</Types>`);
+    for (const { chartIdx: ci } of entry.charts) {
+      const chartOv = `<Override PartName="/xl/charts/chart${ci}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
+      if (!ct.includes(chartOv)) ct = ct.replace(/<\/Types>$/, `${chartOv}</Types>`);
+    }
+    zip.set(ctPath, Buffer.from(ct, 'utf8'));
   }
 
   return zipToBuffer(zip);

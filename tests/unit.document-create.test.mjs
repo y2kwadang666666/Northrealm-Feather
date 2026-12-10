@@ -512,6 +512,165 @@ test('DOC-26: XLSX 原生柱状图（OOXML chart part）', async () => {
   } finally { cleanup(root); }
 });
 
+test('DOC-130: XLSX 图表关系链完整（worksheet.rels 含 drawing 关系）', async () => {
+  // 【根因回归】R6 缺陷：ExcelJS 写 worksheet .rels 为自闭合 <Relationships .../>，
+  // 旧代码用 replace(/<\/Relationships>$/) 要求闭合标签 → 替换静默失败 → drawing
+  // 关系从未注入 → sheet 的 <drawing r:id="rId1"/> 指向不存在的 rId1 → Excel COM
+  // 看不到任何 ChartObject。本测试断言关系链每个环节都真实存在。
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'relchain.xlsx',
+      sheets: [
+        {
+          name: '数据',
+          headers: ['月份', '销售额'],
+          rows: [['1月', 100], ['2月', 150], ['3月', 130]],
+          charts: [
+            {
+              type: 'bar',
+              title: '月度销售',
+              categories: ['1月', '2月', '3月'],
+              series: [{ name: '销售额', data: [100, 150, 130] }],
+              row: 5,
+              col: 1,
+            },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    const zip = parseZip(fs.readFileSync(result.path));
+
+    // ① worksheet XML 声明了 <drawing r:id="rId1"/>
+    const sheetXml = zip.get('xl/worksheets/sheet1.xml').toString('utf8');
+    assert.match(sheetXml, /<drawing\s+r:id="rId1"\s*\/>/, 'sheet must declare drawing reference');
+
+    // ② worksheet .rels 必须含 rId1 → drawing1.xml 的关系（这是修复点：此前为空骨架）
+    const wsRels = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
+    assert.match(wsRels, /Id="rId1"[^>]*Target="\.\.\/drawings\/drawing1\.xml"/,
+      'worksheet .rels MUST contain rId1 -> drawing1.xml relationship (was missing in R6)');
+
+    // ③ drawing .rels 必须含 rId2 → chart1.xml 的关系
+    const drawRels = zip.get('xl/drawings/_rels/drawing1.xml.rels').toString('utf8');
+    assert.match(drawRels, /Id="rId2"[^>]*Target="\.\.\/charts\/chart1\.xml"/,
+      'drawing .rels must contain rId2 -> chart1.xml relationship');
+
+    // ④ [Content_Types] 声明了 chart 与 drawing 两个 part
+    const ct = zip.get('[Content_Types].xml').toString('utf8');
+    assert.match(ct, /PartName="\/xl\/charts\/chart1\.xml"/, 'Content_Types must declare chart part');
+    assert.match(ct, /PartName="\/xl\/drawings\/drawing1\.xml"/, 'Content_Types must declare drawing part');
+
+    // ⑤ chart part 的数据引用指向真实 sheet（'数据'!B2）
+    const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
+    assert.match(chartXml, /'数据'!\$?B2/, 'chart data reference must point to real sheet cells');
+  } finally { cleanup(root); }
+});
+
+test('DOC-131: XLSX 多工作表图表各自引用独立 drawing（不串用）', async () => {
+  // 多 sheet 场景：每个 sheet 的 .rels 必须指向各自的 drawing，且 drawing 数 == 图表数
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'multisheet-rels.xlsx',
+      sheets: [
+        {
+          name: 'Q1',
+          headers: ['月份', '销售额'],
+          rows: [['1月', 300], ['2月', 350], ['3月', 420]],
+          charts: [
+            { type: 'bar', title: 'Q1销售', categories: ['1月', '2月', '3月'], series: [{ name: '销售额', data: [300, 350, 420] }], row: 4, col: 1 },
+          ],
+        },
+        {
+          name: 'Q2',
+          headers: ['月份', '销售额'],
+          rows: [['4月', 500], ['5月', 480], ['6月', 560]],
+          charts: [
+            { type: 'line', title: 'Q2销售', categories: ['4月', '5月', '6月'], series: [{ name: '销售额', data: [500, 480, 560] }], row: 4, col: 1 },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    const zip = parseZip(fs.readFileSync(result.path));
+
+    // 两个 sheet 各有一个 drawing 关系，且指向不同的 drawing part
+    const rels1 = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
+    const rels2 = zip.get('xl/worksheets/_rels/sheet2.xml.rels').toString('utf8');
+    assert.match(rels1, /Target="\.\.\/drawings\/drawing1\.xml"/, 'sheet1 must reference drawing1');
+    assert.match(rels2, /Target="\.\.\/drawings\/drawing2\.xml"/, 'sheet2 must reference drawing2');
+
+    // 两个 chart part 都存在
+    assert.ok(zip.has('xl/charts/chart1.xml'), 'chart1 must exist');
+    assert.ok(zip.has('xl/charts/chart2.xml'), 'chart2 must exist');
+  } finally { cleanup(root); }
+});
+
+test('DOC-132: XLSX 同工作表多图表共享一个 drawing，全部 chart 关系链完整', async () => {
+  // 同 sheet 双图表：旧实现按 sheetNum 写 drawing 会覆盖前一个，导致第一个
+  // chart 的 drawing 关系丢失（孤儿 part）。修复后：同一 sheet 只写一个 drawing
+  // part（含多个 <xdr:graphicFrame>），每个 chart 用独立 rId 指向自己的 chart part。
+  // 此测试锁住"同工作表多图表"场景，防止未来回归为"仅最后一个图可见"。
+  const root = makeTempDir();
+  try {
+    const ctx = makeCtx(root);
+    const result = await createDocument({
+      format: 'xlsx',
+      output: 'same-sheet-multi-chart.xlsx',
+      sheets: [
+        {
+          name: '数据',
+          headers: ['品类', 'A', 'B'],
+          rows: [['x', 1, 2], ['y', 3, 4]],
+          charts: [
+            { type: 'bar', title: '图1', categories: ['x', 'y'], series: [{ name: 'A', data: [1, 3] }], row: 4, col: 0 },
+            { type: 'line', title: '图2', categories: ['x', 'y'], series: [{ name: 'B', data: [2, 4] }], row: 4, col: 4 },
+          ],
+        },
+      ],
+    }, ctx);
+    assert.ok(fs.existsSync(result.path));
+    const zip = parseZip(fs.readFileSync(result.path));
+
+    // 两个 chart part 都存在
+    assert.ok(zip.has('xl/charts/chart1.xml'), 'chart1 must exist');
+    assert.ok(zip.has('xl/charts/chart2.xml'), 'chart2 must exist');
+
+    // 同 sheet 只允许一个 drawing part（不允许被覆盖）
+    const drawingParts = [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k));
+    assert.equal(drawingParts.length, 1, 'same-sheet charts must share one drawing part, got: ' + drawingParts.join(','));
+
+    // drawing.rels 必须含 rId2→chart1 和 rId3→chart2 两条关系
+    const drwRels = zip.get('xl/drawings/_rels/drawing1.xml.rels').toString('utf8');
+    assert.match(drwRels, /Id="rId2"[^>]*Target="\.\.\/charts\/chart1\.xml"/, 'rId2 must point to chart1');
+    assert.match(drwRels, /Id="rId3"[^>]*Target="\.\.\/charts\/chart2\.xml"/, 'rId3 must point to chart2');
+    // rId 唯一性：不应出现重复 Id
+    const rids = drwRels.match(/Id="(rId\d+)"/g) || [];
+    assert.equal(new Set(rids).size, rids.length, 'drawing rels rId must be unique: ' + rids.join(','));
+
+    // drawing part 必须含 2 个 graphicFrame
+    const drw = zip.get('xl/drawings/drawing1.xml').toString('utf8');
+    const frames = (drw.match(/<xdr:graphicFrame>/g) || []).length;
+    assert.equal(frames, 2, 'drawing must hold 2 graphicFrame for 2 charts, got ' + frames);
+
+    // worksheet 仍通过单个 rId1 引用该 drawing
+    const wsRels = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
+    assert.match(wsRels, /Id="rId1"[^>]*Target="\.\.\/drawings\/drawing1\.xml"/, 'sheet1 must reference drawing1 via rId1');
+    const s1 = zip.get('xl/worksheets/sheet1.xml').toString('utf8');
+    assert.match(s1, /<drawing r:id="rId1"\/>/, 'sheet1.xml must declare <drawing r:id="rId1"/>');
+
+    // Content_Types 两个 chart 都必须声明（不能孤儿）
+    const ct = zip.get('[Content_Types].xml').toString('utf8');
+    assert.match(ct, /PartName="\/xl\/charts\/chart1\.xml"/, 'chart1 must be in Content_Types');
+    assert.match(ct, /PartName="\/xl\/charts\/chart2\.xml"/, 'chart2 must be in Content_Types');
+  } finally { cleanup(root); }
+});
+
 test('DOC-26b: XLSX 折线图 + 饼图（多类型）', async () => {
   const root = makeTempDir();
   try {
