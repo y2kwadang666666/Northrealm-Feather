@@ -1219,9 +1219,44 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               });
             });
             if (hasSideEffect) {
-              // 有副作用的任务：空文本总结非失败判据，直接 COMPLETED
-              // （文件/命令结果已落盘，用户可从事件日志追溯）
-              // 不 break，落入下方 COMPLETED 逻辑
+              // §NRF-WO-050-R7 P2.3 空回答守卫增强：有副作用但空文本时，
+              // 检查 TASK.md 中列出的必要文件是否全部存在。
+              // 之前：无条件 COMPLETED（漏写文件仍标记完成 → 可靠性缺陷）
+              // 现在：文件全部存在 → COMPLETED；缺失 → nudge 要求补充
+              let missingFiles = null;
+              try {
+                const taskMdPath = path.join(config.workspace, 'TASK.md');
+                if (fs.existsSync(taskMdPath)) {
+                  const taskMd = fs.readFileSync(taskMdPath, 'utf8');
+                  // 提取 TASK.md 中列出的 .mjs/.js 文件（如 "parser.mjs", "test.mjs"）
+                  const fileRefs = [...taskMd.matchAll(/(\w[\w./-]*\.(?:mjs|js))/g)].map(m => m[1]);
+                  if (fileRefs.length > 0) {
+                    missingFiles = fileRefs.filter(f => !fs.existsSync(path.join(config.workspace, f)));
+                  }
+                }
+              } catch { /* 检查失败不阻断，降级为直接 COMPLETED */ }
+              if (!missingFiles || missingFiles.length === 0) {
+                // 必要文件全部存在 → 空文本总结非失败判据，直接 COMPLETED
+                // （文件/命令结果已落盘，用户可从事件日志追溯）
+                // 不 break，落入下方 COMPLETED 逻辑
+              } else if (!emptyAnswerNudged) {
+                // 必要文件缺失 → nudge 要求模型补充（只补一次）
+                emptyAnswerNudged = true;
+                const nudge = {
+                  role: 'user',
+                  content: `以下必要文件尚未创建：${missingFiles.join(', ')}。请先创建这些文件，然后总结你已完成的工作。`,
+                  _source: 'system-missing-file-nudge',
+                };
+                session.messages.push(nudge);
+                session.events.append('message', { message: nudge });
+                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', missing: missingFiles });
+                continue; // 补一轮，要求模型补充缺失文件
+              } else {
+                // 补后仍缺文件 → 标记 COMPLETED 但记录 warning（不升级为 FAILED，因为文件可能不需要）
+                emit('step.finished', { taskId: task.id, step, outcome: 'completed_with_warnings' });
+                emit('task.warning', { taskId: task.id, step, missingFiles });
+                // 落入下方 COMPLETED 逻辑
+              }
             } else if (!emptyAnswerNudged && !emptyAnswerFinal) {
               // 纯问答任务第一次空回答：补答
               emptyAnswerNudged = true;
