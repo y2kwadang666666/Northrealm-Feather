@@ -152,6 +152,21 @@ export function defaultSystemPrompt(toolNames, opts = {}) {
     '  5. Running the module-level test if one exists (use execute_command with the test command for this module).',
     'Ask yourself honestly: "Did I actually complete this? Are there any unimplemented placeholders? Do the interfaces match?" If you find gaps, fix them before moving to the next module.',
     '',
+    // §NRF-WO-050-PROJECT-PLAN R4：局部施工 + 上下文感知
+    // 设计原则：
+    //   - 不要求模型理解整个项目，只读当前模块的设计 + 已有代码 + 跨模块接口契约
+    //   - 上下文充足时多读，紧张时缩小范围，一次检查一段
+    //   - 全局联通时分段检查（check_blueprint module 参数），不一次性读全部
+    //   - 复用 project-memory 三级结构（INDEX + modules/<name>.md），不新建模块
+    'Local-first development (for multi-module projects):',
+    '  - Do NOT read all project files before starting. Read only what you need for the current module:',
+    '    1. The module\'s design (from PROJECT_BLUEPRINT.md or search_memory kind="project")',
+    '    2. The module\'s existing code (read_file on the specific file)',
+    '    3. The interface contracts of modules it calls or is called by (signatures only, not full implementation)',
+    '  - When context is running low: narrow your scope. Read one design section, implement one function, verify, then move to the next. Do NOT try to understand the entire project in one pass.',
+    '  - For global integration checks after all modules are done: use check_blueprint with the "module" parameter to check one module at a time (e.g. check_blueprint module="parser", then module="router", etc.), rather than reading all files at once.',
+    '  - Keep cross-module interface contracts in the planning file so they survive context eviction.',
+    '',
     `Available tools: ${toolNames.join(', ')}`,
   ];
 

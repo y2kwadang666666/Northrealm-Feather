@@ -23,15 +23,20 @@ export function registerBlueprintCheckTools(registry, opts) {
           type: 'string',
           enum: ['all', 'placeholders', 'files', 'interfaces', 'orphans'],
           description: 'What to check. Default: all'
+        },
+        module: {
+          type: 'string',
+          description: 'Check a specific module (e.g. "parser" or "router"). Limits the scan to files whose name contains this keyword. Use for segmented checks when context is limited.'
         }
       },
       additionalProperties: false
     },
     async execute(args, ctx) {
       const focus = args.focus ?? 'all';
+      const moduleFilter = args.module || '';
       const results = {};
-      
-      // 1. 收集所有代码文件
+
+      // 1. 收集代码文件（可选按模块过滤，R4 分段检查）
       const files = [];
       const walk = (dir) => {
         try {
@@ -44,12 +49,16 @@ export function registerBlueprintCheckTools(registry, opts) {
         } catch {}
       };
       walk(workspace);
-      
-      // 2. 读取所有代码内容
-      const contents = files.map(f => {
+      const filteredFiles = moduleFilter
+        ? files.filter(f => path.basename(f).includes(moduleFilter))
+        : files;
+
+      // 2. 读取代码内容（按模块过滤后）
+      const contents = filteredFiles.map(f => {
         try { return { file: path.relative(workspace, f), content: fs.readFileSync(f, 'utf8') }; }
         catch { return { file: path.relative(workspace, f), content: '' }; }
       });
+      if (moduleFilter) results.scope = { module: moduleFilter, filesScanned: contents.length };
       
       // 3. 检查占位符
       if (focus === 'all' || focus === 'placeholders') {
