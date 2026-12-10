@@ -1236,7 +1236,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               let problems = null;   // 问题列表（check-fail 时）
               let unableReason = null; // 原因（check-unable 时）
               try {
-                const taskMdPath = path.join(config.workspace, 'TASK.md');
+                // R10-FINAL：config.workspace 可能是 createWorkspaceGuard 返回的对象
+                // （{root, rootReal, resolve, relative}），不是纯字符串路径。
+                // 用 guard.root 获取真实工作区路径，避免 path.join(对象, 文件名) 抛 ERR_INVALID_ARG_TYPE。
+                const workspacePath = config.workspace?.root ?? config.workspace;
+                const taskMdPath = path.join(workspacePath, 'TASK.md');
                 if (fs.existsSync(taskMdPath)) {
                   const taskMd = fs.readFileSync(taskMdPath, 'utf8');
                   // 提取 TASK.md 中列出的目标文件
@@ -1255,8 +1259,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                     let nodeTimedOut = false;
                     for (const f of fileRefs) {
                       // R9 工作区边界：解析后路径必须在 workspace 内
-                      const resolved = path.resolve(config.workspace, f);
-                      const rel = path.relative(config.workspace, resolved);
+                      // R10-FINAL：用 workspacePath（guard.root）而非 config.workspace（可能是对象）
+                      const resolved = path.resolve(workspacePath, f);
+                      const rel = path.relative(workspacePath, resolved);
                       if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
                       const fp = resolved;
                       // 第一层：文件存在且非空
