@@ -54,8 +54,17 @@ function sha256File(file) {
 }
 
 function gitHead() {
-  // 优先直读 .git 元数据：spawnSync('git') 在受限 PATH 下可能不可用，
-  // 曾导致清单里 gitHead=unknown，发行包失去可溯源提交号。
+  // 【R8 P2】改用 `git rev-parse HEAD` 标准命令获取提交号，不再手工解析 .git/HEAD。
+  // 旧实现曾导致 manifest gitHead=652eefb（R5）而实际 HEAD 已到 R6/R7——
+  // 根因是 .git/refs/heads/main 在 fetch 后未更新，或 build 时 HEAD 指向旧提交。
+  // 现在：spawnSync git rev-parse HEAD，失败时回退到 .git/HEAD 直读，再失败则 'unknown'。
+  try {
+    const { stdout, status } = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoRoot, encoding: 'utf8', timeout: 5000,
+    });
+    if (status === 0 && stdout.trim()) return stdout.trim();
+  } catch { /* git 不可用，走回退 */ }
+  // 回退：直读 .git/HEAD（受限 PATH 下 spawnSync git 可能不可用）
   try {
     const gitDir = path.join(repoRoot, '.git');
     const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
@@ -71,7 +80,7 @@ function gitHead() {
       }
       return 'unknown';
     }
-    return head; // detached HEAD 时 HEAD 本身就是提交号
+    return head;
   } catch {
     return 'unknown';
   }
@@ -82,6 +91,42 @@ const nodeBin = process.env.FEATHER_NODE_BIN || process.execPath;
 if (!fs.existsSync(nodeBin)) fail(`内置运行时来源不存在: ${nodeBin}`);
 const nodeLicenseSrc = path.join(path.dirname(nodeBin), 'LICENSE');
 if (!fs.existsSync(nodeLicenseSrc)) fail(`找不到 Node 许可证文件: ${nodeLicenseSrc}`);
+
+// 【R8 P2】工作区检查：发行构建前，若仓库有未提交的**生产代码**（cli/core/models/tools/
+// storage/runtime/gui/package.json），则停止构建并报告。
+// 原因：发行包必须可溯源到某个 Git 提交；若工作区有未提交改动，发行包内的代码
+// 与 manifest.gitHead 指向的提交不一致，用户拿到的是一个"幽灵版本"。
+// 文档/报告（docs/）和测试（tests/）不影响发行包内容，不阻断构建。
+const PRODUCTION_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime', 'gui'];
+const PRODUCTION_FILES = ['package.json', 'package-lock.json'];
+try {
+  const { stdout: stOut, status: stStatus } = spawnSync('git', ['status', '--porcelain'], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 5000,
+  });
+  if (stStatus === 0 && stOut) {
+    const lines = stOut.trim().split('\n').filter(Boolean);
+    const dirtyProd = [];
+    for (const line of lines) {
+      // git status --porcelain 格式：XY<space>path
+      // XY 占 2 字符（X=index, Y=worktree），后面跟 1 个空格分隔符，然后是路径。
+      // 用正则稳健提取路径，避免 slice(3) 在特殊情况下错位。
+      // XY 各 1 字符：X ∈ {M,A,D,R,C,U?,space}, Y ∈ {M,A,D,R,C,U?,space}
+      const m = line.match(/^([A-Z? ])([A-Z? ])\s+(.+)$/);
+      if (!m) continue;
+      const filePath = m[3].trim();
+      // git 输出路径分隔符始终是 /（即使在 Windows），不用 path.sep
+      const isProd =
+        PRODUCTION_FILES.includes(filePath) ||
+        PRODUCTION_DIRS.some((d) => filePath === d || filePath.startsWith(d + '/'));
+      if (isProd) dirtyProd.push(filePath);
+    }
+    if (dirtyProd.length > 0) {
+      fail(`发行构建阻断：工作区有 ${dirtyProd.length} 个未提交的生产代码文件。\n` +
+        `发行包必须可溯源到已提交版本。请先 commit 以下文件再构建：\n  ${dirtyProd.join('\n  ')}\n` +
+        `（文档/测试文件不影响发行包内容，无需提交）`);
+    }
+  }
+} catch { /* git 不可用时不阻断，但 gitHead 会是 unknown */ }
 
 const outName = `Northrealm-Feather-${version}-win-x64`;
 const distRoot = path.join(repoRoot, 'dist');
@@ -330,7 +375,11 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
 });
 
  //  7. 清单
-  const stats = dirStats(outDir);
+  // 【R8 P2】files/bytes 口径固定：含 manifest 自身，不重复计数。
+  // 旧实现：dirStats 在写 manifest 前跑，统计的是"不含 manifest"的文件。
+  // 新口径：先 dirStats 得到基础值（不含 manifest），再预计算 manifest JSON 大小，
+  // files+1、bytes+manifestSize，确保 manifest 记录的 files/bytes 包含它自己。
+  const baseStats = dirStats(outDir);
   const manifest = {
     product: 'Northrealm Feather',
     productZh: '北境灵羽',
@@ -348,17 +397,29 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
     },
     entry: { gui: 'Start-GUI.cmd', stop: 'Stop-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
     homeMarker: 'Northrealm-Feather.portable',
-    files: stats.files,
-    bytes: stats.bytes,
+    // 先填基础值（不含自身），写入后校正
+    files: baseStats.files,
+    bytes: baseStats.bytes,
     verification: verify,
     zeroNpmDependencies: false,
     npmDependencies: ['docx', 'exceljs', 'pptxgenjs'],
     requiresInstall: false,
   };
-  fs.writeFileSync(path.join(outDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+  // 预计算 manifest 自身大小，校正 files/bytes 为"含 manifest"口径
+  let manifestJson = JSON.stringify(manifest, null, 2);
+  let manifestSize = Buffer.byteLength(manifestJson, 'utf8');
+  manifest.files = baseStats.files + 1;
+  manifest.bytes = baseStats.bytes + manifestSize;
+  // 校正后大小可能微变（+1/+size 的数字位数变化），再算一次收敛
+  manifestJson = JSON.stringify(manifest, null, 2);
+  manifestSize = Buffer.byteLength(manifestJson, 'utf8');
+  manifest.bytes = baseStats.bytes + manifestSize;
+  fs.writeFileSync(path.join(outDir, 'release-manifest.json'), manifestJson, 'utf8');
 
  //  8. 汇总
   const failed = verify.filter((v) => !v.ok);
+  // 最终体积 = 含 manifest 自身（与 manifest.files/bytes 口径一致）
+  const stats = { files: manifest.files, bytes: manifest.bytes };
   log(`\n发行包: ${outDir}`);
   log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);
   log(`运行时: ${nodeVer} · sha256 ${nodeSha.slice(0, 16)}…`);
