@@ -2104,3 +2104,303 @@ test('XLSX-R11-06: 无图表普通 XLSX 全部 part 严格合法', async () => {
     assert.equal([...zip.keys()].filter(k => /^xl\/(charts|drawings)\//.test(k)).length, 0, 'no chart/drawing parts for plain xlsx');
   } finally { cleanup(root); }
 });
+
+// ── R13 自动回归：固化 R12 两处生产修复（ContentType + 锚点方向）────────
+// 【做什么】把 R12 真实 Excel 16 发现的两个缺陷固化为自动化回归测试：
+//   R13-01~03 ContentType 正确性（drawing 用 ...drawing+xml、chart 用 ...drawingml.chart+xml，无错误残留）
+//   R13-04~06 drawing→chart 关系完整性（单图/多图/多 sheet 隔离，引用全部指向存在的 chart part）
+//   R13-07~10 锚点方向与边界（toCol>fromCol 且 toRow>fromRow，col=10/12 历史故障边界、连续布局、大位置不超范围）
+// 【为什么存在】R11 的 openpyxl/严格 XML 测试不校验 ContentType 值与锚点方向语义，
+//   导致 R12 真实 Excel 16 才暴露这两类缺陷。本组测试用真实生成 + 读 ZIP 内真实 XML 做
+//   结构化验证（解析锚点坐标、逐个 Override 比对 ContentType、关系 Target 指向存在 chart），
+//   不用正则计数代替结构验证。
+// 【如何实现】复用本文件 strictXmlCheck（栈式标签配对）+ parseZip + makeCtx，
+//   额外用 DOM 级解析提取 twoCellAnchor 的 from/to 坐标做方向/范围断言。
+// 【与谁关联】tools/document-create.mjs（buildDrawingAnchorXml / postProcessNativeCharts 的 ContentType 注入）
+// 【不可破坏的约定】只增不改——保留上方 XLSX-R11-01~06 全部既有测试，不删除、不跳过、不降断言。
+
+const CT_DRAW_OK = 'application/vnd.openxmlformats-officedocument.drawing+xml';
+const CT_CHART_OK = 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
+
+/** 从 drawing XML 提取全部 twoCellAnchor 的 from/to 坐标（DOM 解析，非正则计数） */
+function extractAnchors(drawingXml) {
+  const XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
+  const anchors = [];
+  // 用正则逐 anchor 块解析（drawing 结构固定：from/to 各含 col/row）
+  const anchorRe = /<xdr:twoCellAnchor>[\s\S]*?<xdr:from>[\s\S]*?<\/xdr:from>[\s\S]*?<xdr:to>[\s\S]*?<\/xdr:to>[\s\S]*?<\/xdr:twoCellAnchor>/g;
+  let m;
+  while ((m = anchorRe.exec(drawingXml)) !== null) {
+    const block = m[0];
+    const fromPart = block.match(/<xdr:from>[\s\S]*?<\/xdr:from>/)[0];
+    const toPart = block.match(/<xdr:to>[\s\S]*?<\/xdr:to>/)[0];
+    const fc = parseInt((fromPart.match(/<xdr:col>(\d+)<\/xdr:col>/) || [])[1], 10);
+    const fr = parseInt((fromPart.match(/<xdr:row>(\d+)<\/xdr:row>/) || [])[1], 10);
+    const tc = parseInt((toPart.match(/<xdr:col>(\d+)<\/xdr:col>/) || [])[1], 10);
+    const tr = parseInt((toPart.match(/<xdr:row>(\d+)<\/xdr:row>/) || [])[1], 10);
+    if (Number.isNaN(fc) || Number.isNaN(fr) || Number.isNaN(tc) || Number.isNaN(tr)) {
+      throw new Error(`anchor parse failed: ${block.slice(0, 120)}`);
+    }
+    anchors.push({ fromCol: fc, fromRow: fr, toCol: tc, toRow: tr });
+  }
+  return anchors;
+}
+
+/** 校验所有 drawing 锚点：toCol>fromCol 且 toRow>fromRow、无负坐标、不超 Excel 合法范围 */
+function assertAnchorDirection(zip, label) {
+  const drawingFiles = [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k));
+  let checked = 0;
+  for (const f of drawingFiles) {
+    const anchors = extractAnchors(zip.get(f).toString('utf8'));
+    for (const a of anchors) {
+      checked++;
+      assert.ok(a.toCol > a.fromCol, `${label} ${f}: toCol(${a.toCol}) must be > fromCol(${a.fromCol})`);
+      assert.ok(a.toRow > a.fromRow, `${label} ${f}: toRow(${a.toRow}) must be > fromRow(${a.fromRow})`);
+      assert.ok(a.fromCol >= 0 && a.fromRow >= 0 && a.toCol >= 0 && a.toRow >= 0,
+        `${label} ${f}: no negative coords (from=(${a.fromCol},${a.fromRow}) to=(${a.toCol},${a.toRow}))`);
+      assert.ok(a.fromCol <= 16383 && a.toCol <= 16383 && a.fromRow <= 1048575 && a.toRow <= 1048575,
+        `${label} ${f}: within Excel legal range (max col 16383, max row 1048575)`);
+    }
+  }
+  return checked;
+}
+
+/** 校验 [Content_Types].xml：每个 drawing part 用 ...drawing+xml、每个 chart part 用 ...drawingml.chart+xml、无错误残留 */
+function assertContentTypes(zip, label) {
+  const ct = zip.get('[Content_Types].xml').toString('utf8');
+  // 无错误残留
+  assert.ok(!ct.includes('drawingml+xml'), `${label}: [Content_Types] must not contain wrong ...drawingml+xml`);
+  // 每个 drawing part 的 Override ContentType 必须是 ...drawing+xml
+  for (const f of [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k))) {
+    const pn = '/' + f;
+    const m = ct.match(new RegExp('PartName="' + pn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '" ContentType="([^"]+)"'));
+    assert.ok(m, `${label}: missing Override for ${pn}`);
+    assert.equal(m[1], CT_DRAW_OK, `${label}: ${pn} ContentType=${m[1]} (expected ${CT_DRAW_OK})`);
+  }
+  // 每个 chart part 的 Override ContentType 必须是 ...drawingml.chart+xml
+  for (const f of [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k))) {
+    const pn = '/' + f;
+    const m = ct.match(new RegExp('PartName="' + pn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '" ContentType="([^"]+)"'));
+    assert.ok(m, `${label}: missing Override for ${pn}`);
+    assert.equal(m[1], CT_CHART_OK, `${label}: ${pn} ContentType=${m[1]} (expected ${CT_CHART_OK})`);
+  }
+}
+
+/** 校验 drawing.rels 的每个 chart 引用指向真实存在的 chart part（结构验证，非正则计数） */
+function assertDrawingRelsIntegrity(zip, label) {
+  const names = new Set(zip.keys());
+  for (const f of [...zip.keys()].filter(k => /^xl\/drawings\/_rels\/drawing\d+\.xml\.rels$/.test(k))) {
+    const rtxt = zip.get(f).toString('utf8');
+    const targets = [...rtxt.matchAll(/Target="\.\.\/charts\/(chart\d+)\.xml"/g)].map(x => x[1]);
+    assert.ok(targets.length > 0, `${label} ${f}: drawing rels must reference at least one chart`);
+    for (const t of targets) {
+      assert.ok(names.has('xl/charts/' + t + '.xml'),
+        `${label} ${f}: references ${t}.xml which does not exist in ZIP`);
+    }
+  }
+}
+
+test('XLSX-R13-01: drawing part ContentType 必须是 ...drawing+xml（R12 修复①回归）', async () => {
+  const root = makeTempDir('r13-01-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'ct.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'v'], rows: [['a', 1], ['b', 2]],
+        charts: [{ type: 'bar', title: 'T', categories: ['a', 'b'], series: [{ name: 'v', data: [1, 2] }], row: 4, col: 0 }] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assert.ok(zip.get('xl/drawings/drawing1.xml'), 'drawing1 exists');
+    assertContentTypes(zip, 'R13-01');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-02: chart part ContentType 必须是 ...drawingml.chart+xml', async () => {
+  const root = makeTempDir('r13-02-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'ct2.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'v'], rows: [['a', 1], ['b', 2]],
+        charts: [{ type: 'line', title: 'T', categories: ['a', 'b'], series: [{ name: 'v', data: [1, 2] }], row: 4, col: 0 }] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assert.ok(zip.get('xl/charts/chart1.xml'), 'chart1 exists');
+    assertContentTypes(zip, 'R13-02');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-03: [Content_Types].xml 无错误 drawingml+xml 残留且声明完整', async () => {
+  const root = makeTempDir('r13-03-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'ct3.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b'], rows: [['x', 1, 2], ['y', 3, 4]],
+        charts: [
+          { type: 'bar', title: 'B', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 3] }], row: 4, col: 0 },
+          { type: 'pie', title: 'P', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 4] }], row: 4, col: 8 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assertContentTypes(zip, 'R13-03');
+    // 严格 XML 合法
+    const ct = zip.get('[Content_Types].xml').toString('utf8');
+    assert.ok(strictXmlCheck(ct).ok, '[Content_Types] strict XML valid');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-04: 单图表 drawing→chart 关系完整且指向存在 chart', async () => {
+  const root = makeTempDir('r13-04-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'rel1.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'v'], rows: [['a', 1], ['b', 2]],
+        charts: [{ type: 'bar', title: 'T', categories: ['a', 'b'], series: [{ name: 'v', data: [1, 2] }], row: 4, col: 0 }] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assertDrawingRelsIntegrity(zip, 'R13-04');
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 1);
+    assert.ok(d.ok, `drawing1: ${d.error}`);
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-05: 多图表 drawing→chart 关系完整（同 sheet 多图，无孤儿引用）', async () => {
+  const root = makeTempDir('r13-05-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'rel2.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b', 'd'], rows: [['x', 1, 2, 3], ['y', 4, 5, 6]],
+        charts: [
+          { type: 'bar', title: 'B', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 4] }], row: 4, col: 0 },
+          { type: 'line', title: 'L', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 5] }], row: 4, col: 8 },
+          { type: 'pie', title: 'P', categories: ['x', 'y'], series: [{ name: 'd', data: [3, 6] }], row: 4, col: 16 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assertDrawingRelsIntegrity(zip, 'R13-05');
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 3);
+    assert.ok(d.ok, `drawing1 (3 anchors): ${d.error}`);
+    const c = checkAllChartParts(zip);
+    assert.equal(c.count, 3, 'three chart parts');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-06: 多 sheet drawing 关系隔离（各 sheet 独立 drawing，引用互不干扰）', async () => {
+  const root = makeTempDir('r13-06-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'rel3.xlsx',
+      sheets: [
+        { name: 'Alpha', headers: ['c', 'v'], rows: [['a', 10], ['b', 20]],
+          charts: [{ type: 'bar', title: 'A', categories: ['a', 'b'], series: [{ name: 'v', data: [10, 20] }], row: 4, col: 0 }] },
+        { name: 'Beta', headers: ['c', 'a', 'b'], rows: [['x', 5, 6], ['y', 7, 8]],
+          charts: [
+            { type: 'line', title: 'B1', categories: ['x', 'y'], series: [{ name: 'a', data: [5, 7] }], row: 4, col: 0 },
+            { type: 'pie', title: 'B2', categories: ['x', 'y'], series: [{ name: 'b', data: [6, 8] }], row: 4, col: 12 },
+          ] },
+      ],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    assertDrawingRelsIntegrity(zip, 'R13-06');
+    // sheet1 → drawing1，sheet2 → drawing2
+    assert.ok(zip.get('xl/drawings/drawing1.xml'), 'drawing1 (sheet1) exists');
+    assert.ok(zip.get('xl/drawings/drawing2.xml'), 'drawing2 (sheet2) exists');
+    const d2 = checkDrawingPart(zip, 'xl/drawings/drawing2.xml', 2);
+    assert.ok(d2.ok, `drawing2 (2 anchors): ${d2.error}`);
+    const c = checkAllChartParts(zip);
+    assert.equal(c.count, 3, 'three chart parts across two sheets');
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-07: 所有锚点 toCol>fromCol（R12 修复②方向回归）', async () => {
+  const root = makeTempDir('r13-07-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'dir.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b', 'd'], rows: [['x', 1, 2, 3], ['y', 4, 5, 6]],
+        charts: [
+          { type: 'bar', title: 'B', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 4] }], row: 4, col: 0, width: 600, height: 400 },
+          { type: 'line', title: 'L', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 5] }], row: 4, col: 8, width: 400, height: 200 },
+          { type: 'pie', title: 'P', categories: ['x', 'y'], series: [{ name: 'd', data: [3, 6] }], row: 4, col: 16, width: 300, height: 300 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const n = assertAnchorDirection(zip, 'R13-07');
+    assert.ok(n >= 3, `checked ${n} anchors (expected >=3)`);
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-08: 所有锚点 toRow>fromRow（R12 修复②方向回归）', async () => {
+  const root = makeTempDir('r13-08-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'dir2.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'v'], rows: [['a', 1]],
+        charts: [
+          { type: 'bar', title: 'T', categories: ['a'], series: [{ name: 'v', data: [1] }], row: 1, col: 0, width: 200, height: 100 },
+          { type: 'bar', title: 'U', categories: ['a'], series: [{ name: 'v', data: [1] }], row: 10, col: 5, width: 800, height: 600 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const n = assertAnchorDirection(zip, 'R13-08');
+    assert.ok(n >= 2, `checked ${n} anchors (expected >=2)`);
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-09: col=10/12 历史故障边界（R12 原始故障：第3图 col=12 不再反向）', async () => {
+  const root = makeTempDir('r13-09-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'edge.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b'], rows: [['x', 1, 2], ['y', 3, 4]],
+        charts: [
+          { type: 'bar', title: 'C1', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 3] }], row: 1, col: 0, width: 600, height: 400 },
+          { type: 'line', title: 'C2', categories: ['x', 'y'], series: [{ name: 'b', data: [2, 4] }], row: 1, col: 8, width: 600, height: 400 },
+          { type: 'pie', title: 'C3', categories: ['x', 'y'], series: [{ name: 'a', data: [1, 3] }], row: 1, col: 12, width: 600, height: 400 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 3);
+    assert.ok(d.ok, `drawing1: ${d.error}`);
+    const n = assertAnchorDirection(zip, 'R13-09');
+    assert.ok(n === 3, `checked ${n} anchors (expected 3)`);
+    // 第 3 图 col=12（0-based）→ fromCol=12，必须 toCol>12（旧版 Math.min(...,10) 会得 toCol=10 反向）
+    const anchors = extractAnchors(zip.get('xl/drawings/drawing1.xml').toString('utf8'));
+    const third = anchors[2];
+    assert.equal(third.fromCol, 12, '3rd chart fromCol should be 12');
+    assert.ok(third.toCol > 12, `3rd chart toCol(${third.toCol}) must be > 12 (reverse-anchor regression guard)`);
+  } finally { cleanup(root); }
+});
+
+test('XLSX-R13-10: 多图表连续布局 + 大位置（跨度随尺寸变化，不超 Excel 合法范围）', async () => {
+  const root = makeTempDir('r13-10-');
+  try {
+    const ctx = makeCtx(root);
+    const r = await createDocument({
+      format: 'xlsx', output: 'layout.xlsx',
+      sheets: [{ name: 'S1', headers: ['c', 'a', 'b'], rows: [['x', 1, 2]],
+        charts: [
+          { type: 'bar', title: 'L1', categories: ['x'], series: [{ name: 'a', data: [1] }], row: 1, col: 0, width: 600, height: 400 },
+          { type: 'line', title: 'L2', categories: ['x'], series: [{ name: 'a', data: [1] }], row: 1, col: 8, width: 400, height: 200 },
+          { type: 'bar', title: 'L3', categories: ['x'], series: [{ name: 'a', data: [1] }], row: 1, col: 16, width: 800, height: 500 },
+          { type: 'pie', title: 'L4', categories: ['x'], series: [{ name: 'a', data: [1] }], row: 1, col: 24, width: 300, height: 300 },
+          { type: 'bar', title: 'Big', categories: ['x'], series: [{ name: 'a', data: [1] }], row: 20, col: 30, width: 1200, height: 800 },
+        ] }],
+    }, ctx);
+    const zip = parseZip(fs.readFileSync(r.path));
+    const d = checkDrawingPart(zip, 'xl/drawings/drawing1.xml', 5);
+    assert.ok(d.ok, `drawing1 (5 anchors): ${d.error}`);
+    const n = assertAnchorDirection(zip, 'R13-10');
+    assert.ok(n === 5, `checked ${n} anchors (expected 5)`);
+    assertContentTypes(zip, 'R13-10');
+    assertDrawingRelsIntegrity(zip, 'R13-10');
+    const c = checkAllChartParts(zip);
+    assert.equal(c.count, 5, 'five chart parts');
+  } finally { cleanup(root); }
+});
