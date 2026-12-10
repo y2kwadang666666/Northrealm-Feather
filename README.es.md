@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Descargar" src="https://img.shields.io/badge/Descargar-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -362,6 +362,7 @@ Ejemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-
 
 ## Hoja de ruta
 
+- **v0.8.2** — Fundación de creación de documentos nativos liberada: Word (crear / imágenes / tablas / secciones), Excel (crear / varias hojas / fórmulas / formato condicional / **gráficos nativos realmente editables** — barras/líneas/torta), PowerPoint (crear / maquetas / imágenes / diseño visual básico), Markdown, HTML, síntesis de documentos multi-fuente, modificación de Word existente, lectura de documentos y manejo de adjuntos, entrada unificada de herramienta GUI/CLI/subtarea. 667/669 pruebas automáticas, verificado con Microsoft Excel 16 real (5/5 escenarios, sin cuadro de reparación).
 - **v0.8.0** — Generación de documentos: preservación de encabezados H1 en Markdown→Word/Excel/PPT, referencias de gráficos nativos de Excel con nombres de hoja correctos, fusión multi-fuente con H1 por fuente, modificación de documentos Word (modify_word_doc), 77/77 pruebas, verificado con MS Office COM.
 - **v0.7.0** — Protección de datos: fiabilidad de la papelera (tolerancia EXDEV + verificación de restauración + protección de metadatos + 18 pruebas de inyección de fallos), verificación de conectividad del proxy Git.
 - **v0.6.2** — Papelera del proyecto, proxy Git, interceptación de comandos de eliminación con protección Git.

@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="다운로드" src="https://img.shields.io/badge/다운로드-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -360,6 +360,7 @@ $ feather run "Use my_tool to process report.csv"
 
 ## 로드맵
 
+- **v0.8.2** — 네이티브 문서 작성 기반 정식 릴리스: Word(생성/이미지/표/섹션), Excel(생성/여러 시트/수식/조건부 서식/**진짜 편집 가능한 네이티브 차트**——막대/선/파이), PowerPoint(생성/레이아웃/이미지/기초 시각 디자인), Markdown, HTML, 다중 소스 문서 종합, 기존 Word 문서 수정, 문서 읽기 및 첨부 처리, GUI/CLI/서브태스크 통합 도구 진입점. 667/669 자동 테스트, 실 Microsoft Excel 16 검증 완료(5/5 시나리오, 수리 대화상자 없음).
 - **v0.8.0** — 문서 생성 강화: Markdown→Word/Excel/PPT의 H1 제목 보존, Excel 네이티브 차트의 정확한 시트명 참조, 다중 소스 병합(소스별 H1 보존), Word 문서 수정(modify_word_doc), 77/77 테스트, MS Office COM 검증 완료.
 - **v0.7.0** — 데이터 보호 강화: 휴지통 신뢰성(EXDEV 내결함성 + 복원 검증 + 메타데이터 보호 + 18개 고장 주입 테스트), Git 프록시 연결성 검증.
 - **v0.6.2** — 프로젝트 휴지통, Git 프록시, 삭제 명령 인터셉트 + Git 보호.

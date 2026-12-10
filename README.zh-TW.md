@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="下載" src="https://img.shields.io/badge/下載-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -353,6 +353,7 @@ $ feather run "Use my_tool to process report.csv"
 
 ## 路線圖
 
+- **v0.8.2** — 原生文件創作底層正式發布：Word（建立/圖片/表格/章節）、Excel（建立/多工作表/公式/條件格式/**可真正編輯的原生圖表**——長條形/折線/圓餅圖）、PowerPoint（建立/版面配置/圖片/基礎視覺設計）、Markdown、HTML、多來源文件綜合、現有 Word 文件修改、文件讀取與附件處理、GUI/CLI/子工作統一工具入口。667/669 自動化測試，真實 Microsoft Excel 16 驗證通過（5/5 場景、無修復對話框）。
 - **v0.8.0** — 文件產生強化：Markdown→Word/Excel/PPT 的 H1 標題保留、Excel 原生圖表引用正確工作表名、多源合併保留各來源 H1、Word 文件修改（modify_word_doc）、77/77 文件測試、MS Office COM 驗證通過。
 - **v0.7.0** — 資料安全保護升級：回收站可靠性增強（EXDEV 容錯 + 恢復校驗 + 元資料保護 + 18 項故障注入測試）、Git 代理真實可用性驗收。
 - **v0.6.2** — 專案回收站、Git 代理、刪除命令攔截 + Git 保護。

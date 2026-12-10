@@ -2,6 +2,51 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.8.2] - 2026-12-10
+
+### Native document creation foundation — released
+
+Production fix and final release candidate for the native document creation
+foundation. This is a hardening release, not a feature expansion.
+
+- **Fixed Excel chart OOXML so Microsoft Excel 16 opens it without a repair
+  prompt.** The drawing part content type was corrected to
+  `application/vnd.openxmlformats-officedocument.drawing+xml`, the chart part to
+  `application/vnd.openxmlformats-officedocument.drawingml.chart+xml`, and the
+  `twoCellAnchor` was made to always satisfy Excel's directional requirement
+  (`toCol > fromCol` and `toRow > fromRow`). Verified in real Excel 16: 5/5
+  scenarios (single/double/triple chart, multi-sheet, bar+line+pie composite)
+  open cleanly with no repair dialog and no `[Repaired]` title.
+- **Native charts are truly editable.** Chart values reference worksheet cells
+  through `<c:f>` formulas (no `numCache`), so editing a cell updates the chart
+  on reopen. Verified in real Excel 16: editing a data cell updates the bar
+  chart while line/pie charts are unaffected; editing a multi-sheet workbook
+  updates only that sheet's chart.
+
+### Frozen capability boundary (WO-040 closed)
+
+- Word: create, images, tables, sections.
+- Excel: create, multiple sheets, formulas, conditional formatting, native
+  truly-editable charts (bar/line/pie).
+- PowerPoint: create, layouts, images, basic visual design.
+- Markdown and HTML creation, multi-source document synthesis, existing-Word
+  modification, document reading and attachment handling, unified
+  GUI/CLI/subtask tool entry.
+
+### Verification
+
+- 667/669 automated tests pass. The 2 failures are model/network-dependent
+  (multi-file creation and window pressure) in the current environment and are
+  not production defects.
+- Real Microsoft Excel 16 visual + COM edit lifecycle verified (7 screenshots).
+- Release package integrity verified; GUI starts and serves HTTP 200.
+
+### Known limitation
+
+- Chart **title** word-level editing is recorded as NOT_OBSERVED: a real run
+  method exists but no word-level title rewrite has been independently
+  confirmed. No code change was made solely to clear this state.
+
 ## [0.7.0-r5] - 2026-12-09
 
 ### Crash Recovery Audit (R5)

@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Baixar" src="https://img.shields.io/badge/Baixar-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -363,6 +363,7 @@ Exemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-
 
 ## Roadmap
 
+- **v0.8.2** — Fundação de criação de documentos nativos lançada: Word (criar / imagens / tabelas / seções), Excel (criar / várias folhas / fórmulas / formatação condicional / **gráficos nativos realmente editáveis** — barras/linhas/rosca), PowerPoint (criar / layouts / imagens / design visual básico), Markdown, HTML, síntese de documentos multi-fonte, modificação de Word existente, leitura de documentos e tratamento de anexos, entrada unificada de ferramenta GUI/CLI/subtarefa. 667/669 testes automatizados, verificado com Microsoft Excel 16 real (5/5 cenários, sem caixa de reparo).
 - **v0.8.0** — Geração de documentos: preservação de títulos H1 em Markdown→Word/Excel/PPT, referências de gráficos nativos Excel com nomes de folha corretos, mesclagem multi-fonte com H1 por fonte, modificação de documentos Word (modify_word_doc), 77/77 testes, verificado com MS Office COM.
 - **v0.7.0** — Proteção de dados: confiabilidade da lixeira (tolerância EXDEV + verificação de restauração + proteção de metadados + 18 testes de injeção de falhas), verificação de conectividade do proxy Git.
 - **v0.6.2** — Lixeira do projeto, proxy Git, interceptação de comandos de exclusão com proteção Git.

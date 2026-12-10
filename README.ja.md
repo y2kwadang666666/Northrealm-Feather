@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="ダウンロード" src="https://img.shields.io/badge/ダウンロード-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -361,6 +361,7 @@ $ feather run "Use my_tool to process report.csv"
 
 ## ロードマップ
 
+- **v0.8.2** — ネイティブドキュメント作成基盤の正式リリース：Word（作成/画像/表/章）、Excel（作成/複数シート/数式/条件付き書式/**真に編集可能なネイティブチャート**——棒/折れ線/円）、PowerPoint（作成/レイアウト/画像/基礎ビジュアルデザイン）、Markdown、HTML、複数ソースのドキュメント統合、既存 Word の修正、ドキュメント読み取りと添付ファイル処理、GUI/CLI/サブタスク統一ツール入口。667/669 自動テスト、実 Microsoft Excel 16 で検証済み（5/5 シーン、修復ダイアログなし）。
 - **v0.8.0** — ドキュメント生成強化：Markdown→Word/Excel/PPT の H1 見出し保持、Excel ネイティブチャートの正しいシート名参照、複数ソースマージ（各ソースの H1 保持）、Word ドキュメント修正（modify_word_doc）、77/77 テスト、MS Office COM 検証済み。
 - **v0.7.0** — データ保護強化：ゴミ箱の信頼性向上（EXDEV 耐障害性 + 復元検証 + メタデータ保護 + 18 件の故障注入テスト）、Git プロキシ接続性検証。
 - **v0.6.2** — プロジェクトゴミ箱、Git プロキシ、削除コマンドのインターセプト + Git 保護。

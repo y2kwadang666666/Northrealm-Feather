@@ -20,7 +20,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 <div align="center">
@@ -601,6 +601,7 @@ Feather's file protection is intentionally limited:
 
 ## Roadmap
 
+- **v0.8.2** — Native document creation foundation released: Word (create / images / tables / sections), Excel (create / multiple sheets / formulas / conditional formatting / **native, truly editable charts** — bar/line/pie), PowerPoint (create / layouts / images / basic visual design), Markdown, HTML, multi-source document synthesis, existing-Word modification, document reading and attachment handling, unified GUI/CLI/subtask tool entry. 667/669 automated tests, real Microsoft Excel 16 verified (5/5 scenarios, no repair prompt).
 - **v0.8.0** — Document generation hardening: H1 heading preservation in Markdown→Word/Excel/PPT, native Excel chart references with correct sheet names, multi-source merge with per-source H1 retention, Word document modification (modify_word_doc), 77/77 document tests, MS Office COM verified.
 - **v0.7.0** — Data protection upgrade: trash reliability (EXDEV fault tolerance + restore verification + metadata protection + 18 fault-injection tests), Git proxy real-connectivity verification (GitHub six-stage pass).
 - **v0.6.2** — Project trash (safe delete with restore), Git proxy (standard env vars), delete command interception with Git coverage-operation protection.

@@ -21,7 +21,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Herunterladen" src="https://img.shields.io/badge/Herunterladen-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -362,6 +362,7 @@ Lauffähiges Beispiel: [examples/extensions/file-info.mjs](examples/extensions/f
 
 ## Roadmap
 
+- **v0.8.2** — Natives Dokumentenerstellungs-Fundament veröffentlicht: Word (Erstellen / Bilder / Tabellen / Abschnitte), Excel (Erstellen / mehrere Blätter / Formeln / bedingtes Formatieren / **natürlich editierbare native Charts** — Balken/Linien/Torte), PowerPoint (Erstellen / Layouts / Bilder / basisch visuelles Design), Markdown, HTML, Multi-Quellen-Dokument-Synthese, Änderung bestehender Word-Dokumente, Dokumenten-Lektüre und Anhang-Handhabung, einheitlicher GUI/CLI/Unteraufgabe-Tool-Einstieg. 667/669 automatisierte Tests, mit echtem Microsoft Excel 16 verifiziert (5/5 Szenarien, ohne Reparatur-Dialog).
 - **v0.8.0** — Dokumentenerstellung: H1-Überschriften in Markdown→Word/Excel/PPT, native Excel-Chart-Referenzen mit korrekten Blatt-Namen, Multi-Quellen-Zusammenführung, Word-Dokumentmodifikation (modify_word_doc), 77/77 Dokument-Tests, MS Office COM verifiziert.
 - **v0.7.0** — Datenschutzaufwertung: Mülleimer-Zuverlässigkeit (EXDEV-Fehlertoleranz + Wiederherstellungsprüfung + Metadatenschutz + 18 Fehlerinjektionstests), Git-Proxy-Verbindlichkeitsprüfung.
 - **v0.6.2** — Projektmülleimer, Git-Proxy, Löschbefehl-Interception mit Git-Schutz.

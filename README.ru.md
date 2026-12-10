@@ -19,7 +19,7 @@
   <img alt="Deployment" src="https://img.shields.io/badge/Deployment-Portable-blueviolet.svg">
   <img alt="GUI" src="https://img.shields.io/badge/GUI-Built--in-orange.svg">
   <img alt="Models" src="https://img.shields.io/badge/Models-OpenAI--compatible-green.svg">
-  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-v0.8.0%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/y2kwadang666666/Northrealm-Feather/releases/latest"><img alt="Скачать" src="https://img.shields.io/badge/Скачать-v0.8.2%20%C2%B7%20Windows%20x64-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 
@@ -363,6 +363,7 @@ $ feather run "Use my_tool to process report.csv"
 
 ## Дорожная карта
 
+- **v0.8.2** — Нatives фундамент создания документов выпущен: Word (создание / изображения / таблицы / разделы), Excel (создание / несколько листов / формулы / условное форматирование / **реально редактируемые нативные диаграммы** — столбчатые/линейные/кольцевые), PowerPoint (создание / раскладки / изображения / базовый визуальный дизайн), Markdown, HTML, синтез документов из нескольких источников, модификация существующих Word, чтение документов и обработка вложений, единый вход GUI/CLI/подзадача. 667/669 автотестов, проверено реальным Microsoft Excel 16 (5/5 сценариев, без окна ремонта).
 - **v0.8.0** — Генерация документов: сохранение заголовков H1 в Markdown→Word/Excel/PPT, нативные ссылки Excel-диаграмм с корректными именами листов, объединение multi-source с H1 по каждому источнику, модификация Word-документов (modify_word_doc), 77/77 тестов, проверено MS Office COM.
 - **v0.7.0** — Защита данных: надёжность корзины (EXDEV-допуск + проверка восстановления + защита метаданных + 18 тестов инъекции отказов), проверка соединения Git-прокси.
 - **v0.6.2** — Корзина проекта, Git-прокси, перехват команд удаления с защитой Git.
