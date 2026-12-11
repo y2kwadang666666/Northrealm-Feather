@@ -1049,6 +1049,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             visionEnabled: !!visionEnabled,
             reasoningEffort,
             streaming: capabilities?.streaming !== false,
+            // R13：后端上下文窗口对齐——透传 config.numCtx 给 gateway（仅当显式设置时生效）
+            numCtx: config.numCtx,
           },
           {
             maxRetries: 1,
