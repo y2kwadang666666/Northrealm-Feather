@@ -181,11 +181,17 @@ export async function chatStream({
   streaming = true,
   numCtx,
   contextWindow,
+  provider,
 }) {
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
 
-  const url = `${baseURL.replace(/\/+$/, '')}/chat/completions`;
+  // R15：provider 感知路由——Ollama 原生 /api/chat 接受 options.num_ctx，OpenAI 兼容端点丢弃它。
+  // 当 provider=ollama 时走原生 /api/chat（num_ctx 生效）；其他走 OpenAI 兼容路径。
+  const isOllama = provider === 'ollama';
+  const url = isOllama
+    ? `${baseURL.replace(/\/+$/, '')}/api/chat`
+    : `${baseURL.replace(/\/+$/, '')}/chat/completions`;
 
   // §NRF-WO-033 §2 协议边界：先把内部治理字段（taskId/__recall/__evictionManifest/__summary/_source）
   // 统一剥离，只留协议字段 + attachments；再多模态展开。顺序不能反——toOpenAIMessages

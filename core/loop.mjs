@@ -1053,6 +1053,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             // 用户只需配一个有效窗口（contextWindow），后端自动对齐；显式 numCtx 可覆盖。
             numCtx: config.numCtx,
             contextWindow: config.contextWindow,
+            provider: session.meta.model.provider,
           },
           {
             maxRetries: 1,

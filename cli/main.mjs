@@ -345,7 +345,7 @@ async function cmdRun(cfg, goal, opts, t) {
   const { workspace, store, registry } = await bootstrap(cfg);
   const session = opts.session ? store.open(opts.session) : store.create({
     workspace: cfg.workspace,
-    model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens },
+    model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'openai' },
   });
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
@@ -438,7 +438,7 @@ async function cmdChat(cfg, t, setLang) {
   const { workspace, store, registry } = await bootstrap(cfg);
   const session = store.create({
     workspace: cfg.workspace,
-    model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens },
+    model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'openai' },
   });
   session.artifactDir = store.artifactDirOf(session.id);
 

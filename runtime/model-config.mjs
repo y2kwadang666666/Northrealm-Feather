@@ -235,6 +235,7 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     // §NRF-WO-010-B 能力适配
     capabilities: active.capabilities || {},
     reasoningEffort: active.reasoningEffort || '',
+    provider: active.provider || 'openai',
     models: Array.isArray(cfg.models) ? cfg.models : [],
   };
 }

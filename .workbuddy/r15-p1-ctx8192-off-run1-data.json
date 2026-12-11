@@ -1,0 +1,65 @@
+{
+  "tag": "r15-p1-ctx8192-off-run1",
+  "ctxWindow": 8192,
+  "run": "1",
+  "state": "FAILED",
+  "stopReason": "no_progress(repeated_3x_same_result_after_correction)",
+  "steps": 24,
+  "elapsed": "77.8",
+  "usage": {
+    "prompt_tokens": 104294,
+    "completion_tokens": 6786,
+    "total_tokens": 111080,
+    "requests": 24,
+    "source": "measured",
+    "cached_tokens": 66204
+  },
+  "toolCalls": 35,
+  "testRuns": 1,
+  "repeatReadFiles": [
+    [
+      "src/transformer.mjs",
+      4
+    ],
+    [
+      "src/parser.mjs",
+      4
+    ],
+    [
+      "src/pipeline.mjs",
+      5
+    ],
+    [
+      "test/pipeline.test.mjs",
+      7
+    ]
+  ],
+  "repeatWriteFiles": [
+    [
+      "PROJECT_BLUEPRINT.md",
+      4
+    ],
+    [
+      "src/parser.mjs",
+      2
+    ]
+  ],
+  "files": [
+    "PROJECT_BLUEPRINT.md",
+    "src/parser.mjs",
+    "src/pipeline.mjs",
+    "src/transformer.mjs",
+    "test/pipeline.test.mjs"
+  ],
+  "missing": [],
+  "evictModes": {
+    "none": 5,
+    "working-set": 18,
+    "trim": 1
+  },
+  "evictCount": 19,
+  "maxBackend": 5456,
+  "gpuInfo": {
+    "raw": "qwen3.5:9b    56671c2ab938    6.3 GB    100% GPU     32768      llamacpp    4 minutes from now"
+  }
+}
