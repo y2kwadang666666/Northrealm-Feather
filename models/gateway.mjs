@@ -161,8 +161,9 @@ export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
  * @param {(e:{type:string,delta?:string,index?:number,name?:string})=>void} [o.onDelta]
  * @param {boolean} [o.visionEnabled] 当前模型是否支持图片（false 时图片附件降级为文本描述）
  * @param {string} [o.reasoningEffort] 推理强度（'low'|'medium'|'high'|'xhigh'），仅 reasoning 模型生效
- * @param {number} [o.numCtx] 后端上下文窗口（Ollama options.num_ctx）。R13：仅当 provider 支持且显式提供时透传，
- *   让后端真实按该窗口分配 KV，使本地预算窗口与后端实际窗口对齐。默认 undefined 不传（保持向后兼容，后端用默认值）。
+ * @param {number} [o.numCtx] 后端上下文窗口（Ollama options.num_ctx）。R14：自动回退到 contextWindow，
+ *   使本地预算与后端实际窗口一致。仅当有限正数时透传 Ollama options.num_ctx。
+ *   默认 undefined 不传（保持向后兼容，后端用默认值）。
  */
 export async function chatStream({
   baseURL,
@@ -179,6 +180,7 @@ export async function chatStream({
   reasoningEffort,
   streaming = true,
   numCtx,
+  contextWindow,
 }) {
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
@@ -194,6 +196,13 @@ export async function chatStream({
   // §NRF-WO-010-C：只展开最近一轮图片，历史图片降级为文本引用（控制 token 消耗）
   const apiMessages = visionEnabled ? toOpenAIMessages(cleanedMessages, { recentImageTurns: 1 }) : cleanedMessages;
 
+  // R14：统一配置来源——effectiveNumCtx = numCtx ?? contextWindow。
+  // 显式 numCtx 优先；未设时回退到 contextWindow（用户只需配一个有效窗口）。
+  // 仅有限正数时透传 Ollama options.num_ctx；不传时保持后端默认行为。
+  const effectiveNumCtx = Number.isFinite(numCtx) && numCtx > 0
+    ? numCtx
+    : (Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined);
+
   const body = {
     model,
     messages: apiMessages,
@@ -204,10 +213,10 @@ export async function chatStream({
     ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
     // 推理强度：仅当模型声明 reasoning 能力且用户选择了非默认值时发送
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-    // R13：后端上下文窗口对齐——仅当显式提供 numCtx 且 >0 时透传 Ollama options.num_ctx，
-    // 使后端实际 KV 分配与本地预算窗口一致（Ollama 兼容端点接受 options 透传，已实测）。
-    // 不传时保持后端默认行为，不改变既有部署。
-    ...(Number.isFinite(numCtx) && numCtx > 0 ? { options: { num_ctx: numCtx } } : {}),
+    // R14：统一配置来源——effectiveNumCtx = numCtx ?? contextWindow，使本地预算与后端窗口自动一致。
+    // 显式 numCtx 优先；未设时回退到 contextWindow（用户只需配一个有效窗口）。
+    // 仅有限正数时透传 Ollama options.num_ctx；不传时保持后端默认行为。
+    ...(Number.isFinite(effectiveNumCtx) && effectiveNumCtx > 0 ? { options: { num_ctx: effectiveNumCtx } } : {}),
   };
 
   const timeoutCtrl = new AbortController();

@@ -1049,8 +1049,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             visionEnabled: !!visionEnabled,
             reasoningEffort,
             streaming: capabilities?.streaming !== false,
-            // R13：后端上下文窗口对齐——透传 config.numCtx 给 gateway（仅当显式设置时生效）
+            // R14：统一配置来源——透传 numCtx + contextWindow，gateway 内部 effectiveNumCtx = numCtx ?? contextWindow。
+            // 用户只需配一个有效窗口（contextWindow），后端自动对齐；显式 numCtx 可覆盖。
             numCtx: config.numCtx,
+            contextWindow: config.contextWindow,
           },
           {
             maxRetries: 1,
