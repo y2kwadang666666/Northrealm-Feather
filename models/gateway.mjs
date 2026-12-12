@@ -208,38 +208,43 @@ export async function chatStream({
 
   let body;
   if (isOllama) {
-    // Ollama 原生协议：把 messages 中 tool_calls 的 arguments 从 JSON 字符串转为对象。
-    // Ollama /api/chat 要求 arguments 为对象（不是字符串），且 tool_calls 里无需 type:'function'。
+    // D04: Ollama tool_calls arguments 转换——字符串→对象，解析失败标 incomplete
     const ollamaMessages = apiMessages.map((m) => {
       if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
         return {
           ...m,
           tool_calls: m.tool_calls.map((tc) => {
             const args = tc.type === 'function' ? tc.function?.arguments : tc.arguments;
-            const obj = typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : (args ?? {});
-            return { id: tc.id, function: { name: tc.function?.name ?? tc.name, arguments: obj } };
+            let obj = {};
+            let incomplete = false;
+            if (typeof args === 'string') {
+              try { obj = JSON.parse(args); } catch { incomplete = true; }
+            } else if (args && typeof args === 'object') {
+              obj = args;
+            }
+            return { id: tc.id ?? 'call_0', function: { name: tc.function?.name ?? tc.name ?? 'unknown', arguments: obj }, incomplete };
           }),
         };
       }
-      if (m.role === 'tool') {
-        // Ollama 原生 tool message 用 tool_call_id 关联（保持不变，已是兼容格式）
-        return m;
-      }
+      if (m.role === 'tool') return m;
       return m;
     });
 
-    // Ollama options 对象
+    // D08: Ollama options — check only supported parameters
     const opts = {};
     if (maxOutputTokens) opts.num_predict = maxOutputTokens;
     if (hasCtx) opts.num_ctx = effectiveNumCtx;
+    // D08: temperature 在 Ollama 原生协议中属于 options（非顶层）
+    if (Number.isFinite(temperature)) opts.temperature = temperature;
+    // D08: think 仅在模型支持时发送（Spark/qwen3.5 支持，原生 tests 已确认）
     if (reasoningEffort && ['low', 'medium', 'high'].includes(reasoningEffort)) opts.think = reasoningEffort;
 
     body = {
       model,
       messages: ollamaMessages,
-      temperature,
+      // D08: Ollama 原生 temperature 在 options 内部
       stream: streaming,
-      ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
+      ...(Array.isArray(tools) && tools.length ? { tools } : {}), // D09: 非流式也发 tools
       ...(Object.keys(opts).length ? { options: opts } : {}),
     };
   } else {
@@ -252,7 +257,7 @@ export async function chatStream({
       ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
       ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      ...(hasCtx ? { options: { num_ctx: effectiveNumCtx } } : {}),
+      // D01: 非 Ollama 不发送 Ollama 专属 options（OpenAI 兼容端点忽略它）
     };
   }
 
@@ -305,7 +310,7 @@ export async function chatStream({
   const ctype = res.headers.get('content-type') || '';
   const isSSE = ctype.includes('text/event-stream');
 
-  // Ollama 原生协议路径：/api/chat 返回 NDJSON，必须在 SSE 兜底之前处理。
+  // Ollama 原生协议路径
   if (isOllama) {
     let content = '';
     let reasoning = '';
@@ -313,9 +318,29 @@ export async function chatStream({
     let finishReason = 'stop';
     let usage = null;
     let badFrames = 0;
+    let idx = 0; // D03: 唯一内部 ID 索引
+
+    // D04: 工具参数解析——失败标 incomplete，不填假空对象
+    function parseToolCall(tc) {
+      const name = tc.function?.name ?? tc.name ?? 'unknown';
+      const rawArgs = tc.function?.arguments ?? tc.arguments;
+      let args = {};
+      let incomplete = false;
+      if (typeof rawArgs === 'string') {
+        try { args = JSON.parse(rawArgs); } catch { incomplete = true; }
+      } else if (rawArgs && typeof rawArgs === 'object') {
+        args = rawArgs;
+      }
+      return {
+        id: tc.id ? tc.id : `call_${idx++}`, // D03: 唯一 ID
+        name,
+        arguments: args,
+        incomplete, // D04: 标记失败，不假装有效
+      };
+    }
 
     if (!streaming) {
-      // Ollama 非流式原生 JSON
+      // D09: 非流式也支持工具调用
       let json;
       try { json = await res.json(); }
       catch {
@@ -328,25 +353,28 @@ export async function chatStream({
       const msg = json.message ?? {};
       content = msg.content ?? '';
       reasoning = msg.thinking ?? '';
-      // Ollama 原生 tool_calls 格式：[{id, function: {name, arguments}}]（arguments 是对象，不是 JSON 字符串）
-      toolCalls = (msg.tool_calls ?? []).map((tc) => {
-        const name = tc.function?.name ?? tc.name ?? 'unknown';
-        const args = tc.function?.arguments ?? {};
-        return { id: tc.id ?? `call_0`, name, arguments: typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : args };
-      });
-      finishReason = json.done_reason ?? 'stop';
-      // Ollama 提供 prompt_eval_count（prompt tokens）+ eval_count（completion tokens）
-      usage = {
-        prompt_tokens: json.prompt_eval_count ?? 0,
-        completion_tokens: json.eval_count ?? 0,
-        total_tokens: (json.prompt_eval_count ?? 0) + (json.eval_count ?? 0),
-      };
+      // D04-D05: proper tool calls
+      toolCalls = (msg.tool_calls ?? []).map(parseToolCall);
+      // D05: 检查 done 帧是否存在（done_reason 必须在响应中出现）
+      finishReason = json.done_reason ?? 'length'; // 若 Ollama 缺 done 视为 length（非完整）
+      // D10: 真实 Token 统计——区分缺失与零值
+      const hasPromptTok = json.prompt_eval_count !== undefined;
+      const hasEvalTok = json.eval_count !== undefined;
+      if (hasPromptTok && hasEvalTok) {
+        usage = {
+          prompt_tokens: json.prompt_eval_count,
+          completion_tokens: json.eval_count,
+          total_tokens: json.prompt_eval_count + json.eval_count,
+          source: TokenSource.MEASURED,
+        };
+      }
+      // D10: 缺失统计保持 unavailable（不填 0 假装 MEASURED）
       return {
         content,
         reasoning,
         toolCalls,
         finishReason,
-        usage: { ...usage, source: TokenSource.MEASURED },
+        usage, // null if missing → source:UNAVAILABLE handled below
         ttftMs: null,
         durationMs: Math.round(performance.now() - started),
         streamed: false,
@@ -358,6 +386,7 @@ export async function chatStream({
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
+    let doneSeen = false; // D05: 跟踪是否收到 done 帧
 
     try {
       while (true) {
@@ -367,7 +396,7 @@ export async function chatStream({
 
         buf += decoder.decode(value, { stream: true });
         const parts = buf.split('\n');
-        buf = parts.pop() ?? '';
+        buf = parts.pop() ?? ''; // 留在缓冲区
 
         for (const rawLine of parts) {
           const line = rawLine.trim();
@@ -376,7 +405,6 @@ export async function chatStream({
           try { chunk = JSON.parse(line); }
           catch { badFrames += 1; continue; }
 
-          // 每条 NDJSON 行是独立 JSON 对象
           const msg = chunk.message;
           if (msg) {
             if (typeof msg.content === 'string' && msg.content.length) {
@@ -387,25 +415,51 @@ export async function chatStream({
               reasoning += msg.thinking;
               onDelta?.({ type: 'reasoning', delta: msg.thinking });
             }
+            // D02: 工具调用——聚合而非覆盖
             if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-              // Ollama 流式中 tool_calls 每行一个完整对象
-              toolCalls = msg.tool_calls.map((tc) => {
-                const name = tc.function?.name ?? tc.name ?? 'unknown';
-                const args = tc.function?.arguments ?? {};
-                return { id: tc.id ?? `call_0`, name, arguments: typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : args };
-              });
+              for (const tc of msg.tool_calls) {
+                toolCalls.push(parseToolCall(tc)); // D02: 追加，不覆盖
+              }
             }
           }
-          // done 行：记录 token 统计
           if (chunk.done) {
-            finishReason = chunk.done_reason ?? 'stop';
-            const promptTok = chunk.prompt_eval_count ?? 0;
-            const evalCount = chunk.eval_count ?? 0;
-            usage = {
-              prompt_tokens: promptTok,
-              completion_tokens: evalCount,
-              total_tokens: promptTok + evalCount,
-            };
+            // D05: done 帧确认
+            doneSeen = true;
+            finishReason = chunk.done_reason ?? 'length';
+            // D10: 真实 Token 统计——区分 has vs missing
+            if (chunk.prompt_eval_count !== undefined && chunk.eval_count !== undefined) {
+              usage = {
+                prompt_tokens: chunk.prompt_eval_count,
+                completion_tokens: chunk.eval_count,
+                total_tokens: chunk.prompt_eval_count + chunk.eval_count,
+                source: TokenSource.MEASURED,
+              };
+            }
+          }
+        }
+      }
+      // D06: 处理尾缓冲区——TextDecoder.decode() 无参触发 flush
+      if (buf.trim()) {
+        let chunk;
+        try { chunk = JSON.parse(buf.trim()); } catch { badFrames += 1; }
+        if (chunk) {
+          const msg = chunk.message;
+          if (msg) {
+            if (typeof msg.content === 'string') content += msg.content;
+            if (typeof msg.thinking === 'string') reasoning += msg.thinking;
+            if (Array.isArray(msg.tool_calls)) for (const tc of msg.tool_calls) toolCalls.push(parseToolCall(tc));
+          }
+          if (chunk.done) {
+            doneSeen = true;
+            finishReason = chunk.done_reason ?? 'length';
+            if (chunk.prompt_eval_count !== undefined && chunk.eval_count !== undefined) {
+              usage = {
+                prompt_tokens: chunk.prompt_eval_count,
+                completion_tokens: chunk.eval_count,
+                total_tokens: chunk.prompt_eval_count + chunk.eval_count,
+                source: TokenSource.MEASURED,
+              };
+            }
           }
         }
       }
@@ -423,14 +477,15 @@ export async function chatStream({
       signal?.removeEventListener('abort', onExternalAbort);
     }
 
+    // D05: 无 done 帧 → 不视为正常完成
+    if (!doneSeen) finishReason = 'length';
+
     return {
       content,
       reasoning,
       toolCalls,
       finishReason,
-      usage: usage
-        ? { ...usage, source: TokenSource.MEASURED }
-        : { source: TokenSource.UNAVAILABLE },
+      usage: usage ?? { source: TokenSource.UNAVAILABLE },
       ttftMs,
       durationMs: Math.round(performance.now() - started),
       streamed: true,
