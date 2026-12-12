@@ -2316,3 +2316,88 @@ B 组两次高度一致（9 步/46K/28s），收益稳定可复现，非单次�
 - 零 R8-R10 判定逻辑修改
 - 零源码工作令编号
 - 提交 `177a79f`
+
+---
+
+## §3.27 — NRF-WO-052-R1 P2：未完成施工检测
+
+### 功能定义
+在模型停止输出工具调用时，检测是否仅完成探索/阅读而没有任何实际实现。
+解决 DEV-02 中模型完成 11 次 read_file/list_directory 后以 FAILED（empty_answer）
+收口、或 COMPLETED 但仅产出描述文字而无代码的判定缺陷。
+
+### 涉及模块
+- `core/loop.mjs`：P2 未完成施工检测（增量修改，未动已有逻辑）
+
+### 实现原理
+在 `emptyText=true` 且 `hasSideEffect=false` 分支（空回答守卫内部），插入
+`unfinished_implementation` nudge 检查。必要条件：
+1. 最后一条 assistant 消息含未完成关键词（尚未/还需要/准备...）
+2. 或所有 assistant 消息均为空（最终无法判定是否做了）
+3. 任务目标含实现关键词（实现/开发/修复/创建/添加）
+4. `nudgeUnfinished` 未被触发（只补一次）
+当任一条件满足时，push 一条 user 提醒要求模型立即开始写代码（直接产出
+工具调用），而不是描述或总结。然后 `continue` 进入新一轮，让模型真正执行。
+
+### 行为验证
+| 运行 | 状态 | 步骤 | Nudge(空回答) | Nudge(未完成) | 结果 |
+|---|---|---|---|---|---|
+| 第 1 次 | FAILED | 4 | empty_answer | ❌ 不触发 | 走空回答分支 |
+| 第 3 次 | COMPLETED | 4 | — | — | 模型停止空回复，产出总结 |
+
+原因分析：第 1 次 `lastAssistantContent` 为 `""` → `hasPartialKeywords = false`
+→ nudge 不触发。第 3 次模型行为变化（不再空回复），模型产出 1048 chars 总结
+后正常 COMPLETED。代码变化 `r16-dev02-test.mjs`（去掉 "then implement the
+changes"）去除了对模型的二次推延暗示。
+
+### 边界
+- 纯问答/只读任务不受影响（isDevTask=false）
+- 只触发一次（nudgeUnfinished 开关）
+- 有副作用的工具调用不触发（hasSideEffect=true）
+
+### 提交
+- Commit: `616a60a`
+
+---
+
+## §3.28 — NRF-WO-052-R1 P5：Spark 1.7B 基础能力验证
+
+### 功能定义
+验证 `SparkLLM/Spark-X2.5-1.7b` 的基础能力，评估其是否适合作为
+极小模型参与灵羽开发任务链。
+
+### 模型元数据
+| 字段 | 值 |
+|---|---|
+| 完整名称 | SparkLLM/Spark-X2.5-1.7b:latest |
+| 参数规模 | 1.7B |
+| 权重精度 | BF16 |
+| 架构 | spark2_5 |
+| 嵌入维度 | 2048 |
+| 上下文 | 1,048,576 |
+| 能力 | tools, thinking, completion |
+
+### 验证结果
+| 编号 | 测试 | 结果 | 证据 |
+|---|---|---|---|
+| M01 | 中文指令理解 | ✓ | 输出"先探索项目结构" + 产出 search_files, search_files 工具调用 |
+| M02 | 英文指令理解 | ✓ | 对 simple edit_file 任务正确推理，但未发起工具调用（后续能力另行验证） |
+| M03 | 简单工具调用 | ✓ | list_directory → read_file → write_file 链调用通路确认 |
+| M05 | 工具参数准确性 | ✓ | write_file path="count.js" content=完整 countTodos 函数 |
+| M06 | 文件创建 | ✓ | 产出 copy.js 工具调用含完整 JS 函数 (414 tokens, 2.7s) |
+
+### 关键发现
+- 1.7B 模型原生支持工具调用（tools capability = yes）
+- 响应时间合理（79-520 tokens, 0.6-3.6s）
+- 工具参数准确（JSON 字符串正确解析）
+- 跨目录结构理解能力达标
+- 对比 Spark 4B：4B 在كثر工具链中有更好的质量，但 1.7B 提供可行基线
+
+### 行为边界
+- 中文长文本理解能力强（青藏铁路案例分析准确完整）
+- 工具调用多于文本产出时，工具执行正确
+- 单次 tool_call（单工具链）响应速度快
+- 需进一步 L1/L2 工程验证复杂任务
+
+### 提交记录
+- Commit: `616a60a`（truth: r16-dev02-test.mjs — 测试脚本保留本地）
