@@ -2257,3 +2257,62 @@ B 组两次高度一致（9 步/46K/28s），收益稳定可复现，非单次�
 4. **P3 开发顺序**：规划文件检测 + 项目记忆注入 + 进度写回已覆盖完整喊道。
 5. **全量回归**：32/32 PASS（unit.core 12/12 + integration.gateway 14/14 + adaptive-context 6/6）。
 6. **零生产代码修改**：P0-P3 全部为只读审计 + 设计验证。
+
+---
+
+## §3.26 R16-R3：原生协议契约收口与 Spark 高精度小模型工程能力研究
+
+### P1 统一工具调用契约（最高优先级）
+
+**核心问题**：OpenAI SSE 路径产出 `{id, name, arguments, rawArguments, complete}`；Ollama NDJSON 路径产出 `{id, name, arguments, incomplete}`。`loop.mjs L1485` 用 `call.complete !== false` 判定有效性。Ollama 路径的 `incomplete` 字段被忽略，导致非法工具调用被当作合法执行。
+
+**修复**：`parseToolCall` 统一产出五个字段 `{id, name, arguments, rawArguments, complete}`，与 SSE 路径一致。`complete` 取代 `incomplete` 作为唯一有效性标记。参数类型错误（number/array/null/字符串 JSON 失败）全部标 `complete=false`，合法空对象参数正常通过。
+
+**验证**：G01 实测 keys = `[id, name, arguments, rawArguments, complete]`，complete=true。
+
+### P2/P3 NDJSON 流完整性收口
+
+- **统一单帧处理**：流和尾缓冲区共用 `processLine()` 函数，消除重复解析逻辑。
+- **尾缓冲区**：`decoder.decode()` 最终刷新 → 处理最后一条无换行 JSON。
+- **缺 done 帧**：抛 `MODEL_BAD_STREAM`（不再伪装成 `finishReason='length'`）。
+- **错误帧**：`chunk.error` 检测 → 抛 `MODEL_BAD_STREAM`。
+- **不完整工具调用**：`toolCalls.some(tc => !tc.complete)` → 返回空 toolCalls 不执行。
+- **request side**：助手消息的 tool_calls 移除 `type: 'function'` 包装和 `incomplete` 字段，使用自增唯一 ID。
+
+### P4 多模态/参数/Token 统计
+
+- **多模态**：Ollama 原生 `/api/chat` 要求 `message.images: [base64]`（message 顶层字段），不是 OpenAI 的 `content: [{type: 'image_url'}]`。新增 content array → images 字段转换。Spark 4B 无 vision 标签，qwen3.5 实测确认接受。
+- **参数位置**：`temperature` 在 options 内部（非顶层），`think` 仅 low/medium/high。
+- **Token 统计**：`prompt_eval_count`/`eval_count` 缺失 → `UNAVAILABLE`（不填 0 假装 MEASURED）。零值保留。
+- **有效窗口**：`effectiveNumCtx` 已用 `Number.isFinite` 正确校验。负数/NaN/0 回退 contextWindow。
+
+### Spark-X2.5-4B BF16 验收
+
+| 场景 | 结果 |
+|---|---|
+| S01 中文 | "1+1=2" ✅ |
+| S02 英文 | "2 + 2 = 4" ✅ |
+| S03 流式 | 1,2,3,4,5 / 1.2s ✅ |
+| S06 工具 | `read_file` complete=true ✅ |
+| S08 结果理解 | "The file says Hello World" ✅ |
+| E2E AgentLoop | COMPLETED 3步 / 8K prompt / 0 errors / 2文件 / 3独立测试 ✅ |
+
+### 模型确认
+
+| 模型 | 参数 | 量化 | 架构 | 能力 |
+|---|---|---|---|---|
+| SparkLLM/Spark-X2.5-4B | 4.1B | BF16 | spark2_5 | thinking + tools |
+| qwen3.5:9b | 9.0B | Q4_K_M | qwen35 | thinking + tools + vision |
+
+### 回归
+
+61/61 PASS（unit.core 12 + integration.gateway 14 + adaptive-context 6 + empty-answer-guard 23 + budget-readonly 6）。
+
+### 工程纪律
+
+- 零 AgentLoop 重构
+- 零新增记忆系统
+- 零第三方依赖
+- 零 R8-R10 判定逻辑修改
+- 零源码工作令编号
+- 提交 `177a79f`
