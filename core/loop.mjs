@@ -1224,108 +1224,125 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           const lastText = String(lastAssistant?.content ?? resp.content ?? '');
           const isConceptTask = /解释|说明|审计|列举|描述|总结|分析|概览|审查|比较|区分|归纳|汇总|explain|describe|summarize|analyze|review|compare|list|overview/.test(goal);
 
-          // ① 工程任务未实现检测（非空回复 + 无副作用 + 开发任务）
-          if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
-            const unfin = /尚未|未实现|未完成|还需要|才开始、刚刚|初步|缺乏|接下来|只是|仅讨论|探索|理解|阅读/.test(lastText);
-            if (unfin) {
-              nudgeUnfinished = true;
-              const nudgeMsg = {
-                role: 'user',
-                content: '任务要求实际完成实现，但目前仅有探索或描述。' +
-                  '请直接产出工具调用（write_file / edit_file / execute_command）开始实现。' +
-                  '不需要先描述或总结。',
-                _source: 'system-nudge-unfinished',
-              };
-              session.messages.push(nudgeMsg);
-              session.events.append('message', { message: nudgeMsg });
-              emit('turn.nudge', { taskId: task.id, step, reason: 'unfinished_implementation', detail: '仅探索无副作用' });
-            }
-          }
+// ① 工程任务未完成检测（非空回复 + 无副作用）
+if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
+  const ufin = /尚未|未实现|未完成|还没有|需要继续|才开始|初步|准备|接下来|还没完成|仅探索|才刚开始|已理解|已了解|已检查/.test(lastText);
+  if (ufin) {
+    nudgeUnfinished = true;
+    const nudgedText = lastText.slice(0, 60);
+    const nudgeMsg = {
+      role: "user",
+      content: "任务要求实际完成实现，但目前仅有探索或描述。" +
+        "请直接产出工具调用（write_file / edit_file / execute_command）开始实现。" +
+        "不需要先描述或总结。",
+      _source: "system-nudge-unfinished",
+    };
+    session.messages.push(nudgeMsg);
+    session.events.append("message", { message: nudgeMsg });
+    emit("turn.nudge", { taskId: task.id, step, reason: "unfinished_implementation", detail: nudgedText });
+    continue;
+  }
+}
 
-          // ② 空文本工具副作用检查
-          if (emptyText) {
-            if (!hasSideEffect) {
-              // 纯问答空回复 → 补答一次
-              if (!emptyAnswerNudged && !emptyAnswerFinal) {
-                emptyAnswerNudged = true;
-                const nudge = {
-                  role: 'user',
-                  content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
-                  _source: 'system-empty-answer-nudge',
-                };
-                session.messages.push(nudge);
-                session.events.append('message', { message: nudge });
-                emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
-                continue;
-              } else if (emptyAnswerNudged && emptyText) {
-                emptyAnswerFinal = true;
-                task.result = '';
-                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer' });
-                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'empty_answer' });
-                recordTaskMemoryEnd(task, 'empty_answer', { session, config });
-                emit('task.failed', { taskId: task.id, reason: 'empty_answer', detail: '模型补答后仍未产生有效文本回答' });
-                return task;
-              }
-            } else if (hasSideEffect && !emptyAnswerNudged) {
-              // 有副作用 + 空回复 → 检查 TASK.md 交付物
-              let checkResult = null;
-              let problems = null;
-              let unableReason = null;
-              try {
-                const workspacePath = config.workspace?.root ?? config.workspace;
-                const taskMdPath = path.join(workspacePath, 'TASK.md');
-                if (fs.existsSync(taskMdPath)) {
-                  const taskMd = fs.readFileSync(taskMdPath, 'utf8');
-                  const refs = [...new Set([
-                    ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./\\-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
-                    ...[...taskMd.matchAll(/`([\w][\w./\\-]*\.(?:mjs|js))`/g)].map(m => m[1]),
-                  ])];
-                  if (refs.length > 0) {
-                    const fp2 = [];
-                    let no = false, nt = false;
-                    for (const f of refs) {
-                      const r = path.resolve(workspacePath, f);
-                      const rel = path.relative(workspacePath, r);
-                      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
-                      if (!fs.existsSync(r)) { fp2.push(f + ': 缺失'); continue; }
-                      const st = fs.statSync(r);
-                      if (st.size === 0) { fp2.push(f + ': 空文件'); continue; }
-                      if (f.endsWith('.mjs') || f.endsWith('.js')) {
-                        try { execFileSync('node', ['--check', r], { stdio: 'pipe', timeout: 5000 }); } catch (e) {
-                          if (e.code === 'ENOENT' || e.code === 'EACCES') { no = true; continue; }
-                          if (e.killed || e.signal === 'SIGTERM' || e.signal === 'SIGKILL') { nt = true; continue; }
-                          fp2.push(f + ': 语法错误');
-                        }
-                      }
-                    }
-                    if (no || nt) { checkResult = 'unable'; unableReason = no ? 'node_unavailable' : 'node_check_timeout'; }
-                    else if (fp2.length > 0) { checkResult = 'fail'; problems = fp2; }
-                    else { checkResult = 'pass'; }
-                  } else { checkResult = 'pass'; }
-                } else { checkResult = 'pass'; }
-              } catch { checkResult = 'unable'; unableReason = 'check_error'; }
-
-              if (checkResult === 'pass') {
-                // fall through
-              } else if (checkResult === 'unable') {
-                emptyAnswerFinal = true; task.result = '';
-                emit('step.finished', { taskId: task.id, step, outcome: 'check_unable' });
-                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'check_unable' });
-                recordTaskMemoryEnd(task, 'check_unable', { session, config });
-                emit('task.failed', { taskId: task.id, reason: 'check_unable', detail: '检查无法执行：' + (unableReason ?? 'unknown') });
-                return task;
-              } else if (checkResult === 'fail') {
-                emptyAnswerNudged = true;
-                const nudge = { role: 'user', content: '以下交付物存在问题：\n' + (problems||[]).join('\n') + '\n\n请修复。' };
-                session.messages.push(nudge); session.events.append('message', { message: nudge });
-                emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems });
-                continue;
+// ② 空文本处理
+if (emptyText) {
+  if (!hasSideEffect) {
+    if (!emptyAnswerNudged && !emptyAnswerFinal) {
+      emptyAnswerNudged = true;
+      const nudge = {
+        role: "user",
+        content: "请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。",
+        _source: "system-empty-answer-nudge",
+      };
+      session.messages.push(nudge);
+      session.events.append("message", { message: nudge });
+      emit("turn.nudge", { taskId: task.id, step, reason: "empty_answer" });
+      continue;
+    } else if (emptyAnswerNudged && emptyText) {
+      emptyAnswerFinal = true;
+      task.result = "";
+      emit("step.finished", { taskId: task.id, step, outcome: "empty_answer" });
+      transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer" });
+      recordTaskMemoryEnd(task, "empty_answer", { session, config });
+      emit("task.failed", { taskId: task.id, reason: "empty_answer", detail: "模型补答后仍未产生有效文本回答" });
+      return task;
+    }
+  } else {
+    let checkResult = null;
+    let problems = null;
+    let unableReason = null;
+    try {
+      const workspacePath = config.workspace?.root ?? config.workspace;
+      const taskMdPath = path.join(workspacePath, "TASK.md");
+      if (fs.existsSync(taskMdPath)) {
+        const taskMd = fs.readFileSync(taskMdPath, "utf8");
+        const refs = [...new Set([
+          ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./\\-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
+          ...[...taskMd.matchAll(/`([\w][\w./\\-]*\.(?:mjs|js))`/g)].map(m => m[1]),
+        ])];
+        if (refs.length > 0) {
+          const fp2 = [];
+          let no = false, nt = false;
+          for (const f of refs) {
+            const r = path.resolve(workspacePath, f);
+            const rel = path.relative(workspacePath, r);
+            if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+            if (!fs.existsSync(r)) { fp2.push(f + ": 缺失"); continue; }
+            const st = fs.statSync(r);
+            if (st.size === 0) { fp2.push(f + ": 空文件"); continue; }
+            if (f.endsWith(".mjs") || f.endsWith(".js")) {
+              try { execFileSync("node", ["--check", r], { stdio: "pipe", timeout: 5000 }); } catch (e) {
+                if (e.code === "ENOENT" || e.code === "EACCES") { no = true; continue; }
+                if (e.killed || e.signal === "SIGTERM" || e.signal === "SIGKILL") { nt = true; continue; }
+                fp2.push(f + ": 语法错误");
               }
             }
           }
+          if (no || nt) { checkResult = "unable"; unableReason = no ? "node_unavailable" : "node_check_timeout"; }
+          else if (fp2.length > 0) { checkResult = "fail"; problems = fp2; }
+          else { checkResult = "pass"; }
+        } else { checkResult = "pass"; }
+      } else { checkResult = "pass"; }
+    } catch { checkResult = "unable"; unableReason = "check_error"; }
 
-          // ③ 最终满D: 任务未完成但未触发上方任何分支 → FAILED
-          // 覆盖：工程任务 stop at 1048 chars + 无副作用 + isConceptTask=false
+    if (checkResult === "pass") {
+      // fall through to COMPLETED
+    } else if (checkResult === "unable") {
+      emptyAnswerFinal = true; task.result = "";
+      emit("step.finished", { taskId: task.id, step, outcome: "check_unable" });
+      transitionTask(task, TaskState.FAILED, { events: session.events, reason: "check_unable" });
+      recordTaskMemoryEnd(task, "check_unable", { session, config });
+      emit("task.failed", { taskId: task.id, reason: "check_unable", detail: "检查无法执行：" + (unableReason || "unknown") });
+      return task;
+    } else if (checkResult === "fail" && !emptyAnswerNudged) {
+      emptyAnswerNudged = true;
+      const nudge = { role: "user", content: "以下交付物存在问题：\n" + (problems||[]).join("\n") + "\n\n请修复。" };
+      session.messages.push(nudge); session.events.append("message", { message: nudge });
+      emit("turn.nudge", { taskId: task.id, step, reason: "missing_files", problems });
+      continue;
+    }
+  }
+}
+
+// ③ 最终 Nudge：非空 + 无副作用 + 无概念 + 未 nudge → 最终补答
+if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
+  nudgeUnfinished = true;
+  const nudgeMsg = {
+    role: "user",
+    content: "任务要求实现，但最终未产出工具调用。请继续施工。",
+    _source: "system-final-nudge",
+  };
+  session.messages.push(nudgeMsg);
+  session.events.append("message", { message: nudgeMsg });
+  emit("turn.nudge", { taskId: task.id, step, reason: "final_nudge_implementation" });
+  continue;
+}
+
+// ④ 最终 COMPLETED
+task.result = resp.content;
+emit("step.finished", { taskId: task.id, step, outcome: "completed" });
+transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
+emit("task.completed", { taskId: task.id, result: resp.content });
           //   → 既不 emptyText / hasSideEffect / isConceptTask 匹配
           //   → 也不 emptyText / hasSideEffect + checkResult pass
           //   → 直接 COMPLETED
