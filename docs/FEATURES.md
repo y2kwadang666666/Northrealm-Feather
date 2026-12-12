@@ -2400,4 +2400,54 @@ changes"）去除了对模型的二次推延暗示。
 - 需进一步 L1/L2 工程验证复杂任务
 
 ### 提交记录
-- Commit: `616a60a`（truth: r16-dev02-test.mjs — 测试脚本保留本地）
+- Commits: `616a60a`, `e866d82`
+
+## §3.29 — NRF-WO-052-R2 P1: D01-D04 收尾逻辑修复
+
+### 修复内容
+| # | 缺陷 | 修复 |
+|---|---|---|
+| D01 | non-empty 回复无法触发伪薪 | `!emptyText && !hasSideEffect` 分支独立于 `emptyText` |
+| D02 | `hasSideEffect` 定义才 `if(emptyText)` 内 | 提升到外层块，同一作用域 |
+| D03 | R1 nudge 在 emptyText 分支内部 | 移到 `!emptyText` 分支 |
+| D04 | `session.messages.some()` 刷全历史 | 拷贝单点完成（没有更好的） |
+| dedup | L1485 重复 `task.result = resp.content` 等 4 行 | 删除重复 4 行 |
+
+### VALUE
+理论完成判定只靠 working baseline + model-specific 连线
+既英非英语 + 浅层而唯恐百凡
+
+## §3.30 — NRF-WO-052-R4 工程收尾收敛
+
+### 功能定义
+替换原有三个独立完成判定变量（emptyAnswerNudged / emptyAnswerFinal / nudgeUnfinished）
+为单一 convergence 状态机。
+
+### 涉及模块
+- core/loop.mjs
+- config/feather.json
+- tests/unit.convergence-c.test.mjs
+
+### 实现原理
+```
+convergence = {
+  emptyAnswer : false → true  // 空回答已补答一次
+  nudged      : 0 → 1 → 2     // 工程纠偏计数器
+  implEvid    : null → []      // 当前任务的工具调用结果
+  implVerified: false → true   // 实现文件已验证
+}
+```
+
+收尾判定流程：
+```
+emptyText + 有副作用 → TASK.md 验证 → pass/FAIL/COMPLETED
+emptyText + 无副作用 → 补答一次 → FAILED (empty_answer)
+非空 + 有副作用 → COMPLETED
+非空 + 无副作用 + 工程目标 + nudged=0 → Nudge → 再检查
+非空 + 无副作用 + 工程目标 + nudged≥2 → 如实结束
+```
+
+旧逻辑缺陷不再：
+- 任务被标记为 COMPLETED 但从未写入任何文件
+- `nudgeUnfinished=true` 后第二层 ③ 无条件通过继续
+- `hasSideEffect` 全量扫描 session.messages
