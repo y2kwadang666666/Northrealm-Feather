@@ -1222,12 +1222,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             (m) => m.role === 'assistant' && !m.tool_calls?.length
           );
           const lastText = String(lastAssistant?.content ?? resp.content ?? '');
-          const isDevTask = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
+          const isConceptTask = /解释|说明|审计|列举|描述|总结|分析|概览|审查|比较|区分|归纳|汇总|explain|describe|summarize|analyze|review|compare|list|overview/.test(goal);
 
-          // ① 工程任务未实现检测（非空回复 + 无副作用 + 参考旧Nudge = Nuggle）
-          if (!emptyText && !hasSideEffect && !nudgeUnfinished) {
+          // ① 工程任务未实现检测（非空回复 + 无副作用 + 开发任务）
+          if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
             const unfin = /尚未|未实现|未完成|还需要|才开始、刚刚|初步|缺乏|接下来|只是|仅讨论|探索|理解|阅读/.test(lastText);
-            if (isDevTask && unfin) {
+            if (unfin) {
               nudgeUnfinished = true;
               const nudgeMsg = {
                 role: 'user',
@@ -1239,13 +1239,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               session.messages.push(nudgeMsg);
               session.events.append('message', { message: nudgeMsg });
               emit('turn.nudge', { taskId: task.id, step, reason: 'unfinished_implementation', detail: '仅探索无副作用' });
-              continue;
             }
           }
 
-          // ② 空文本处理（保持 R8 原语义）
+          // ② 空文本工具副作用检查
           if (emptyText) {
             if (!hasSideEffect) {
+              // 纯问答空回复 → 补答一次
               if (!emptyAnswerNudged && !emptyAnswerFinal) {
                 emptyAnswerNudged = true;
                 const nudge = {
@@ -1266,7 +1266,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 emit('task.failed', { taskId: task.id, reason: 'empty_answer', detail: '模型补答后仍未产生有效文本回答' });
                 return task;
               }
-            } else if (hasSideEffect) {
+            } else if (hasSideEffect && !emptyAnswerNudged) {
+              // 有副作用 + 空回复 → 检查 TASK.md 交付物
               let checkResult = null;
               let problems = null;
               let unableReason = null;
@@ -1303,6 +1304,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                   } else { checkResult = 'pass'; }
                 } else { checkResult = 'pass'; }
               } catch { checkResult = 'unable'; unableReason = 'check_error'; }
+
               if (checkResult === 'pass') {
                 // fall through
               } else if (checkResult === 'unable') {
@@ -1312,21 +1314,36 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 recordTaskMemoryEnd(task, 'check_unable', { session, config });
                 emit('task.failed', { taskId: task.id, reason: 'check_unable', detail: '检查无法执行：' + (unableReason ?? 'unknown') });
                 return task;
-              } else if (checkResult === 'fail' && !emptyAnswerNudged) {
+              } else if (checkResult === 'fail') {
                 emptyAnswerNudged = true;
                 const nudge = { role: 'user', content: '以下交付物存在问题：\n' + (problems||[]).join('\n') + '\n\n请修复。' };
                 session.messages.push(nudge); session.events.append('message', { message: nudge });
                 emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems });
                 continue;
-              } else {
-                emptyAnswerFinal = true; task.result = '';
-                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer_incomplete' });
-                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'empty_answer_incomplete' });
-                recordTaskMemoryEnd(task, 'empty_answer_incomplete', { session, config });
-                emit('task.failed', { taskId: task.id, reason: 'empty_answer_incomplete', detail: '补救后仍有交付物缺失' });
-                return task;
               }
             }
+          }
+
+          // ③ 最终满D: 任务未完成但未触发上方任何分支 → FAILED
+          // 覆盖：工程任务 stop at 1048 chars + 无副作用 + isConceptTask=false
+          //   → 既不 emptyText / hasSideEffect / isConceptTask 匹配
+          //   → 也不 emptyText / hasSideEffect + checkResult pass
+          //   → 直接 COMPLETED
+          // 最终检查：如果 isDevTask && !hasSideEffect && 空回复兜底分支未触发
+          // → FAILED 而非 COMPLETED
+          if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
+            // 第三处已设有判定 → 模型长了没有完整输出文本，但收尾判不出
+            // 给模型一次补答机会
+            emptyAnswerNudged = true;
+            const nudgeMsg = {
+              role: 'user',
+              content: '任务要求实现。请继续施工，直接产出 write_file / edit_file / execute_command。',
+              _source: 'system-final-nudge',
+            };
+            session.messages.push(nudgeMsg);
+            session.events.append('message', { message: nudgeMsg });
+            emit('turn.nudge', { taskId: task.id, step, reason: 'final_nudge_implementation' });
+            continue;
           }
         }
 
