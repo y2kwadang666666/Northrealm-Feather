@@ -1362,13 +1362,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 实际写入文件才算成功
           const hasRealWrite = [...writeTCIds].some((id) => completedTCIds.has(id));
 
-          if (convergence.nudged >= 2) {
-            // 纠偏用尽 → 走了 FAILED
+          // P0 修复：F03 — 先检查客观结果（note: F03 是"纠偏优先判断"的 bug），
+          // 即使 nudged>=2，只要有真实写入/执行成功 或 非工程任务，也算完成；
+          // 只有"纠偏用尽 + 无真实写入"才执行 FAILED（incomplete_after_nudge）。
+          if (hasRealWrite || hasExecOk || !reqImpl) {
+            // 有真实写入或执行成功 或 非工程任务 → 完成（即使已纠偏 ≥ 2 次也不吃失败）
+          } else if (convergence.nudged >= 2) {
+            // 纠偏用尽 + 无任何真实写入/执行 → 走了 FAILED
             transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'incomplete_after_nudge' });
             recordTaskMemoryEnd(task, 'incomplete_after_nudge', { session, config });
             return task;
-          } else if (hasRealWrite || hasExecOk || !reqImpl) {
-            // 有真实写入或执行成功 或 非工程任务 → 完成
           } else if (convergence.nudged === 0) {
             // 首次纠偏
             convergence.nudged = 1;
