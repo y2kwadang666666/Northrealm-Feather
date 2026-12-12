@@ -40,6 +40,10 @@ const I18N = {
     thinkingStopped: '未产出正文，任务结束状态：',
     taskRecovered: '模型服务已恢复，正在继续任务。',
     typeMsg: '输入消息…（Enter 发送，Shift+Enter 换行）',
+    champOn: '最强AI 已开启：每位选手 1000 颗星',
+    champOff: '已切回普通 Agent',
+    champRunning: '最强AI 协作中：Developer → Reviewer → Developer',
+    champTitle: '最强AI',
     modelSettings: '设置', activeModel: '当前模型', testConn: '测试连接',
     testing: '检测中…', close: '关闭',
     thinking: '思考过程',
@@ -127,6 +131,10 @@ const I18N = {
     thinkingStopped: 'No answer text produced. Task ended with state: ',
     taskRecovered: 'Model service recovered, resuming task.',
     typeMsg: 'Type a message… (Enter to send, Shift+Enter for newline)',
+    champOn: 'AI Champion enabled: 1000 stars each',
+    champOff: 'Back to normal agent',
+    champRunning: 'AI Champion running: Developer → Reviewer → Developer',
+    champTitle: 'AI Champion',
     modelSettings: 'Settings', activeModel: 'Active', testConn: 'Test Connection',
     testing: 'Testing…', close: 'Close',
     thinking: 'Reasoning',
@@ -377,6 +385,7 @@ async function init() {
   initModelPicker();
   initModelPresets();
   initDocViewToggle(); // HTML 源码/预览切换
+  initChampion();      // 最强AI：状态条 + 裁决面板 + 模式开关
   setupDropZone(); // 附件拖放 + 粘贴
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
@@ -1929,6 +1938,11 @@ function markLastUserMessage(kind) {
 }
 
 async function runChatTask(message, attachmentIds) {
+ // 最强AI 模式：走 /api/dual-agent（Developer → Reviewer → Developer）。
+ // 同一套 Core，只是编排不同；不建设第二套 Agent Loop。
+  if (champion.enabled) {
+    return runChampionTask(message);
+  }
  // ：运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
  // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
@@ -3049,5 +3063,352 @@ function esc(s) {
   d.textContent = s || '';
   return d.innerHTML;
 }
+
+/* ─────────────── 最强AI（AI Champion）───────────────
+   【做什么】比赛状态条（双方模型 + 星数）+ 裁决面板 + 最强AI 模式开关。
+   【为什么】后端 API 不够，必须给用户真实操作入口；否则只是接口而非产品功能。
+   【如何实现】星数一律以后端 /api/champion 返回为准；前端只渲染，不计算、不持久化，
+     避免出现第二套账（工作令明确禁止前端维护独立积分）。
+   【与谁关联】gui/server.mjs 的 /api/champion*、/api/dual-agent；core/competition.mjs 账本。
+   【不可破坏的约定】点星星只打开面板，不直接扣分；必须显式选择并确认才结算。
+*/
+const champion = {
+  enabled: false,
+  competitionId: '',
+  devModel: '',
+  revModel: '',
+  initialStars: 1000,
+  dev: { stars: 1000, model: '' },
+  rev: { stars: 1000, model: '' },
+  verdicts: [],
+};
+
+function champEl(id) { return document.getElementById(id); }
+
+function renderChampionBar() {
+  const bar = champEl('champion-bar');
+  if (!bar) return;
+  bar.hidden = !champion.enabled;
+  const ds = champEl('champ-dev-stars');
+  const rs = champEl('champ-rev-stars');
+  if (ds) ds.textContent = '★ ' + champion.dev.stars;
+  if (rs) rs.textContent = '★ ' + champion.rev.stars;
+  const dm = champEl('champ-dev-model');
+  const rm = champEl('champ-rev-model');
+  // 前端配置的真实模型 id 优先（后端记录的是创建时的模型身份，可能为旧值）
+  if (dm) dm.textContent = champion.devModel || champion.dev.model || '—';
+  if (rm) rm.textContent = champion.revModel || champion.rev.model || '—';
+  const btn = champEl('btn-champion');
+  if (btn) btn.classList.toggle('on', champion.enabled);
+}
+
+async function loadChampionState() {
+  try {
+    const q = champion.competitionId ? ('?competitionId=' + encodeURIComponent(champion.competitionId)) : '';
+    const r = await fetch('/api/champion' + q);
+    const d = await r.json();
+    if (!d.exists) {
+      champion.verdicts = [];
+      return d;
+    }
+    champion.competitionId = d.competitionId;
+    champion.initialStars = d.initialStars;
+    champion.dev = { stars: d.dev.stars, model: d.dev.model };
+    champion.rev = { stars: d.rev.stars, model: d.rev.model };
+    champion.verdicts = d.verdicts || [];
+    renderChampionBar();
+    return d;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function ensureCompetition() {
+  // 取真实模型 id：activeModel 是配置条目名（如 "ollama"），真正的模型 id 在条目 .model 里
+  const entryName = modelIndicatorText?.dataset.activeModel || '';
+  const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
+  const activeModelId = entry.model || entry.name || '';
+  const body = {
+    competitionId: champion.competitionId || undefined,
+    initialStars: champion.initialStars || 1000,
+    devModel: champion.devModel || activeModelId,
+    revModel: champion.revModel || activeModelId,
+    conversationId: currentSessionId || '',
+  };
+  const r = await fetch('/api/champion/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json();
+  if (d.ok) {
+    champion.competitionId = d.competitionId;
+    champion.initialStars = d.initialStars;
+    champion.dev = { stars: d.dev.stars, model: d.dev.model };
+    champion.rev = { stars: d.rev.stars, model: d.rev.model };
+    renderChampionBar();
+  }
+  return d;
+}
+
+async function toggleChampion() {
+  champion.enabled = !champion.enabled;
+  // 模式开关是用户选择，刷新后应保持（账本本身另有磁盘持久化）
+  try { localStorage.setItem('feather-champion-mode', champion.enabled ? '1' : '0'); } catch { /* private mode */ }
+  renderChampionBar();
+  if (champion.enabled) {
+    await ensureCompetition();
+    setTaskStatus(t('champOn') || '最强AI 已开启：每位选手 1000 颗星', 'running');
+    setTimeout(() => setTaskStatus('', ''), 2600);
+  } else {
+    setTaskStatus(t('champOff') || '已切回普通 Agent', '');
+    setTimeout(() => setTaskStatus('', ''), 1800);
+  }
+}
+
+/* ── 裁决面板 ── */
+function renderChampModal() {
+  const score = champEl('champ-modal-score');
+  if (score) {
+    score.innerHTML = ''
+      + '<div><span class="hl">Developer</span> ' + champion.dev.stars + ' ★'
+      + ' &nbsp;·&nbsp; <span class="hl">Reviewer</span> ' + champion.rev.stars + ' ★</div>'
+      + '<div style="color:var(--text-3);margin-top:4px">总分守恒：'
+      + (champion.dev.stars + champion.rev.stars) + ' / ' + (champion.initialStars * 2) + '</div>';
+  }
+  const list = champEl('champ-hist-list');
+  if (list) {
+    if (!champion.verdicts.length) {
+      list.innerHTML = '<div class="champ-hist-item">暂无裁决记录</div>';
+    } else {
+      list.innerHTML = champion.verdicts.slice().reverse().slice(0, 12).map((v) => {
+        const dd = v.delta ? ('Dev ' + (v.delta.dev > 0 ? '+' : '') + v.delta.dev + ' / Rev ' + (v.delta.rev > 0 ? '+' : '') + v.delta.rev) : '';
+        const corr = v.corrects ? '（更正 ' + esc(v.corrects) + '）' : '';
+        return '<div class="champ-hist-item"><span class="hl">' + esc(v.kind) + '</span> '
+          + corr + ' · ' + esc(dd) + ' · ' + esc(v.source || '')
+          + (v.reason ? '<br>' + esc(String(v.reason).slice(0, 160)) : '') + '</div>';
+      }).join('');
+    }
+  }
+}
+
+function openChampModal() {
+  const m = champEl('champ-modal');
+  if (!m) return;
+  m.hidden = false;
+  loadChampionState().then(renderChampModal);
+  renderChampModal();
+}
+
+function closeChampModal() {
+  const m = champEl('champ-modal');
+  if (m) m.hidden = true;
+}
+
+async function submitChampVerdict(kind, opts) {
+  const o = opts || {};
+  try {
+    if (!champion.competitionId) await ensureCompetition();
+    const body = {
+      competitionId: champion.competitionId,
+      kind,
+      verdictId: o.corrects ? undefined : (kind + ':' + Date.now()),
+      reason: o.reason || (kind + ' (user decision)'),
+      source: 'user',
+      taskId: (typeof currentTaskId !== 'undefined' && currentTaskId) ? currentTaskId : '',
+      ...(o.corrects ? { corrects: o.corrects } : {}),
+    };
+    const r = await fetch('/api/champion/verdict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (d.applied || d.duplicate) {
+      const prevDev = champion.dev.stars;
+      const prevRev = champion.rev.stars;
+      champion.dev.stars = d.dev;
+      champion.rev.stars = d.rev;
+      renderChampionBar();
+      // 轻量变化反馈
+      const ds = champEl('champ-dev-stars');
+      const rs = champEl('champ-rev-stars');
+      if (ds && d.dev !== prevDev) {
+        ds.classList.add(d.dev > prevDev ? 'up' : 'down');
+        setTimeout(() => ds.classList.remove('up', 'down'), 520);
+      }
+      if (rs && d.rev !== prevRev) {
+        rs.classList.add(d.rev > prevRev ? 'up' : 'down');
+        setTimeout(() => rs.classList.remove('up', 'down'), 520);
+      }
+      await loadChampionState();
+      renderChampModal();
+    } else if (d.error) {
+      setTaskStatus('裁决失败：' + (d.message || d.error), '');
+      setTimeout(() => setTaskStatus('', ''), 3200);
+    }
+  } catch (e) {
+    setTaskStatus('裁决请求失败：' + (e.message || e), '');
+    setTimeout(() => setTaskStatus('', ''), 3200);
+  }
+}
+
+/* ── 最强AI 任务执行（走 /api/dual-agent） ── */
+async function runChampionTask(message) {
+  btnStop.disabled = false;
+  isRunning = true;
+  updateSendState();
+  setTaskStatus(t('champRunning') || '最强AI 协作中：Developer → Reviewer → Developer', 'running');
+  currentAbort = new AbortController();
+
+  if (!champion.competitionId) await ensureCompetition();
+
+  try {
+    const r = await fetch('/api/dual-agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        goal: message || '',
+        devModel: champion.devModel || undefined,
+        revModel: champion.revModel || undefined,
+        champion: true,
+        competitionId: champion.competitionId,
+        initialStars: champion.initialStars,
+        conversationId: currentSessionId || '',
+      }),
+      signal: currentAbort.signal,
+    });
+
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let assistantDiv = null;
+    let content = '';
+    let finalPayload = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        const evLine = lines[i - 1];
+        const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
+        let d = null;
+        try { d = JSON.parse(dataStr); } catch { continue; }
+
+        if (ev === 'champion') {
+          champion.initialStars = d.initialStars;
+          champion.dev.stars = d.dev;
+          champion.rev.stars = d.rev;
+          renderChampionBar();
+        } else if (ev === 'model.delta') {
+          if (d.type === 'text' && d.delta) {
+            content += d.delta;
+            if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
+            const c = assistantDiv.querySelector('.content');
+            if (c) { c.textContent = content; c.scrollTop = c.scrollHeight; }
+          }
+        } else if (ev === 'delta') {
+          if (d.text) {
+            content += d.text;
+            if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
+            const c = assistantDiv.querySelector('.content');
+            if (c) c.textContent = content;
+          }
+        } else if (ev === 'final') {
+          finalPayload = d;
+        } else if (ev === 'error') {
+          setTaskStatus('最强AI 错误：' + (d.message || ''), '');
+        }
+      }
+    }
+
+    // 渲染三部分联合报告（P1 交付 / P2 审核处理 / P3 Reviewer 原文）
+    if (finalPayload) {
+      const wrap = document.createElement('div');
+      wrap.className = 'dual-report';
+      const parts = String(finalPayload.finalReport || '').split(/\n\n(?=P[123] \()/);
+      for (const part of parts) {
+        if (!part.trim()) continue;
+        const m = part.match(/^(P[123] \([^)]*\)):\n?([\s\S]*)$/);
+        const block = document.createElement('div');
+        block.className = 'dual-part';
+        if (m) {
+          const ti = document.createElement('span');
+          ti.className = 'dual-part-title';
+          ti.textContent = m[1];
+          block.appendChild(ti);
+          block.appendChild(document.createTextNode(m[2]));
+        } else {
+          block.textContent = part;
+        }
+        wrap.appendChild(block);
+      }
+      if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
+      assistantDiv.querySelector('.content').innerHTML = '';
+      assistantDiv.querySelector('.content').appendChild(wrap);
+      await loadChampionState();
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') setTaskStatus('最强AI 失败：' + e.message, '');
+  } finally {
+    isRunning = false;
+    updateSendState();
+    btnStop.disabled = true;
+    setTaskStatus('', '');
+  }
+}
+
+function initChampion() {
+  const toggle = champEl('btn-champion');
+  if (toggle) toggle.addEventListener('click', toggleChampion);
+  const dev = champEl('champ-dev');
+  const rev = champEl('champ-rev');
+  if (dev) dev.addEventListener('click', openChampModal);
+  if (rev) rev.addEventListener('click', openChampModal);
+  const close = champEl('champ-close');
+  if (close) close.addEventListener('click', closeChampModal);
+  const modal = champEl('champ-modal');
+  if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeChampModal(); });
+  const actions = document.querySelector('.champ-modal-actions');
+  if (actions) {
+    actions.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-verdict]');
+      if (b) submitChampVerdict(b.dataset.verdict, { reason: b.textContent.trim() });
+    });
+  }
+  const corr = champEl('champ-correct');
+  if (corr) {
+    corr.addEventListener('click', async () => {
+      const last = champion.verdicts[champion.verdicts.length - 1];
+      if (!last) { setTaskStatus('暂无可更正的裁决', ''); setTimeout(() => setTaskStatus('', ''), 2200); return; }
+      const flip = last.kind === 'rev-found-defect' ? 'rev-false-accusation' : 'rev-found-defect';
+      await submitChampVerdict(flip, { corrects: last.verdictId, reason: 'user correction of ' + last.verdictId });
+    });
+  }
+  // 默认双方模型 = 当前活动模型的真实 id（activeModel 是配置条目名，需取 .model）
+  const entryName0 = modelIndicatorText?.dataset.activeModel || '';
+  const entry0 = modelsCache.find((m) => m.name === entryName0) || modelsCache[0] || {};
+  if (!champion.devModel) champion.devModel = entry0.model || '';
+  if (!champion.revModel) champion.revModel = entry0.model || '';
+
+  loadChampionState().then(renderChampionBar);
+  // 恢复上次的最强AI 模式选择（刷新不丢失用户选择；账本数值另由后端持久化）
+  try {
+    if (localStorage.getItem('feather-champion-mode') === '1') {
+      champion.enabled = true;
+      renderChampionBar();
+      loadChampionState().then(renderChampionBar);
+    }
+  } catch { /* private mode */ }
+  renderChampionBar();
+}
+
 
 init();

@@ -2473,3 +2473,161 @@ body.resizing *::after { transition: none !important; }
   /* 继承 .icon-btn 的 30x30 / 透明底 / 圆角，仅在此补充 flex 布局下的对齐 */
   flex-shrink: 0;
 }
+
+/* ───────── 最强AI（AI Champion）─────────
+   轻量比赛状态条 + 裁决面板。沿用现有玻璃主题变量，不新增调色板。
+   不使用大面积图表；星数用文字 + 轻量颜色变化表达。 */
+.champ-toggle.on {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+
+.champion-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 14px 0;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: var(--glass-card);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(var(--blur-sm));
+  font-size: 12px;
+  color: var(--text-2);
+  flex-wrap: wrap;
+}
+.champ-title {
+  font-weight: 600;
+  color: var(--amber);
+  letter-spacing: .2px;
+}
+.champ-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  transition: background .16s ease, border-color .16s ease;
+}
+.champ-side:hover { background: var(--glass-input); border-color: var(--hairline); }
+.champ-role { font-weight: 600; }
+.champ-model {
+  color: var(--text-3);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.champ-stars { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--amber); }
+.champ-vs { color: var(--text-3); }
+.champ-pending { color: var(--red); font-weight: 600; }
+
+/* 星数变化瞬时反馈（轻量，不做长时间动画） */
+@keyframes champ-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+.champ-stars.up { animation: champ-pop .42s ease; color: var(--green); }
+.champ-stars.down { animation: champ-pop .42s ease; color: var(--red); }
+
+.champ-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, #0d1117 38%, transparent);
+  backdrop-filter: blur(3px);
+}
+.champ-modal[hidden] { display: none; }
+.champ-modal-box {
+  width: min(560px, 92vw);
+  max-height: 82vh;
+  overflow: auto;
+  border-radius: 16px;
+  background: var(--glass-overlay);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 24px 70px rgba(10, 18, 40, .28);
+  padding: 16px 18px 18px;
+  color: var(--text);
+}
+.champ-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.champ-x {
+  border: 0;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.champ-modal-score {
+  font-size: 13px;
+  color: var(--text-2);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--glass-card);
+  border: 1px solid var(--hairline);
+  margin-bottom: 12px;
+}
+.champ-modal-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.champ-btn {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--glass-input);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: transform .12s ease, background .16s ease;
+}
+.champ-btn:hover { transform: translateY(-1px); background: var(--glass-overlay); }
+.champ-btn-dev { border-color: color-mix(in srgb, var(--green) 40%, var(--hairline)); }
+.champ-btn-rev { border-color: color-mix(in srgb, var(--amber) 45%, var(--hairline)); }
+.champ-btn-ghost { color: var(--text-2); }
+.champ-hist-title { font-size: 12px; color: var(--text-3); margin-bottom: 6px; }
+.champ-hist-list { display: flex; flex-direction: column; gap: 6px; }
+.champ-hist-item {
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--glass-card);
+  border: 1px solid var(--hairline);
+  line-height: 1.45;
+}
+.champ-hist-item .hl { color: var(--text); font-weight: 600; }
+
+/* 双 Agent 报告块（聊天流内） */
+.dual-report {
+  border-left: 2px solid var(--amber);
+  padding: 8px 0 8px 10px;
+  margin-top: 8px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dual-report .dual-part { margin-bottom: 10px; }
+.dual-report .dual-part-title {
+  font-weight: 600;
+  color: var(--amber);
+  display: block;
+  margin-bottom: 3px;
+}

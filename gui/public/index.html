@@ -120,6 +120,46 @@
 
     <div id="task-status" class="task-status"></div>
 
+    <!-- 最强AI（AI Champion）比赛状态条：默认隐藏，启用最强AI模式后显示 -->
+    <div id="champion-bar" class="champion-bar" hidden>
+      <span class="champ-title" id="champ-title">最强AI · AI Champion</span>
+      <button type="button" class="champ-side" id="champ-dev" title="点击查看裁决面板">
+        <span class="champ-role">Developer</span>
+        <span class="champ-model" id="champ-dev-model">—</span>
+        <span class="champ-stars" id="champ-dev-stars">★ 1000</span>
+      </button>
+      <span class="champ-vs">vs</span>
+      <button type="button" class="champ-side" id="champ-rev" title="点击查看裁决面板">
+        <span class="champ-role">Reviewer</span>
+        <span class="champ-model" id="champ-rev-model">—</span>
+        <span class="champ-stars" id="champ-rev-stars">★ 1000</span>
+      </button>
+      <span class="champ-pending" id="champ-pending" hidden></span>
+    </div>
+
+    <!-- 裁决面板：点击任一方星星打开 -->
+    <div id="champ-modal" class="champ-modal" hidden>
+      <div class="champ-modal-box" role="dialog" aria-modal="true" aria-labelledby="champ-modal-title">
+        <div class="champ-modal-head">
+          <span id="champ-modal-title">最强AI · 裁决</span>
+          <button type="button" class="champ-x" id="champ-close" aria-label="关闭">×</button>
+        </div>
+        <div class="champ-modal-score" id="champ-modal-score"></div>
+        <div class="champ-modal-actions">
+          <button type="button" class="champ-btn champ-btn-dev" data-verdict="dev-delivered-clean" data-side="dev">Developer 正确</button>
+          <button type="button" class="champ-btn champ-btn-rev" data-verdict="rev-found-defect" data-side="rev">Reviewer 正确</button>
+          <button type="button" class="champ-btn" data-verdict="both-fault" data-side="both">双方均有问题</button>
+          <button type="button" class="champ-btn" data-verdict="insufficient-evidence" data-side="both">证据不足</button>
+          <button type="button" class="champ-btn champ-btn-ghost" data-verdict="dispute" data-side="both">暂不裁决</button>
+          <button type="button" class="champ-btn champ-btn-ghost" id="champ-correct">更正上一条裁决</button>
+        </div>
+        <div class="champ-modal-history">
+          <div class="champ-hist-title">裁决历史</div>
+          <div id="champ-hist-list" class="champ-hist-list"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- 对话视图 -->
     <div id="chat-view" class="work-view">
       <div id="chat-messages" class="chat-messages">
@@ -148,6 +188,13 @@
 
                    stroke-width="1.4" stroke-linecap="round">
                 <path d="M10.5 5L5.7 9.8a1.9 1.9 0 0 0 2.7 2.7l5.4-5.4a3.2 3.2 0 0 0-4.5-4.5L3.6 8.3a4.6 4.6 0 0 0 6.5 6.5l3.4-3.4"/>
+              </svg>
+            </button>
+            <button id="btn-champion" class="icon-btn champ-toggle" title="最强AI 模式（双 Agent 竞赛）" aria-label="最强AI 模式">
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+                   stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12.5h10M4 12.5V7l-1.6-.8a.4.4 0 0 1-.1-.63L3.6 3.4a.4.4 0 0 1 .64-.13L6.5 5.4h3l2.26-2.13a.4.4 0 0 1 .64.13l1.3 2.17a.4.4 0 0 1-.1.63L12 7v5.5"/>
+                <path d="M6.5 8.6h3"/>
               </svg>
             </button>
           </div>

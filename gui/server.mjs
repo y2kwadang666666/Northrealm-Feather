@@ -25,6 +25,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { runDualAgent } from '../core/task.mjs';
+import {
+  createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
+  championIntro, VERDICT_RULES,
+} from '../core/competition.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerDocumentTools } from '../tools/document.mjs';
@@ -234,20 +238,106 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── 最强AI（AI Champion）竞赛接口 ────────────────────────────────────
+    // 比赛标识默认由项目派生（单项目单比赛）；新对话可传自定义 id 建独立比赛。
+    const defaultCompetitionId = () => `project-${path.basename(WORKSPACE)}`;
+
+    // GET /api/champion?competitionId=xxx → 当前比分 / 待裁决 / 历史
+    if (pathname === '/api/champion' && req.method === 'GET') {
+      const q = new URL(req.url, `http://${HOST}:${PORT}`);
+      const competitionId = q.searchParams.get('competitionId') || defaultCompetitionId();
+      if (!competitionExists({ dataDir: DATA_DIR, competitionId })) {
+        json(res, 200, { exists: false, competitionId, rules: VERDICT_RULES });
+        return;
+      }
+      try {
+        const comp = loadCompetition({ dataDir: DATA_DIR, competitionId });
+        json(res, 200, {
+          exists: true,
+          competitionId: comp.competitionId,
+          initialStars: comp.initialStars,
+          dev: comp.dev,
+          rev: comp.rev,
+          verdicts: comp.verdicts,
+          rules: VERDICT_RULES,
+        });
+      } catch (e) {
+        // 账本损坏：明确报告，不静默重置
+        json(res, 500, { error: 'ledger_corrupted', message: e.message, competitionId });
+      }
+      return;
+    }
+
+    // POST /api/champion/create → 新建比赛（已存在则不覆盖）
+    if (pathname === '/api/champion/create' && req.method === 'POST') {
+      const body = await readBody(req);
+      const competitionId = body.competitionId || defaultCompetitionId();
+      const initialStars = body.initialStars == null ? 1000 : Number(body.initialStars);
+      try {
+        const comp = createCompetition({
+          dataDir: DATA_DIR,
+          competitionId,
+          projectId: body.projectId || path.basename(WORKSPACE),
+          conversationId: body.conversationId || '',
+          initialStars,
+          devModel: body.devModel || '',
+          revModel: body.revModel || '',
+        });
+        json(res, 200, {
+          ok: true, competitionId: comp.competitionId,
+          initialStars: comp.initialStars, dev: comp.dev, rev: comp.rev,
+        });
+      } catch (e) {
+        json(res, 400, { error: 'create_failed', message: e.message });
+      }
+      return;
+    }
+
+    // POST /api/champion/verdict → 人工/调度 AI 裁决（唯一改星入口）
+    if (pathname === '/api/champion/verdict' && req.method === 'POST') {
+      const body = await readBody(req);
+      const competitionId = body.competitionId || defaultCompetitionId();
+      const kind = body.kind;
+      const verdictId = body.verdictId || (body.corrects ? `corrects:${body.corrects}` : '');
+      try {
+        const r = body.corrects
+          ? correctVerdict({
+            dataDir: DATA_DIR, competitionId, originalVerdictId: body.corrects,
+            kind, reason: body.reason || '', source: body.source || 'user', taskId: body.taskId || '',
+          })
+          : applyVerdict({
+            dataDir: DATA_DIR, competitionId, kind, verdictId,
+            reason: body.reason || '', source: body.source || 'user',
+            taskId: body.taskId || '', defectId: body.defectId || '',
+          });
+        const comp = loadCompetition({ dataDir: DATA_DIR, competitionId });
+        json(res, 200, {
+          applied: r.applied, duplicate: !!r.duplicate,
+          dev: comp.dev.stars, rev: comp.rev.stars,
+          verdicts: comp.verdicts.length,
+        });
+      } catch (e) {
+        json(res, 400, { error: 'verdict_failed', message: e.message });
+      }
+      return;
+    }
+
     // ── /api/dual-agent: 双 Agent 编排端点（POST） ──────────────────────
-    // 接受 { goal, devModel?, revModel? } → 返回 SSE 流式推送 task.started / step / final / done 事件
-    // 真跑 runDualAgent → 双 Agent 协作 + 最终报告
+    // 接受 { goal, devModel?, revModel?, champion? } → SSE 推送事件流
+    // champion: true 时按比赛注入游戏介绍与真实星数（不注入则按普通双 Agent 运行）
     if (pathname === '/api/dual-agent' && req.method === 'POST') {
       const body = await readBody(req);
       const goal = body.goal || body.message || '';
       const devModel = body.devModel || body.dev_model || config.model;
       const revModel = body.revModel || body.rev_model || config.model;
       const maxSteps = body.maxSteps || config.maxSteps || 20;
+      const useChampion = body.champion === true;
+      const competitionId = body.competitionId || `project-${path.basename(WORKSPACE)}`;
       if (!goal) { json(res, 400, { error: 'goal required' }); return; }
 
       sseInit(res);
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
-      sseSend(res, 'started', { goal, devModel, revModel });
+      sseSend(res, 'started', { goal, devModel, revModel, champion: useChampion, competitionId });
       try {
         const mkCfg = (mdl) => ({
           model: { baseURL: config.baseURL, model: mdl, contextWindow: config.contextWindow, maxOutputTokens: config.maxOutputTokens, provider: config.provider },
@@ -260,21 +350,44 @@ const server = http.createServer(async (req, res) => {
           dataDir: DATA_DIR,
           maxOutputChars: 8000,
         });
+
+        // 最强AI：注入游戏介绍（含真实星数）+ 记录模型身份
+        let champion;
+        if (useChampion) {
+          let comp = competitionExists({ dataDir: DATA_DIR, competitionId })
+            ? loadCompetition({ dataDir: DATA_DIR, competitionId })
+            : createCompetition({
+              dataDir: DATA_DIR, competitionId,
+              projectId: path.basename(WORKSPACE), conversationId: body.conversationId || '',
+              initialStars: Number(body.initialStars) >= 1000 ? Number(body.initialStars) : 1000,
+              devModel, revModel,
+            });
+          champion = {
+            devIntro: championIntro({ role: 'developer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+            revIntro: championIntro({ role: 'reviewer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+          };
+          sseSend(res, 'champion', {
+            competitionId, initialStars: comp.initialStars,
+            dev: comp.dev.stars, rev: comp.rev.stars,
+          });
+        }
+
         const r = await runDualAgent({
           devGoal: goal,
           devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
           revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
           devConfig: mkCfg(devModel),
           revConfig: mkCfg(revModel),
+          ...(champion ? { champion } : {}),
         });
         sseSend(res, 'final', {
-          devFirst: r.devFirst,
-          revResult: r.revResult0,
-          devSecond: r.devSecond,
+          devFirst: { state: r.devFirst?.state, steps: r.devFirst?.stepIndex, result: r.devFirst?.result ?? '' },
+          revResult: { state: r.revResult0?.state, steps: r.revResult0?.stepIndex, result: r.revResult0?.result ?? '' },
+          devSecond: { state: r.devSecond?.state, steps: r.devSecond?.stepIndex, result: r.devSecond?.result ?? '' },
           finalReport: r.finalReport || '',
-          revDelta: r.revDelta || {},
-          _buildSummary: r._buildSummary || {},
-          protocol: r.protocol || '3.31-v2',
+          revDelta: r.revDelta,          // 恒为 null：积分只由真实裁决改变
+          _diag: r._diag || null,
+          protocol: r.protocol || '3.31-v3',
         });
         sseSend(res, 'done', { ok: true });
       } catch (e) {
