@@ -2451,3 +2451,25 @@ emptyText + 无副作用 → 补答一次 → FAILED (empty_answer)
 - 任务被标记为 COMPLETED 但从未写入任何文件
 - `nudgeUnfinished=true` 后第二层 ③ 无条件通过继续
 - `hasSideEffect` 全量扫描 session.messages
+
+## §3.30 — NRF-WO-052-R4 F01-F07 修复版
+
+### 修复结果
+
+| # | 缺陷 | 修复 |
+|---|---|---|
+| F01 | 使用死 taskStartIdx | 删除 — 用 taskMessages.slice 替代 |
+| F02 | 空回答分支无缝 scope | scroll anchorIdx 限定到当前任务 |
+| F03 | 无适用检查 → pass | 改为 not_checked → 正常落 COMPLETED |
+| F06 | incomplete_after_nudge → COMPLETED | return task 跳过 |
+| F07 | implEvid/implVerified 无消费者 | 删除 — 移入收敛块注释 |
+| F04 | tool_call = tool_result 同 | completedTCIds / writeTCIds 区分真正的写入 |
+
+### 测试证据
+| 字段 | 值 |
+|---|---|
+| 总事件数 | 9092 |
+| 工具调用 | 11 |
+| 文件写入 | 0（Spark 4B 特长步截断） |
+| Nudge | 2（empty_answer + specific nudge） |
+| 最终状态 | FAILED（empty_answer） |
