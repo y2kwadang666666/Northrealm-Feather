@@ -1324,37 +1324,12 @@ if (emptyText) {
   }
 }
 
-// ③ 最终 Nudge：非空 + 无副作用 + 无概念 + 未 nudge → 最终补答
-if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
-  nudgeUnfinished = true;
-  const nudgeMsg = {
-    role: "user",
-    content: "任务要求实现，但最终未产出工具调用。请继续施工。",
-    _source: "system-final-nudge",
-  };
-  session.messages.push(nudgeMsg);
-  session.events.append("message", { message: nudgeMsg });
-  emit("turn.nudge", { taskId: task.id, step, reason: "final_nudge_implementation" });
-  continue;
-}
-
-// ④ 最终 COMPLETED
-task.result = resp.content;
-emit("step.finished", { taskId: task.id, step, outcome: "completed" });
-transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
-emit("task.completed", { taskId: task.id, result: resp.content });
-          //   → 既不 emptyText / hasSideEffect / isConceptTask 匹配
-          //   → 也不 emptyText / hasSideEffect + checkResult pass
-          //   → 直接 COMPLETED
-          // 最终检查：如果 isDevTask && !hasSideEffect && 空回复兜底分支未触发
-          // → FAILED 而非 COMPLETED
+          // ③ 最终 Nudge：非空 + 无副作用 + 无概念 + 未 nudge → 最终补答
           if (!emptyText && !hasSideEffect && !isConceptTask && !nudgeUnfinished) {
-            // 第三处已设有判定 → 模型长了没有完整输出文本，但收尾判不出
-            // 给模型一次补答机会
-            emptyAnswerNudged = true;
+            nudgeUnfinished = true;
             const nudgeMsg = {
               role: 'user',
-              content: '任务要求实现。请继续施工，直接产出 write_file / edit_file / execute_command。',
+              content: '任务要求实现，但最终未产出工具调用。请继续施工。',
               _source: 'system-final-nudge',
             };
             session.messages.push(nudgeMsg);
