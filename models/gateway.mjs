@@ -186,44 +186,75 @@ export async function chatStream({
   if (!baseURL) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'baseURL 未配置');
   if (!model) throw new FeatherError(ErrorCode.CONFIG_INVALID, 'model 未配置');
 
-  // R15：provider 感知路由——Ollama 原生 /api/chat 接受 options.num_ctx，OpenAI 兼容端点丢弃它。
-  // 当 provider=ollama 时走原生 /api/chat（num_ctx 生效）；其他走 OpenAI 兼容路径。
+  // Provider 感知路由——Ollama 走原生 /api/chat（NDJSON + options.num_ctx 生效），
+  // 其他 Provider 走 OpenAI 兼容 /chat/completions（SSE）。
   const isOllama = provider === 'ollama';
+  // Ollama 原生 /api/chat 在根路径（不含 /v1），OpenAI 兼容 /chat/completions 在 /v1 下。
+  // baseURL 可能已含 /v1（如 http://127.0.0.1:11434/v1），拼接前先标准化。
+  const baseUrl = baseURL.replace(/\/+$/, '').replace(/\/v1$/, '');
   const url = isOllama
-    ? `${baseURL.replace(/\/+$/, '')}/api/chat`
+    ? `${baseUrl}/api/chat`
     : `${baseURL.replace(/\/+$/, '')}/chat/completions`;
 
-  // §NRF-WO-033 §2 协议边界：先把内部治理字段（taskId/__recall/__evictionManifest/__summary/_source）
-  // 统一剥离，只留协议字段 + attachments；再多模态展开。顺序不能反——toOpenAIMessages
-  // 依赖 attachments 字段做图片展开，若先展开再剥离会丢 attachments。
-  // 内部治理（buildContext/主动召回）在请求发送前已完成，此处剥离不影响任何已发生的治理决策。
+  // 协议净化 + 多模态展开（共享逻辑，不分 Ollama/OpenAI）
   const cleanedMessages = toApiPayload(messages);
-  // 多模态转换：仅当 visionEnabled 且消息含图片附件时，展开为 content 数组
-  // §NRF-WO-010-C：只展开最近一轮图片，历史图片降级为文本引用（控制 token 消耗）
   const apiMessages = visionEnabled ? toOpenAIMessages(cleanedMessages, { recentImageTurns: 1 }) : cleanedMessages;
 
-  // R14：统一配置来源——effectiveNumCtx = numCtx ?? contextWindow。
-  // 显式 numCtx 优先；未设时回退到 contextWindow（用户只需配一个有效窗口）。
-  // 仅有限正数时透传 Ollama options.num_ctx；不传时保持后端默认行为。
+  // 统一有效窗口：显式 numCtx 优先，未设时回退 contextWindow；仅有限正数才发送。
   const effectiveNumCtx = Number.isFinite(numCtx) && numCtx > 0
     ? numCtx
     : (Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined);
+  const hasCtx = Number.isFinite(effectiveNumCtx) && effectiveNumCtx > 0;
 
-  const body = {
-    model,
-    messages: apiMessages,
-    temperature,
-    ...(streaming ? { stream: true, stream_options: { include_usage: true } } : { stream: false }),
-    ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
-    // §NRF-WO-010-C：tools 能力关闭时不发送工具定义
-    ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
-    // 推理强度：仅当模型声明 reasoning 能力且用户选择了非默认值时发送
-    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-    // R14：统一配置来源——effectiveNumCtx = numCtx ?? contextWindow，使本地预算与后端窗口自动一致。
-    // 显式 numCtx 优先；未设时回退到 contextWindow（用户只需配一个有效窗口）。
-    // 仅有限正数时透传 Ollama options.num_ctx；不传时保持后端默认行为。
-    ...(Number.isFinite(effectiveNumCtx) && effectiveNumCtx > 0 ? { options: { num_ctx: effectiveNumCtx } } : {}),
-  };
+  let body;
+  if (isOllama) {
+    // Ollama 原生协议：把 messages 中 tool_calls 的 arguments 从 JSON 字符串转为对象。
+    // Ollama /api/chat 要求 arguments 为对象（不是字符串），且 tool_calls 里无需 type:'function'。
+    const ollamaMessages = apiMessages.map((m) => {
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+        return {
+          ...m,
+          tool_calls: m.tool_calls.map((tc) => {
+            const args = tc.type === 'function' ? tc.function?.arguments : tc.arguments;
+            const obj = typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : (args ?? {});
+            return { id: tc.id, function: { name: tc.function?.name ?? tc.name, arguments: obj } };
+          }),
+        };
+      }
+      if (m.role === 'tool') {
+        // Ollama 原生 tool message 用 tool_call_id 关联（保持不变，已是兼容格式）
+        return m;
+      }
+      return m;
+    });
+
+    // Ollama options 对象
+    const opts = {};
+    if (maxOutputTokens) opts.num_predict = maxOutputTokens;
+    if (hasCtx) opts.num_ctx = effectiveNumCtx;
+    if (reasoningEffort && ['low', 'medium', 'high'].includes(reasoningEffort)) opts.think = reasoningEffort;
+
+    body = {
+      model,
+      messages: ollamaMessages,
+      temperature,
+      stream: streaming,
+      ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
+      ...(Object.keys(opts).length ? { options: opts } : {}),
+    };
+  } else {
+    // OpenAI 兼容协议：stream_options.include_usage，max_tokens，reasoning_effort
+    body = {
+      model,
+      messages: apiMessages,
+      temperature,
+      ...(streaming ? { stream: true, stream_options: { include_usage: true } } : { stream: false }),
+      ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
+      ...(streaming && Array.isArray(tools) && tools.length ? { tools } : {}),
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      ...(hasCtx ? { options: { num_ctx: effectiveNumCtx } } : {}),
+    };
+  }
 
   const timeoutCtrl = new AbortController();
   const timeoutId = setTimeout(() => timeoutCtrl.abort(new Error('TIMEOUT')), timeoutMs);
@@ -239,7 +270,7 @@ export async function chatStream({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
+        Accept: isOllama ? 'application/x-ndjson' : 'text/event-stream',
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify(body),
@@ -274,38 +305,140 @@ export async function chatStream({
   const ctype = res.headers.get('content-type') || '';
   const isSSE = ctype.includes('text/event-stream');
 
- //  非 SSE 兜底：服务端忽略 stream 参数时按 JSON 处理
-  if (!isSSE) {
-    let json;
-    try { json = await res.json(); }
-    catch (e) {
+  // Ollama 原生协议路径：/api/chat 返回 NDJSON，必须在 SSE 兜底之前处理。
+  if (isOllama) {
+    let content = '';
+    let reasoning = '';
+    let toolCalls = [];
+    let finishReason = 'stop';
+    let usage = null;
+    let badFrames = 0;
+
+    if (!streaming) {
+      // Ollama 非流式原生 JSON
+      let json;
+      try { json = await res.json(); }
+      catch {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onExternalAbort);
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, '响应不是合法 JSON', { ctype });
+      }
       clearTimeout(timeoutId);
       signal?.removeEventListener('abort', onExternalAbort);
-      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, '响应不是合法 JSON', { ctype });
+      const msg = json.message ?? {};
+      content = msg.content ?? '';
+      reasoning = msg.thinking ?? '';
+      // Ollama 原生 tool_calls 格式：[{id, function: {name, arguments}}]（arguments 是对象，不是 JSON 字符串）
+      toolCalls = (msg.tool_calls ?? []).map((tc) => {
+        const name = tc.function?.name ?? tc.name ?? 'unknown';
+        const args = tc.function?.arguments ?? {};
+        return { id: tc.id ?? `call_0`, name, arguments: typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : args };
+      });
+      finishReason = json.done_reason ?? 'stop';
+      // Ollama 提供 prompt_eval_count（prompt tokens）+ eval_count（completion tokens）
+      usage = {
+        prompt_tokens: json.prompt_eval_count ?? 0,
+        completion_tokens: json.eval_count ?? 0,
+        total_tokens: (json.prompt_eval_count ?? 0) + (json.eval_count ?? 0),
+      };
+      return {
+        content,
+        reasoning,
+        toolCalls,
+        finishReason,
+        usage: { ...usage, source: TokenSource.MEASURED },
+        ttftMs: null,
+        durationMs: Math.round(performance.now() - started),
+        streamed: false,
+        badFrames: 0,
+      };
     }
-    clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onExternalAbort);
-    const msg = json.choices?.[0]?.message ?? {};
-    const tcs = (msg.tool_calls ?? []).map((tc) => {
-      let args = {};
-      let ok = true;
-      try { args = JSON.parse(tc.function?.arguments || '{}'); } catch { ok = false; }
-      return { id: tc.id, name: tc.function?.name, arguments: args, rawArguments: tc.function?.arguments, complete: ok };
-    });
+
+    // Ollama 流式 NDJSON
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
+
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n');
+        buf = parts.pop() ?? '';
+
+        for (const rawLine of parts) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          let chunk;
+          try { chunk = JSON.parse(line); }
+          catch { badFrames += 1; continue; }
+
+          // 每条 NDJSON 行是独立 JSON 对象
+          const msg = chunk.message;
+          if (msg) {
+            if (typeof msg.content === 'string' && msg.content.length) {
+              content += msg.content;
+              onDelta?.({ type: 'text', delta: msg.content });
+            }
+            if (typeof msg.thinking === 'string' && msg.thinking.length) {
+              reasoning += msg.thinking;
+              onDelta?.({ type: 'reasoning', delta: msg.thinking });
+            }
+            if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+              // Ollama 流式中 tool_calls 每行一个完整对象
+              toolCalls = msg.tool_calls.map((tc) => {
+                const name = tc.function?.name ?? tc.name ?? 'unknown';
+                const args = tc.function?.arguments ?? {};
+                return { id: tc.id ?? `call_0`, name, arguments: typeof args === 'string' ? (() => { try { return JSON.parse(args); } catch { return {}; } })() : args };
+              });
+            }
+          }
+          // done 行：记录 token 统计
+          if (chunk.done) {
+            finishReason = chunk.done_reason ?? 'stop';
+            const promptTok = chunk.prompt_eval_count ?? 0;
+            const evalCount = chunk.eval_count ?? 0;
+            usage = {
+              prompt_tokens: promptTok,
+              completion_tokens: evalCount,
+              total_tokens: promptTok + evalCount,
+            };
+          }
+        }
+      }
+    } catch (e) {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (timeoutCtrl.signal.aborted) {
+        const reason = timeoutCtrl.signal.reason?.message;
+        if (reason === 'TIMEOUT') throw new FeatherError(ErrorCode.MODEL_TIMEOUT, `流式读取超时 (${timeoutMs}ms)`);
+        throw new FeatherError(ErrorCode.CANCELLED, '流式读取被取消');
+      }
+      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, `流式连接异常中断: ${e.message}`);
+    } finally {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+
     return {
-      content: msg.content ?? '',
-      reasoning: '',
-      toolCalls: tcs,
-      finishReason: json.choices?.[0]?.finish_reason ?? 'unknown',
-      usage: json.usage ? { ...json.usage, source: TokenSource.MEASURED } : { source: TokenSource.UNAVAILABLE },
-      ttftMs: null,
+      content,
+      reasoning,
+      toolCalls,
+      finishReason,
+      usage: usage
+        ? { ...usage, source: TokenSource.MEASURED }
+        : { source: TokenSource.UNAVAILABLE },
+      ttftMs,
       durationMs: Math.round(performance.now() - started),
-      streamed: false,
-      badFrames: 0,
+      streamed: true,
+      badFrames,
     };
   }
 
- //  SSE 主路径
+ //  SSE 主路径（OpenAI 兼容）
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
