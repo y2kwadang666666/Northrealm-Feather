@@ -224,7 +224,14 @@ export async function runDualAgent({
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
-  // 工具注册：renderedDevTools / renderedRevTools 由调用方注入（见 participantTools）
+
+  function _rt(x) {
+    if (!x) return '';
+    if (typeof x === 'string') return x;
+    if (typeof x.result === 'string' && x.result) return x.result;
+    return '';
+  }
+
   const innerDev = async (goal, ctx, config) => {
     const store = createSessionStore(config.dataDir);
     const session = store.create({ workspace: config.workspace, model: config.model });
@@ -234,23 +241,8 @@ export async function runDualAgent({
       session, goal, registry: reg, config,
       signal, onEvent: (ev) => { ctx?.onEvent?.(ev); onEvent?.(ev); },
     });
-    return out;  // 直接返回 task 对象（state/stepIndex/result/usage/ ...）
+    return out;  // 直接返回 task 对象
   };
-
-  /**
-   * 提取文本字段。优先级：
-   *   ① 字符串（直接返回）
-   *   ② task.result（字符串）
-   *   ③ 任何对象有 content 字段
-   *   ④ 返回 ''
-   * 不再回退到 session.messages 最后 assistant（避免把 tool_calls 列表当正式报告）。
-   */
-  function _rt(x) {
-    if (!x) return '';
-    if (typeof x === 'string') return x;
-    if (typeof x.result === 'string' && x.result) return x.result;
-    return '';
-  }
 
  const devFirst = await innerDev(devGoal, devCtx, devConfig);
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
@@ -312,7 +304,10 @@ export async function runDualAgent({
    ...devConfig, maxSteps: devConfig.maxSteps ?? 20,
  });
 
-  const revDelta = { Rev: 2, Dev: -2 };  // 确定性双工星数：Rev 审核后 +2，Dev 修复 -2
+  const revDelta = {
+    Rev: revResult0?.state === TaskState.COMPLETED ? 1 : 0,
+    Dev: devFirst?.state === TaskState.COMPLETED ? 1 : 0,
+  };
   const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond);
 
   return {
@@ -327,12 +322,13 @@ export async function runDualAgent({
 /**
  * reviewerPrompt — Rev 只读调查提示（确定性模板）
  */
-function buildReviewerGoal(devGoal, devReport) {
+ function buildReviewerGoal(devGoal, devReport) {
+  const devText = devReport || '(reviewer saw no report from dev)';
   return [
     'Original requirement:',
     devGoal,
     '\n\nDeveloper first report (investigation only):',
-    devReport ?? '(empty)',
+    devText,
     '\n\nIndependently audit against the original requirement:',
     '\n- semantic fit / file existence / interface contract',
     '\n- behavioral completeness',
@@ -353,10 +349,11 @@ function buildDevSecondGoal(devGoal, devReport, revReport) {
 
 function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
   const t = (x) => {
-    if (!x) return '(no text)';
+    if (!x) return '(no report)';
     if (typeof x === 'string') return x;
     if (typeof x.result === 'string' && x.result) return x.result;
-    return '(no text)';
+    // devFirst/devSecond 是 task 对象（含 state）；没产生 final text
+    return x.state ? `[${x.state}] (no final text — model only issued tool calls)` : '(no report)';
   };
   return [
     'P1 (Developer first delivery):\n' + t(devFirst),
