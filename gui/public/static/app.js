@@ -3127,7 +3127,7 @@ async function ensureCompetition() {
   // 取真实模型 id：activeModel 是配置条目名（如 "ollama"），真正的模型 id 在条目 .model 里
   const entryName = modelIndicatorText?.dataset.activeModel || '';
   const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
-  const activeModelId = entry.model || entry.name || '';
+  const activeModelId = entry.modelId || entry.model || entry.name || '';
   const body = {
     competitionId: champion.competitionId || undefined,
     initialStars: champion.initialStars || 1000,
@@ -3196,7 +3196,8 @@ function openChampModal() {
   const m = champEl('champ-modal');
   if (!m) return;
   m.hidden = false;
-  loadChampionState().then(renderChampModal);
+  renderChampModels();
+  loadChampionState().then(() => { renderChampModal(); renderChampModels(); });
   renderChampModal();
 }
 
@@ -3365,6 +3366,44 @@ async function runChampionTask(message) {
   }
 }
 
+/**
+ * renderChampModels — 填充双方模型下拉（来自真实已配置模型，不硬编码）
+ * 允许同一模型复用：两个角色各持独立 Session，模型复用 ≠ 上下文复用。
+ */
+function renderChampModels() {
+  const ds = champEl('champ-dev-model-select');
+  const rs = champEl('champ-rev-model-select');
+  if (!ds || !rs) return;
+  const opts = modelsCache.map((m) => {
+    // 配置条目的真实模型 id 在 modelId（早期版本可能用 model）
+    const id = m.modelId || m.model || m.name;
+    return `<option value="${esc(id)}">${esc(id)}</option>`;
+  }).join('');
+  if (!opts) return;
+  ds.innerHTML = opts;
+  rs.innerHTML = opts;
+  if (champion.devModel) ds.value = champion.devModel;
+  if (champion.revModel) rs.value = champion.revModel;
+  if (!ds.dataset.bound) {
+    ds.dataset.bound = '1';
+    ds.addEventListener('change', () => {
+      champion.devModel = ds.value;
+      try { localStorage.setItem('feather-champ-dev-model', ds.value); } catch { /* ignore */ }
+      renderChampionBar();
+      loadChampionState().then(renderChampionBar);
+    });
+  }
+  if (!rs.dataset.bound) {
+    rs.dataset.bound = '1';
+    rs.addEventListener('change', () => {
+      champion.revModel = rs.value;
+      try { localStorage.setItem('feather-champ-rev-model', rs.value); } catch { /* ignore */ }
+      renderChampionBar();
+      loadChampionState().then(renderChampionBar);
+    });
+  }
+}
+
 function initChampion() {
   const toggle = champEl('btn-champion');
   if (toggle) toggle.addEventListener('click', toggleChampion);
@@ -3395,8 +3434,15 @@ function initChampion() {
   // 默认双方模型 = 当前活动模型的真实 id（activeModel 是配置条目名，需取 .model）
   const entryName0 = modelIndicatorText?.dataset.activeModel || '';
   const entry0 = modelsCache.find((m) => m.name === entryName0) || modelsCache[0] || {};
-  if (!champion.devModel) champion.devModel = entry0.model || '';
-  if (!champion.revModel) champion.revModel = entry0.model || '';
+  const actId = entry0.modelId || entry0.model || entry0.name || '';
+  try {
+    champion.devModel = localStorage.getItem('feather-champ-dev-model') || champion.devModel || actId;
+    champion.revModel = localStorage.getItem('feather-champ-rev-model') || champion.revModel || actId;
+  } catch {
+    if (!champion.devModel) champion.devModel = actId;
+    if (!champion.revModel) champion.revModel = actId;
+  }
+  renderChampModels();
 
   loadChampionState().then(renderChampionBar);
   // 恢复上次的最强AI 模式选择（刷新不丢失用户选择；账本数值另由后端持久化）

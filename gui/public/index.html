@@ -145,6 +145,16 @@
           <button type="button" class="champ-x" id="champ-close" aria-label="关闭">×</button>
         </div>
         <div class="champ-modal-score" id="champ-modal-score"></div>
+        <div class="champ-modal-models">
+          <label class="champ-model-row">
+            <span>Developer 模型</span>
+            <select id="champ-dev-model-select" class="champ-select"></select>
+          </label>
+          <label class="champ-model-row">
+            <span>Reviewer 模型</span>
+            <select id="champ-rev-model-select" class="champ-select"></select>
+          </label>
+        </div>
         <div class="champ-modal-actions">
           <button type="button" class="champ-btn champ-btn-dev" data-verdict="dev-delivered-clean" data-side="dev">Developer 正确</button>
           <button type="button" class="champ-btn champ-btn-rev" data-verdict="rev-found-defect" data-side="rev">Reviewer 正确</button>
