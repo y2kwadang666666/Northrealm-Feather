@@ -221,9 +221,22 @@ export async function runDualAgent({
   signal,
   onEvent,
   revTools,
+  champion,     // 可选：最强AI 竞赛注入 { devIntro, revIntro, devFeedback, revFeedback }
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
+
+  /**
+   * 把竞赛文本前置到角色目标（一次性注入，不写入项目记忆，不污染长期规范）。
+   * 只在首轮加 intro；feedback 每轮可用。
+   */
+  const withChampion = (base, intro, feedback) => {
+    const parts = [];
+    if (intro) parts.push(intro);
+    if (feedback) parts.push(feedback);
+    parts.push(base);
+    return parts.length > 1 ? parts.join('\n\n---\n\n') : base;
+  };
 
   function _rt(x) {
     if (!x) return '';
@@ -286,7 +299,11 @@ export async function runDualAgent({
     return out;
   };
 
- const devFirst = await innerDev(devGoal, devCtx, { ...devConfig, role: 'developer' });
+ const devFirst = await innerDev(
+   withChampion(devGoal, champion?.devIntro, champion?.devFeedback),
+   devCtx,
+   { ...devConfig, role: 'developer' },
+ );
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
  // 不注册写（write_file/edit_file/execute/delete）。Rev 上下文绑定到工件路径。
  const revToolList = revTools ?? revCtx?.tools ?? ['get_index', 'describe_project'];
@@ -315,7 +332,11 @@ export async function runDualAgent({
  });
  const revResult0 = await runTask({
    session: revSess,
-   goal: buildReviewerGoal(devGoal, _rt(devFirst)),
+   goal: withChampion(
+     buildReviewerGoal(devGoal, _rt(devFirst)),
+     champion?.revIntro,
+     champion?.revFeedback,
+   ),
    registry: revReg,
    // 【P2】role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
    config: { ...revConfig, ...revCtxSlim, role: 'reviewer' },
@@ -336,11 +357,16 @@ export async function runDualAgent({
  const devSecondGoal = buildDevSecondGoal(devGoal, _rt(devFirst), _rt(revResult0));
  // 【P4】第二轮复用 devFirst 的 session：Developer 保有自己上一轮的施工认知
  // （原地写过的文件、读过的源码都还在 session.messages 里，受既有预算治理约束）
- const devSecond = await innerDev(devSecondGoal, devCtx, {
-   ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
-   // 【P4】第二轮把首轮写入计入连续施工证据（同一 Session、同一项目）
-   allowPriorWrites: true,
- }, devFirst?._session ?? null);
+ const devSecond = await innerDev(
+   withChampion(devSecondGoal, null, champion?.devFeedback2 ?? null),
+   devCtx,
+   {
+     ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
+     // 【P4】第二轮把首轮写入计入连续施工证据（同一 Session、同一项目）
+     allowPriorWrites: true,
+   },
+   devFirst?._session ?? null,
+ );
 
   // 【§9 修复】删除"按任务状态直接算星星"的错误计分依据。
   // 正式星数只能由真实裁决事件（缺陷确认 / 错误指控确认 / 独立验收通过）改变，

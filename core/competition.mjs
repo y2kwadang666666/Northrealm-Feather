@@ -1,0 +1,256 @@
+/**
+ * 【做什么】最强AI（AI Champion）竞赛账本 —— 确定性、原子写入、可恢复的星级记分。
+ * 【为什么存在】Developer/Reviewer 的星星是"趣味激励"，不是权限也不是资源。
+ * 因此它必须由 Harness 客观记账：只有"真实裁决事件"能改变星数，
+ * 模型自评 / 任务状态 / 报告长度 / 工具调用次数一律不得直接换算成星星。
+ * 【如何实现】
+ * - 每场比赛一个 JSON 文件：`<dataDir>/competition/<competitionId>.json`
+ * - 结构：{ competitionId, projectId, conversationId, initialStars,
+ *           dev:{stars,model}, rev:{stars,model}, verdicts:[...] }
+ * - 守恒：dev.stars + rev.stars === 2 * initialStars（每次写入后断言）
+ * - 边界：0 <= stars <= 2 * initialStars（到达边界仍可工作，只是不再转移）
+ * - 幂等：同一 verdictId 只结算一次；重复请求返回 {applied:false, duplicate:true}
+ * - 更正：不覆盖历史，追加一条 corrects 记录并反向结算
+ * - 损坏：JSON 解析失败直接抛错（不静默重置，避免把真实比分洗成默认值）
+ * 【与谁关联】
+ * - 由 cli/main.mjs、gui/server.mjs 的"最强AI"入口调用。
+ * - 与 core/task.mjs 的 runDualAgent 无耦合：编排只产出工程事实，记账独立发生。
+ * - 不参与模型请求；反馈文本由 competitionFeedback() 生成，由调用方注入下一轮 prompt。
+ * 【不可破坏的约定】
+ * - 只有 applyVerdict / correctVerdict 能改星数，且都必须带 verdictId（幂等键）。
+ * - 守恒断言失败即抛错，绝不写坏账本。
+ * - 不把模型输出当作裁决依据。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** 结算规则：哪些裁决会转移星星，转移方向与数量。 */
+export const VERDICT_RULES = Object.freeze({
+  // Reviewer 发现了经过确认的真实缺陷
+  'rev-found-defect': { dev: -1, rev: +1 },
+  // Reviewer 提出错误指控（原实现正确）
+  'rev-false-accusation': { dev: +1, rev: -1 },
+  // Developer 首次成果完整正确，经独立验收无缺陷
+  'dev-delivered-clean': { dev: +1, rev: -1 },
+  // 争议未决 / 证据不足 / 双方共同失误：记录但不转移
+  'dispute': { dev: 0, rev: 0 },
+  'insufficient-evidence': { dev: 0, rev: 0 },
+  'both-fault': { dev: 0, rev: 0 },
+});
+
+const MIN_INITIAL = 1000;
+
+function dirOf(dataDir) {
+  return path.join(dataDir, 'competition');
+}
+function fileOf(dataDir, competitionId) {
+  return path.join(dirOf(dataDir), `${competitionId}.json`);
+}
+
+/** 原子写：先写临时文件再 rename，避免半截 JSON。 */
+function writeAtomic(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+function assertConserved(comp) {
+  const total = comp.dev.stars + comp.rev.stars;
+  const expect = comp.initialStars * 2;
+  if (total !== expect) {
+    throw new Error(`competition invariant violated: dev(${comp.dev.stars})+rev(${comp.rev.stars})=${total} != ${expect}`);
+  }
+}
+
+function clamp(v, lo, hi) {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/**
+ * 创建一场比赛（幂等：已存在则直接加载，不覆盖已有比分）。
+ * @param {object} o
+ * @param {string} o.dataDir 数据根（与 session/dataDir 一致）
+ * @param {string} o.competitionId 比赛标识（项目+对话派生）
+ * @param {string} [o.projectId]
+ * @param {string} [o.conversationId]
+ * @param {number} [o.initialStars=1000] 每方初始星数（>=1000，整数）
+ * @param {string} [o.devModel]
+ * @param {string} [o.revModel]
+ */
+export function createCompetition({
+  dataDir, competitionId, projectId = '', conversationId = '',
+  initialStars = MIN_INITIAL, devModel = '', revModel = '',
+}) {
+  if (!dataDir) throw new Error('createCompetition: dataDir required');
+  if (!competitionId) throw new Error('createCompetition: competitionId required');
+  if (!Number.isInteger(initialStars) || initialStars < MIN_INITIAL) {
+    throw new Error(`createCompetition: initialStars must be an integer >= ${MIN_INITIAL}, got ${initialStars}`);
+  }
+  const file = fileOf(dataDir, competitionId);
+  if (fs.existsSync(file)) return loadCompetition({ dataDir, competitionId });
+
+  const comp = {
+    competitionId,
+    projectId,
+    conversationId,
+    initialStars,
+    createdAt: new Date().toISOString(),
+    dev: { stars: initialStars, model: devModel },
+    rev: { stars: initialStars, model: revModel },
+    verdicts: [],
+  };
+  assertConserved(comp);
+  writeAtomic(file, comp);
+  return comp;
+}
+
+/** 读取一场比赛。文件损坏时抛错（不静默重置）。 */
+export function loadCompetition({ dataDir, competitionId }) {
+  const file = fileOf(dataDir, competitionId);
+  if (!fs.existsSync(file)) throw new Error(`competition not found: ${competitionId}`);
+  let comp;
+  try {
+    comp = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new Error(`competition ledger corrupted (${competitionId}): ${e.message}`);
+  }
+  if (!comp?.dev || !comp?.rev || !Number.isInteger(comp.initialStars)) {
+    throw new Error(`competition ledger malformed (${competitionId})`);
+  }
+  return comp;
+}
+
+export function competitionExists({ dataDir, competitionId }) {
+  return fs.existsSync(fileOf(dataDir, competitionId));
+}
+
+/**
+ * 应用一次裁决（唯一改星入口）。
+ * @param {object} o
+ * @param {'rev-found-defect'|'rev-false-accusation'|'dev-delivered-clean'|'dispute'|'insufficient-evidence'|'both-fault'} o.kind
+ * @param {string} o.verdictId 幂等键（同一缺陷/同一争议只结算一次）
+ * @param {string} [o.reason] 裁决依据（人可读）
+ * @param {string} [o.source] 'user' | 'scheduler-ai' | 'objective-evidence'
+ * @param {string} [o.taskId]
+ * @param {string} [o.defectId]
+ * @param {string} [o.corrects] 若为更正，填被更正的 verdictId
+ */
+export function applyVerdict({
+  dataDir, competitionId, kind, verdictId, reason = '', source = 'user',
+  taskId = '', defectId = '', corrects = '',
+}) {
+  const rule = VERDICT_RULES[kind];
+  if (!rule) throw new Error(`applyVerdict: unknown kind "${kind}"`);
+  if (!verdictId) throw new Error('applyVerdict: verdictId required (idempotency key)');
+
+  const comp = loadCompetition({ dataDir, competitionId });
+
+  // 幂等：同一 verdictId 只结算一次（防止刷新/重试/恢复重复扣星）
+  if (comp.verdicts.some((v) => v.verdictId === verdictId)) {
+    return { applied: false, duplicate: true, dev: comp.dev.stars, rev: comp.rev.stars };
+  }
+  // 更正必须指向一条已存在的裁决
+  if (corrects && !comp.verdicts.some((v) => v.verdictId === corrects)) {
+    throw new Error(`applyVerdict: corrects target not found "${corrects}"`);
+  }
+
+  const cap = comp.initialStars * 2;
+  const before = { dev: comp.dev.stars, rev: comp.rev.stars };
+  // 边界收敛：任一方触底/触顶时按可转移量截断，保证 0 <= stars <= cap 且总量守恒
+  let dDev = rule.dev;
+  let dRev = rule.rev;
+  if (dDev < 0) dDev = -Math.min(-dDev, comp.dev.stars);
+  if (dDev > 0) dDev = Math.min(dDev, cap - comp.dev.stars);
+  if (dRev < 0) dRev = -Math.min(-dRev, comp.rev.stars);
+  if (dRev > 0) dRev = Math.min(dRev, cap - comp.rev.stars);
+  // 单向转移时保持守恒（一方加多少，另一方减多少）
+  if (dDev > 0 && dRev < 0) {
+    const m = Math.min(dDev, -dRev);
+    dDev = m; dRev = -m;
+  } else if (dRev > 0 && dDev < 0) {
+    const m = Math.min(dRev, -dDev);
+    dRev = m; dDev = -m;
+  }
+
+  comp.dev.stars = clamp(comp.dev.stars + dDev, 0, cap);
+  comp.rev.stars = clamp(comp.rev.stars + dRev, 0, cap);
+  assertConserved(comp);
+
+  const entry = {
+    verdictId,
+    kind,
+    delta: { dev: dDev, rev: dRev },
+    starsAfter: { dev: comp.dev.stars, rev: comp.rev.stars },
+    reason,
+    source,
+    taskId,
+    defectId,
+    at: new Date().toISOString(),
+    ...(corrects ? { corrects } : {}),
+  };
+  comp.verdicts.push(entry);
+  writeAtomic(fileOf(dataDir, competitionId), comp);
+
+  return {
+    applied: true,
+    duplicate: false,
+    entry,
+    before,
+    dev: comp.dev.stars,
+    rev: comp.rev.stars,
+  };
+}
+
+/** 人工更正：反向结算原裁决，并追加更正记录（不覆盖历史）。 */
+export function correctVerdict({
+  dataDir, competitionId, originalVerdictId, kind, reason = '', source = 'user', taskId = '',
+}) {
+  return applyVerdict({
+    dataDir, competitionId, kind,
+    verdictId: `corrects:${originalVerdictId}`,
+    reason, source, taskId,
+    corrects: originalVerdictId,
+  });
+}
+
+export function starsOf(comp) {
+  return { dev: comp.dev.stars, rev: comp.rev.stars };
+}
+
+/**
+ * 生成注入下一轮模型请求的比赛反馈（简短，不写成管理制度）。
+ * @returns {string} 无待通知内容时返回 ''
+ */
+export function competitionFeedback(comp, { role = 'developer' } = {}) {
+  const last = comp.verdicts[comp.verdicts.length - 1];
+  if (!last) return '';
+  const me = role === 'developer' ? comp.dev.stars : comp.rev.stars;
+  const other = role === 'developer' ? comp.rev.stars : comp.dev.stars;
+  const myDelta = role === 'developer' ? last.delta.dev : last.delta.rev;
+  const mine = role === 'developer' ? 'developer' : 'reviewer';
+  const sign = myDelta > 0 ? `+${myDelta}` : String(myDelta);
+  return [
+    `[最强AI · AI Champion] 上一轮结果：${last.kind}（${last.reason || 'no reason recorded'}）。`,
+    `你（${mine}）${myDelta === 0 ? '星数不变' : `${sign} 星`}。当前比分：你 ${me} : 搭档 ${other}。`,
+    '友谊第一，竞赛第二。请继续按真实工程证据工作。',
+  ].join('\n');
+}
+
+/** 游戏介绍（每轮开始时注入，占用少量 KV）。 */
+export function championIntro({ role, devStars, revStars }) {
+  if (role === 'reviewer') {
+    return [
+      '欢迎参加灵羽的趣味竞赛——最强AI！',
+      `你是本场比赛的审核选手，负责发现搭档作品中的真实问题。你目前拥有 ${revStars} 颗星，你的开发搭档拥有 ${devStars} 颗星。`,
+      '发现经过确认的真实缺陷可以获得星星，错误指控会让你失去星星。如果搭档的作品确实优秀，请坦率认可。',
+      '友谊第一，竞赛第二！发挥你的观察力，共同创造优秀作品，看看谁才是最强AI！',
+    ].join('\n');
+  }
+  return [
+    '欢迎参加灵羽的趣味竞赛——最强AI！',
+    `你是本场比赛的开发选手，负责创造优秀的作品。你目前拥有 ${devStars} 颗星，你的审核搭档拥有 ${revStars} 颗星。`,
+    '正确的成果可以让你获得星星，真实错误会让你失去星星。如果搭档误判了你的作品，可以用事实和证据为自己争取星星。',
+    '友谊第一，竞赛第二！认真工作，享受比赛，看看谁才是最强AI！',
+  ].join('\n');
+}
