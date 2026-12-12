@@ -2473,3 +2473,27 @@ emptyText + 无副作用 → 补答一次 → FAILED (empty_answer)
 | 文件写入 | 0（Spark 4B 特长步截断） |
 | Nudge | 2（empty_answer + specific nudge） |
 | 最终状态 | FAILED（empty_answer） |
+
+## §3.31 — NRF-WO-053-R1 双 Agent 独立认知复核
+
+### 定义
+
+Developer Agent 完成第一次施工后，可通过内置 `delegate_task`（有限深度）
+创建 Reviewer 子会话。Reviewer 获得原始需求 + 开发报告 + 当前工程变更，
+独立阅读源码并输出问题及修复建议。开发 Agent 接收意见后可选择修复或反驳。
+
+联合交付报告由 Harness 合并：
+- 第一部分：Developer 最终交付报告
+- 第二部分：审核意见逐项处理结果
+- 第三部分：Reviewer 原始报告全文（Harness 原样附加，不删减）
+
+全部现有能力复用：
+- 独立 Session + 事件记录
+- 工具注册与权限控制
+- 取消/暂停/恢复
+- 模型配置
+
+### 模型选型证据
+
+最轻模型 X2.6-1.7B Q8（20.6s）即可胜任代码审查。
+Reviewer 不需要大模型——只需要独立观察和识别问题。
