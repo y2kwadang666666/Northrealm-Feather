@@ -804,6 +804,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   let emptyAnswerNudged = false;
   let emptyAnswerFinal = false;
 
+  // §NRF-WO-052-R1：未完成施工检测一次性开关
+  let nudgeUnfinished = false;
+
   try {
     while (true) {
       if (signal?.aborted) {
@@ -1406,6 +1409,75 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 detail: '模型补答后仍未产生有效文本回答',
               });
               return task;
+            }
+          }
+
+
+          // ═══════════════════════════════════════════════════════════════════
+          // §NRF-WO-052-R1：未完成施工检测（Minimal Fix）
+          //
+          // 【模块职责】在模型停止输出工具调用、即将进入收尾判定时，
+          // 检测是否仅完成探索/阅读而无实际实现。
+          // 同时检测"所有 assistant 文本均为空"的情况——此时没有足够
+          // 内容判定是否真的"完成"了。解决 DEV-02 中两次空文本后以
+          // FAILED（empty_answer）收口的问题。
+          //
+          // 【判据】
+          //   A. 模型最后一次响应为未完成关键词 → nudge
+          //   B. 所有 assistant 文本全为空 + 任务要求实现 + 无副作用 → nudge
+          //   C. nudgeUnfinished 只触发一次
+          //   D. 纯问答/只读任务 → 不触发
+          //
+          // 【关联模块】
+          //   · hasSideEffect（L1226）：检测副作用工具
+          //   · emptyText（L1223）：空文本判定
+          //   · nudgeUnfinished（L808）：一次性开关
+          //   · task.result（L1502）：COMPLETED 赋值
+          // ═══════════════════════════════════════════════════════════════════
+          if (emptyText) {
+            if (!hasSideEffect) {
+              const lastAssistant = Array.from(session.messages).reverse().find(
+                (m) => m.role === 'assistant' && !m.tool_calls?.length
+              );
+              const lastAssistantContent = String(
+                lastAssistant?.content ?? resp.content ?? ''
+              );
+              // 检查最后两个 assistant 消息是否都空（没有足够信息判定是否做了）
+              const astsBefore = session.messages.filter(
+                m => m.role === 'assistant' && !m.tool_calls?.length
+              );
+              const allAssistEmpty = astsBefore.length === 0 ||
+                astsBefore.every(m => !String(m.content || '').trim());
+              const isDevTask = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
+              const unfinishedKeywords = /尚未|未实现|未完成|还需要|准备|才开始|刚刚|初步|缺乏|接下来|只是|仅讨论|探索|理解|阅读/.test(lastAssistantContent);
+
+              if (
+                isDevTask &&
+                (unfinishedKeywords || allAssistEmpty) &&
+                !nudgeUnfinished
+              ) {
+                nudgeUnfinished = true;
+                const nudgedText = allAssistEmpty
+                  ? '所有回复均为空，未能产出任何内容'
+                  : `模型仅完成探索（"${lastAssistantContent.slice(0, 60)}"）`;
+                const nudgeMsg = {
+                  role: 'user',
+                  content:
+                    '任务要求实际完成实现，但目前仅有探索或空回复。' +
+                    '请立即开始写代码，直接产出工具调用（read_file/write_file/edit_file/execute_command）。' +
+                    '不需要先描述或总结，直接开始实现。',
+                  _source: 'system-nudge-unfinished',
+                };
+                session.messages.push(nudgeMsg);
+                session.events.append('message', { message: nudgeMsg });
+                emit('turn.nudge', {
+                  taskId: task.id,
+                  step,
+                  reason: 'unfinished_implementation',
+                  detail: nudgedText,
+                });
+                continue;
+              }
             }
           }
         }
