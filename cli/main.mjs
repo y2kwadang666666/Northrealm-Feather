@@ -29,7 +29,7 @@ import { createHttpGetTool } from '../tools/http.mjs';
 import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
-import { registerDelegationTool } from '../core/task.mjs';
+import { registerDelegationTool, runDualAgent } from '../core/task.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
 import { resolveModelConfig } from '../runtime/model-config.mjs';
@@ -378,9 +378,43 @@ async function cmdRun(cfg, goal, opts, t) {
     }
   }
 
+ // R3: 双 Agent 入口（Default: SparkLLM/Spark-X2.6-4B:q8_0 dev + SparkLLM/Spark-X2.6-1.7B:q8_0 rev）
+ // 仅当 --dual-agent 时启用。runtime gate 仍由 buildRunConfig 维护。
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
   process.on('SIGINT', onSigint);
+  if (args['dual-agent']) {
+    const devGoal = goal;
+    if (!opts.quiet) {
+      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${opts.dualModel ?? cfg.model} rev=${opts.revModel ?? args.revModel ?? cfg.model}\x1b[0m\n`);
+    }
+    // 同模型独立 Session：模型复用 ≠ 上下文复用（仍可改变内部 tool registry）
+    const rev0 = (opts.revModel && opts.revModel !== 'base') ? opts.revModel : 'SparkLLM/Spark-X2.6-1.7B:q8_0';
+    const r3Result = await runDualAgent({
+      devGoal,
+      devConfig: {
+        ...buildRunConfig(cfg, workspace),
+        model: { baseURL: cfg.baseURL, model: opts.dualModel || cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
+        dataDir: cfg.dataDir,
+      },
+      revConfig: {
+        ...buildRunConfig(cfg, workspace),
+        model: { baseURL: cfg.baseURL, model: rev0, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
+        dataDir: cfg.dataDir,
+      },
+      signal: ac.signal,
+      revTools: ['read_file', 'search_project'],
+    });
+    if (r3Result.finalReport) {
+      process.stdout.write(`\n\x1b[33m[dual-agent] finalReport (${(r3Result.finalReport ?? '').length} chars)\x1b[0m\n`);
+    }
+    if (!opts.quiet) {
+      process.stdout.write(`\n\x1b[33m[dual-agent] revDelta: ${JSON.stringify(r3Result.revDelta)}\x1b[0m\n`);
+    }
+    printSummary({ state: r3Result.devFirst?.result?.state, stopReason: r3Result.devFirst?.result?.stopReason }, session, t);
+    process.off('SIGINT', onSigint);
+    return { state: TaskState.COMPLETED, result: r3Result };
+  }
 
   process.stdout.write(`\x1b[90m${t('run.header', {
     session: session.id, model: cfg.model, window: cfg.contextWindow, maxSteps: cfg.maxSteps,
