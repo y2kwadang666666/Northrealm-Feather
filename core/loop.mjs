@@ -815,7 +815,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   //   implVerified : false  → 实现文件尚未验证
   //                | true   → 文件存在且语法通过
   // }
-  const convergence = { emptyAnswer: false, nudged: 0, implEvid: null, implVerified: false };
+  const convergence = { emptyAnswer: false, nudged: 0 };
 
   try {
     while (true) {
@@ -1350,21 +1350,25 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           }
         }
 
-        // ② 非空回答 → 检查实现证据（F04: tool_result 已有） → 收尾
+        // ② 非空回答 → 检查实现证据 → 收尾
         if (!emptyText) {
           const reqImpl = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
-          // F04: write_file/edit_file 的 tool_result 存在 = 真正有效写入
+          // F03: 只看有 tool_result 且非失败的
           const hasWriteSuccess = [...writeTCIds].some((id) => completedTCIds.has(id));
-          // execute_command 在 completedTCIds 中也算有效
-          const hasExecSuccess = taskMessages.some(
+          const hasExecOk = taskMessages.some(
             (m) => m.role === "tool" && completedTCIds.has(m.tool_call_id) &&
-                   writeTCIds.has(m.tool_call_id) && m.tool_call_id !== undefined);
+                   !String(m.content ?? "").startsWith("[FAILED")
+          );
+          // 实际写入文件才算成功
+          const hasRealWrite = [...writeTCIds].some((id) => completedTCIds.has(id));
 
           if (convergence.nudged >= 2) {
-            // 纠偏用尽 → 如实结束，不进入 COMPLETED
+            // 纠偏用尽 → 走了 FAILED
+            transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'incomplete_after_nudge' });
+            recordTaskMemoryEnd(task, 'incomplete_after_nudge', { session, config });
             return task;
-          } else if (hasWriteSuccess || !reqImpl) {
-            // 有实测写入 或 非工程任务 → 落入 COMPLETED
+          } else if (hasRealWrite || hasExecOk || !reqImpl) {
+            // 有真实写入或执行成功 或 非工程任务 → 完成
           } else if (convergence.nudged === 0) {
             // 首次纠偏
             convergence.nudged = 1;
@@ -1374,6 +1378,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             session.messages.push(nudgeMsg);
             session.events.append("message", { message: nudgeMsg });
             emit("turn.nudge", { taskId: task.id, step, reason: "unfinished_implementation", detail: missingHint });
+            continue;
+          } else if (!hasRealWrite) {
+            // 有纠正信号但无文件产出 → 二次纠偏
+            convergence.nudged = 2;
+            const secondHint = "仍未产出任何代码文件。请直接用 write_file 创建缺失文件，再编辑。";
+            const nudgeMsg = { role: "user", content: secondHint, _source: "system-nudge-specific" };
+            session.messages.push(nudgeMsg);
+            session.events.append("message", { message: nudgeMsg });
+            emit("turn.nudge", { taskId: task.id, step, reason: "unfinished_implementation_pre_secd", detail: secondHint });
             continue;
           }
         }
