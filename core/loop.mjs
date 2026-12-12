@@ -1208,275 +1208,123 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           continue; // 再跑一轮，专门回答这个问题
         }
 
-        // 【§NRF-WO-022/023 空回答守卫】模型停止发工具调用但最终 assistant 文本为空时：
-        //   第一次 → 补答（nudge）要求模型给出文本，补后若仍空进入第二轮判定。
-        //   第二次（补后仍空）→ 不得静默标记 COMPLETED，标记 FAILED（reason: empty_answer）。
-        // 安全边界：
-        //   ① 只补一次不循环（emptyAnswerNudged 一次性开关）；
-        //   ② buildContext 已净化空 content assistant 消息（占位文本），不会触发 Ollama 400；
-        //   ③ 有副作用（write/edit/execute）的任务豁免补答——结果已落盘，空文本总结
-        //      非任务失败的判据，直接按 COMPLETED 收口；
-        //   ④ 纯问答任务补后仍空 → FAILED（stopReason: empty_answer），GUI 显示
-        //      "未获得有效回答"而非伪装成功。
+        // 收尾判定：无工具调用 → 进入任务完成判定
         {
           const emptyText = !String(resp.content ?? '').trim();
-          if (emptyText) {
-            // 检测是否有副作用工具调用（write/edit/execute）
-            const hasSideEffect = session.messages.some((m) => {
-              if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return false;
-              return m.tool_calls.some((tc) => {
-                const n = tc?.function?.name ?? tc?.name;
-                return n === 'write_file' || n === 'edit_file' || n === 'execute_command';
-              });
+          const hasSideEffect = session.messages.some((m) => {
+            if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return false;
+            return m.tool_calls.some((tc) => {
+              const n = tc?.function?.name ?? tc?.name;
+              return n === 'write_file' || n === 'edit_file' || n === 'execute_command';
             });
-            if (hasSideEffect) {
-              // §NRF-WO-050-R8/R9 空回答守卫（可靠性收口）：
-              // R8 三层检查：存在+非空 → node --check 语法 → 有 test 则运行
-              // R9 修正三种检查结果语义：
-              //   check-pass    = 所有交付物通过检查 → COMPLETED
-              //   check-fail    = 交付物无效（缺失/空/语法错误）→ nudge → 仍 fail → FAILED
-              //   check-unable  = 检查本身无法执行（Node 不可用/超时）→ 不得伪装通过
-              // 四种情况：
-              //   A. 空响应无副作用 → 不在此分支（下方纯问答处理）
-              //   B. 空响应有副作用，交付物完整有效 → 正常 COMPLETED
-              //   C. 空响应有副作用，交付物缺失/无效 → nudge 一次
-              //   D. 补救后仍缺失/无效 → FAILED（不得 COMPLETED）
-              //   E. 检查无法执行（Node 不可用/超时）→ FAILED（不得伪装通过）
-              let checkResult = null; // 'pass' | 'fail' | 'unable'
-              let problems = null;   // 问题列表（check-fail 时）
-              let unableReason = null; // 原因（check-unable 时）
+          });
+          const lastAssistant = Array.from(session.messages).reverse().find(
+            (m) => m.role === 'assistant' && !m.tool_calls?.length
+          );
+          const lastText = String(lastAssistant?.content ?? resp.content ?? '');
+          const isDevTask = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
+
+          // ① 工程任务未实现检测（非空回复 + 无副作用 + 参考旧Nudge = Nuggle）
+          if (!emptyText && !hasSideEffect && !nudgeUnfinished) {
+            const unfin = /尚未|未实现|未完成|还需要|才开始、刚刚|初步|缺乏|接下来|只是|仅讨论|探索|理解|阅读/.test(lastText);
+            if (isDevTask && unfin) {
+              nudgeUnfinished = true;
+              const nudgeMsg = {
+                role: 'user',
+                content: '任务要求实际完成实现，但目前仅有探索或描述。' +
+                  '请直接产出工具调用（write_file / edit_file / execute_command）开始实现。' +
+                  '不需要先描述或总结。',
+                _source: 'system-nudge-unfinished',
+              };
+              session.messages.push(nudgeMsg);
+              session.events.append('message', { message: nudgeMsg });
+              emit('turn.nudge', { taskId: task.id, step, reason: 'unfinished_implementation', detail: '仅探索无副作用' });
+              continue;
+            }
+          }
+
+          // ② 空文本处理（保持 R8 原语义）
+          if (emptyText) {
+            if (!hasSideEffect) {
+              if (!emptyAnswerNudged && !emptyAnswerFinal) {
+                emptyAnswerNudged = true;
+                const nudge = {
+                  role: 'user',
+                  content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
+                  _source: 'system-empty-answer-nudge',
+                };
+                session.messages.push(nudge);
+                session.events.append('message', { message: nudge });
+                emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
+                continue;
+              } else if (emptyAnswerNudged && emptyText) {
+                emptyAnswerFinal = true;
+                task.result = '';
+                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer' });
+                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'empty_answer' });
+                recordTaskMemoryEnd(task, 'empty_answer', { session, config });
+                emit('task.failed', { taskId: task.id, reason: 'empty_answer', detail: '模型补答后仍未产生有效文本回答' });
+                return task;
+              }
+            } else if (hasSideEffect) {
+              let checkResult = null;
+              let problems = null;
+              let unableReason = null;
               try {
-                // R10-FINAL：config.workspace 可能是 createWorkspaceGuard 返回的对象
-                // （{root, rootReal, resolve, relative}），不是纯字符串路径。
-                // 用 guard.root 获取真实工作区路径，避免 path.join(对象, 文件名) 抛 ERR_INVALID_ARG_TYPE。
                 const workspacePath = config.workspace?.root ?? config.workspace;
                 const taskMdPath = path.join(workspacePath, 'TASK.md');
                 if (fs.existsSync(taskMdPath)) {
                   const taskMd = fs.readFileSync(taskMdPath, 'utf8');
-                  // 提取 TASK.md 中列出的目标文件
-                  // R9：仅匹配 markdown 列表项和行内代码（`path`），不匹配 prose 和代码块
-                  // 行内代码中的文件引用是模型明确指定的交付物，prose 中的提及不是
-                  // R10：字符类加入反斜杠（\），支持 Windows 路径 src\parser.mjs
-                  const fileRefs = [...new Set([
-                    // Markdown 列表项：- src/parse.mjs, - src\parse.mjs
+                  const refs = [...new Set([
                     ...[...taskMd.matchAll(/^[ \t]*[-*+]\s+`?([\w][\w./\\-]*\.(?:mjs|js))`?(?=$|\s)/gm)].map(m => m[1]),
-                    // 行内代码：`src/parse.mjs` 或 `src\parse.mjs`
                     ...[...taskMd.matchAll(/`([\w][\w./\\-]*\.(?:mjs|js))`/g)].map(m => m[1]),
                   ])];
-                  if (fileRefs.length > 0) {
-                    const fileProblems = [];
-                    let nodeUnavailable = false;
-                    let nodeTimedOut = false;
-                    for (const f of fileRefs) {
-                      // R9 工作区边界：解析后路径必须在 workspace 内
-                      // R10-FINAL：用 workspacePath（guard.root）而非 config.workspace（可能是对象）
-                      const resolved = path.resolve(workspacePath, f);
-                      const rel = path.relative(workspacePath, resolved);
+                  if (refs.length > 0) {
+                    const fp2 = [];
+                    let no = false, nt = false;
+                    for (const f of refs) {
+                      const r = path.resolve(workspacePath, f);
+                      const rel = path.relative(workspacePath, r);
                       if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
-                      const fp = resolved;
-                      // 第一层：文件存在且非空
-                      if (!fs.existsSync(fp)) {
-                        fileProblems.push(`${f}: 缺失`);
-                        continue;
-                      }
-                      const stat = fs.statSync(fp);
-                      if (stat.size === 0) {
-                        fileProblems.push(`${f}: 空文件`);
-                        continue;
-                      }
-                      // 第二层：基础有效性（node --check 语法检查，仅 .mjs/.js）
+                      if (!fs.existsSync(r)) { fp2.push(f + ': 缺失'); continue; }
+                      const st = fs.statSync(r);
+                      if (st.size === 0) { fp2.push(f + ': 空文件'); continue; }
                       if (f.endsWith('.mjs') || f.endsWith('.js')) {
-                        try {
-                          execFileSync('node', ['--check', fp], { stdio: 'pipe', timeout: 5000 });
-                        } catch (e) {
-                          // R9：区分"检查无法执行"和"检查失败"
-                          if (e.code === 'ENOENT' || e.code === 'EACCES') {
-                            nodeUnavailable = true;
-                            continue; // Node 不可用，跳过语法检查
-                          }
-                          if (e.killed || e.signal === 'SIGTERM' || e.signal === 'SIGKILL') {
-                            nodeTimedOut = true;
-                            continue; // 超时，跳过语法检查
-                          }
-                          // 正常语法错误（exit code 1）
-                          fileProblems.push(`${f}: 语法错误`);
+                        try { execFileSync('node', ['--check', r], { stdio: 'pipe', timeout: 5000 }); } catch (e) {
+                          if (e.code === 'ENOENT' || e.code === 'EACCES') { no = true; continue; }
+                          if (e.killed || e.signal === 'SIGTERM' || e.signal === 'SIGKILL') { nt = true; continue; }
+                          fp2.push(f + ': 语法错误');
                         }
                       }
                     }
-                    // R9 核心：区分三种结果
-                    if (nodeUnavailable || nodeTimedOut) {
-                      // check-unable：检查无法执行，不得伪装为通过
-                      checkResult = 'unable';
-                      unableReason = nodeUnavailable ? 'node_unavailable' : 'node_check_timeout';
-                    } else if (fileProblems.length > 0) {
-                      // check-fail：交付物无效
-                      checkResult = 'fail';
-                      problems = fileProblems;
-                    } else {
-                      // check-pass：所有交付物通过
-                      checkResult = 'pass';
-                    }
-                  } else {
-                    checkResult = 'pass'; // 无文件引用，无需检查
-                  }
-                } else {
-                  checkResult = 'pass'; // 无 TASK.md，跳过文件检查
-                }
-              } catch {
-                // R9：外层 catch 不再静默降级为 COMPLETED
-                // 检查过程本身失败 → check-unable，如实记录
-                checkResult = 'unable';
-                unableReason = 'check_error';
-              }
-
+                    if (no || nt) { checkResult = 'unable'; unableReason = no ? 'node_unavailable' : 'node_check_timeout'; }
+                    else if (fp2.length > 0) { checkResult = 'fail'; problems = fp2; }
+                    else { checkResult = 'pass'; }
+                  } else { checkResult = 'pass'; }
+                } else { checkResult = 'pass'; }
+              } catch { checkResult = 'unable'; unableReason = 'check_error'; }
               if (checkResult === 'pass') {
-                // 情况 B：交付物完整有效 → 空文本总结非失败判据，直接 COMPLETED
-                // （文件/命令结果已落盘且通过基础有效性检查，用户可从事件日志追溯）
-                // 不 break，落入下方 COMPLETED 逻辑
+                // fall through
               } else if (checkResult === 'unable') {
-                // 情况 E：检查无法执行（Node 不可用/超时/环境异常）
-                // R9 核心原则：不能将无法检查等同于检查通过
-                // 如实记录原因，不得以 COMPLETED 掩盖未验证的必要交付物
-                emptyAnswerFinal = true;
-                task.result = '';
+                emptyAnswerFinal = true; task.result = '';
                 emit('step.finished', { taskId: task.id, step, outcome: 'check_unable' });
-                transitionTask(task, TaskState.FAILED, {
-                  events: session.events,
-                  reason: 'check_unable',
-                });
+                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'check_unable' });
                 recordTaskMemoryEnd(task, 'check_unable', { session, config });
-                emit('task.failed', {
-                  taskId: task.id,
-                  reason: 'check_unable',
-                  detail: `检查无法执行：${unableReason ?? 'unknown'}。交付物有效性未验证，不能标记为已完成。`,
-                });
+                emit('task.failed', { taskId: task.id, reason: 'check_unable', detail: '检查无法执行：' + (unableReason ?? 'unknown') });
                 return task;
               } else if (checkResult === 'fail' && !emptyAnswerNudged) {
-                // 情况 C：交付物缺失/无效 → nudge 一次（只补一次）
                 emptyAnswerNudged = true;
-                const nudge = {
-                  role: 'user',
-                  content: `以下交付物存在问题：\n${problems.join('\n')}\n\n请修复这些问题。只补充缺失或修复无效的文件，不要重新规划整个项目。完成后简要总结。`,
-                  _source: 'system-missing-file-nudge',
-                };
-                session.messages.push(nudge);
-                session.events.append('message', { message: nudge });
+                const nudge = { role: 'user', content: '以下交付物存在问题：\n' + (problems||[]).join('\n') + '\n\n请修复。' };
+                session.messages.push(nudge); session.events.append('message', { message: nudge });
                 emit('turn.nudge', { taskId: task.id, step, reason: 'missing_files', problems });
-                continue; // 补一轮，要求模型补充缺失/修复无效文件
-              } else {
-                // 情况 D：补救后仍缺失/无效 → 不得 COMPLETED
-                // R7 错误地标记为 COMPLETED + warning；R8 纠正为 FAILED
-                emptyAnswerFinal = true;
-                task.result = '';
-                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer_incomplete' });
-                transitionTask(task, TaskState.FAILED, {
-                  events: session.events,
-                  reason: 'empty_answer_incomplete',
-                });
-                recordTaskMemoryEnd(task, 'empty_answer_incomplete', { session, config });
-                emit('task.failed', {
-                  taskId: task.id,
-                  reason: 'empty_answer_incomplete',
-                  detail: `补救后仍有交付物缺失或无效：${problems?.join('; ') ?? 'unknown'}`,
-                });
-                return task;
-              }
-            } else if (!emptyAnswerNudged && !emptyAnswerFinal) {
-              // 纯问答任务第一次空回答：补答
-              emptyAnswerNudged = true;
-              const nudge = {
-                role: 'user',
-                content: '请用简洁的自然语言总结你已完成的工作和结论。即使没有调用工具，也要给出文字回答。',
-                _source: 'system-empty-answer-nudge',
-              };
-              session.messages.push(nudge);
-              session.events.append('message', { message: nudge });
-              emit('turn.nudge', { taskId: task.id, step, reason: 'empty_answer' });
-              continue; // 补一轮，专门产出文本
-            } else if (emptyAnswerNudged && emptyText) {
-              // 补后仍空：不得静默标记成功
-              emptyAnswerFinal = true;
-              task.result = '';
-              emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer' });
-              transitionTask(task, TaskState.FAILED, {
-                events: session.events,
-                reason: 'empty_answer',
-              });
-              recordTaskMemoryEnd(task, 'empty_answer', { session, config }); // §9.2 失败记录
-              emit('task.failed', {
-                taskId: task.id,
-                reason: 'empty_answer',
-                detail: '模型补答后仍未产生有效文本回答',
-              });
-              return task;
-            }
-          }
-
-
-          // ═══════════════════════════════════════════════════════════════════
-          // §NRF-WO-052-R1：未完成施工检测（Minimal Fix）
-          //
-          // 【模块职责】在模型停止输出工具调用、即将进入收尾判定时，
-          // 检测是否仅完成探索/阅读而无实际实现。
-          // 同时检测"所有 assistant 文本均为空"的情况——此时没有足够
-          // 内容判定是否真的"完成"了。解决 DEV-02 中两次空文本后以
-          // FAILED（empty_answer）收口的问题。
-          //
-          // 【判据】
-          //   A. 模型最后一次响应为未完成关键词 → nudge
-          //   B. 所有 assistant 文本全为空 + 任务要求实现 + 无副作用 → nudge
-          //   C. nudgeUnfinished 只触发一次
-          //   D. 纯问答/只读任务 → 不触发
-          //
-          // 【关联模块】
-          //   · hasSideEffect（L1226）：检测副作用工具
-          //   · emptyText（L1223）：空文本判定
-          //   · nudgeUnfinished（L808）：一次性开关
-          //   · task.result（L1502）：COMPLETED 赋值
-          // ═══════════════════════════════════════════════════════════════════
-          if (emptyText) {
-            if (!hasSideEffect) {
-              const lastAssistant = Array.from(session.messages).reverse().find(
-                (m) => m.role === 'assistant' && !m.tool_calls?.length
-              );
-              const lastAssistantContent = String(
-                lastAssistant?.content ?? resp.content ?? ''
-              );
-              // 检查最后两个 assistant 消息是否都空（没有足够信息判定是否做了）
-              const astsBefore = session.messages.filter(
-                m => m.role === 'assistant' && !m.tool_calls?.length
-              );
-              const allAssistEmpty = astsBefore.length === 0 ||
-                astsBefore.every(m => !String(m.content || '').trim());
-              const isDevTask = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
-              const unfinishedKeywords = /尚未|未实现|未完成|还需要|准备|才开始|刚刚|初步|缺乏|接下来|只是|仅讨论|探索|理解|阅读/.test(lastAssistantContent);
-
-              if (
-                isDevTask &&
-                (unfinishedKeywords || allAssistEmpty) &&
-                !nudgeUnfinished
-              ) {
-                nudgeUnfinished = true;
-                const nudgedText = allAssistEmpty
-                  ? '所有回复均为空，未能产出任何内容'
-                  : `模型仅完成探索（"${lastAssistantContent.slice(0, 60)}"）`;
-                const nudgeMsg = {
-                  role: 'user',
-                  content:
-                    '任务要求实际完成实现，但目前仅有探索或空回复。' +
-                    '请立即开始写代码，直接产出工具调用（read_file/write_file/edit_file/execute_command）。' +
-                    '不需要先描述或总结，直接开始实现。',
-                  _source: 'system-nudge-unfinished',
-                };
-                session.messages.push(nudgeMsg);
-                session.events.append('message', { message: nudgeMsg });
-                emit('turn.nudge', {
-                  taskId: task.id,
-                  step,
-                  reason: 'unfinished_implementation',
-                  detail: nudgedText,
-                });
                 continue;
+              } else {
+                emptyAnswerFinal = true; task.result = '';
+                emit('step.finished', { taskId: task.id, step, outcome: 'empty_answer_incomplete' });
+                transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'empty_answer_incomplete' });
+                recordTaskMemoryEnd(task, 'empty_answer_incomplete', { session, config });
+                emit('task.failed', { taskId: task.id, reason: 'empty_answer_incomplete', detail: '补救后仍有交付物缺失' });
+                return task;
               }
             }
           }
@@ -1611,7 +1459,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const toolMsg = {
           role: 'tool',
           tool_call_id: result.toolCallId,
-          content: result.content || `[${result.outcome}]`,
+          content: result.content || ('[' + result.outcome + ']'),
         };
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });
