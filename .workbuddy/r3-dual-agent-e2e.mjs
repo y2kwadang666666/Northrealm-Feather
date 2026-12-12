@@ -56,9 +56,9 @@ const elapsed = (Date.now() - t0) / 1000;
 
 console.log('=== R3 Dual Agent E2E (4B dev + 1.7B rev) ===');
 console.log('Elapsed:', elapsed.toFixed(1), 's');
-console.log('dev state:', result.devFirst?.result?.state ?? 'n/a', 'steps:', result.devFirst?.result?.stepIndex ?? 0);
-console.log('rev state:', typeof result.revResult0, 'keys:', result.revResult0 ? Object.keys(result.revResult0).slice(0, 5) : '(none)');
-console.log('dev2 state:', result.devSecond?.result?.state ?? 'n/a', 'steps:', result.devSecond?.result?.stepIndex ?? 0);
+console.log('dev state:', result.devFirst?.state ?? 'n/a', 'steps:', result.devFirst?.stepIndex ?? 0);
+console.log('rev state:', result.revResult0?.state ?? 'n/a', 'keys:', result.revResult0 ? Object.keys(result.revResult0).slice(0, 5) : '(none)');
+console.log('dev2 state:', result.devSecond?.state ?? 'n/a', 'steps:', result.devSecond?.stepIndex ?? 0);
 console.log('revDelta:', JSON.stringify(result.revDelta));
 console.log('finalReport (total):', (result.finalReport ?? '').length);
 console.log('protocol:', result.protocol);

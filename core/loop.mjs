@@ -659,6 +659,7 @@ function hasHistorySignal(goal) {
  */
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
+  const textAccum = { buf: '' };
   const toolDefs = registry.list();
   // §NRF-WO-010-C 能力适配：tools 能力关闭时不发送工具定义
   const apiTools = (capabilities?.tools === false) ? [] : toOpenAITools(toolDefs);
@@ -819,10 +820,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
   try {
     while (true) {
-      if (signal?.aborted) {
+        if (signal?.aborted) {
         emit('turn.aborted', { taskId: task.id, step: task.stepIndex });
+        task.result = '[CANCELLED at step ' + task.stepIndex + ']';
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
-        task.result = task.stepIndex + ' steps';
         recordTaskMemoryEnd(task, 'user-cancel', { session, config });
         return task;
       }
@@ -852,6 +853,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 不 return，继续执行
         } else {
           emit('turn.limit', { taskId: task.id, step: task.stepIndex, maxSteps: effectiveMaxSteps });
+          task.result = '[BUDGET EXHAUSTED at step ' + task.stepIndex + ']';
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
             reason: `step_budget_exhausted(${effectiveMaxSteps})${hasProgress ? ',no_progress_to_extend' : ''}`,
@@ -1157,6 +1159,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       emit('usage', { taskId: task.id, step, ...usageTotal });
 
  //  记录 assistant 消息
+      if (resp.content) textAccum.buf += resp.content;
       const assistantMsg = {
         role: 'assistant',
         content: resp.content || '',
@@ -1341,7 +1344,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               emit("turn.nudge", { taskId: task.id, step, reason: "empty_answer" });
               continue;
             } else {
-              task.result = "";
+              task.result = textAccum.buf || String(lastText ?? '');
               emit("step.finished", { taskId: task.id, step, outcome: "empty_answer" });
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer" });
               recordTaskMemoryEnd(task, "empty_answer", { session, config });
@@ -1368,8 +1371,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 只有"纠偏用尽 + 无真实写入"才执行 FAILED（incomplete_after_nudge）。
           if (hasRealWrite || hasExecOk || !reqImpl) {
             // 有真实写入或执行成功 或 非工程任务 → 完成（即使已纠偏 ≥ 2 次也不吃失败）
+            task.result = textAccum.buf || String(resp.content ?? '');
           } else if (convergence.nudged >= 2) {
             // 纠偏用尽 + 无任何真实写入/执行 → 走了 FAILED
+            task.result = '';
             transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'incomplete_after_nudge' });
             recordTaskMemoryEnd(task, 'incomplete_after_nudge', { session, config });
             return task;
@@ -1396,7 +1401,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         }
 
       transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
-      task.result = String(resp.content ?? '').slice(0, 4000);
+      task.result = textAccum.buf || String(resp.content ?? '');
       emit("task.completed", { taskId: task.id, result: resp.content });
       emit("task.metrics", {
         taskId: task.id,
@@ -1568,6 +1573,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const noNewInfo = baselineAll.size > 0 && [...thisRoundHashes].every((h) => baselineAll.has(h));
         if (noNewInfo) {
           emit('turn.no_progress', { taskId: task.id, step, reason: 'correction_no_effect' });
+          task.result = '';
           transitionTask(task, TaskState.FAILED, {
             events: session.events,
             reason: 'no_progress(correction_had_no_effect:results_unchanged_after_nudge)',
@@ -1658,6 +1664,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             emit('turn.nudge', { taskId: task.id, step, reason: 'ab_loop', taskNudges, maxTaskNudges });
           } else {
             emit('turn.no_progress', { taskId: task.id, step, reason: 'ab_loop_budget_exhausted' });
+            task.result = '';
             transitionTask(task, TaskState.FAILED, {
               events: session.events,
               reason: `no_progress(ab_loop_after_nudge_budget(${taskNudges}/${maxTaskNudges}))`,
@@ -1695,6 +1702,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 【遵守禁令】不引入独立反思 Agent、不对正常工具调用增加额外模型请求。
           } else {
  // 纠偏后仍无进展，或任务级纠偏预算已用尽 → 安全终止
+            task.result = '';
             emit('turn.no_progress', {
               taskId: task.id, step, signature: hit.sig, repeats: entry.count,
               budgetExhausted: taskNudges >= maxTaskNudges,

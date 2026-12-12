@@ -234,34 +234,23 @@ export async function runDualAgent({
       session, goal, registry: reg, config,
       signal, onEvent: (ev) => { ctx?.onEvent?.(ev); onEvent?.(ev); },
     });
-    return { session, result: out.result ?? out };
+    return out;  // 直接返回 task 对象（state/stepIndex/result/usage/ ...）
   };
 
-  // 提取工具：取 .result 中的文本字段（若为 task 对象则读 .result string）
- function _rt(x) {
-   if (!x) return '';
-   if (typeof x === 'string') return x;
-   // x.result 可能是 string 或 task 对象（object）
-   if (typeof x.result === 'string' && x.result) return x.result;
-   if (x.result && typeof x.result === 'object' && 'state' in x.result) {
-     // innerDev 返回 { session, result: task } → task.result 是 string 或 undefined
-     if (typeof x.result.result === 'string' && x.result.result) return x.result.result;
-     // 回到 session.messages 最后一个 assistant
-     const sess = x.session;
-     if (sess?.messages) {
-       const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
-       if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
-     }
-     return '';
-   }
-   // 无 session 或无 messages → 返回空
-   const sess = x.session;
-   if (sess?.messages) {
-     const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
-     if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
-   }
-   return '';
- }
+  /**
+   * 提取文本字段。优先级：
+   *   ① 字符串（直接返回）
+   *   ② task.result（字符串）
+   *   ③ 任何对象有 content 字段
+   *   ④ 返回 ''
+   * 不再回退到 session.messages 最后 assistant（避免把 tool_calls 列表当正式报告）。
+   */
+  function _rt(x) {
+    if (!x) return '';
+    if (typeof x === 'string') return x;
+    if (typeof x.result === 'string' && x.result) return x.result;
+    return '';
+  }
 
  const devFirst = await innerDev(devGoal, devCtx, devConfig);
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
@@ -367,12 +356,6 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
     if (!x) return '(no text)';
     if (typeof x === 'string') return x;
     if (typeof x.result === 'string' && x.result) return x.result;
-    // Fallback: session.messages 最后一个 assistant content
-    const sess = x.session;
-    if (sess?.messages) {
-      const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
-      if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
-    }
     return '(no text)';
   };
   return [
