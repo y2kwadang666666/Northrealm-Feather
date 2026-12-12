@@ -2166,3 +2166,94 @@ B 组两次高度一致（9 步/46K/28s），收益稳定可复现，非单次�
 3. **8K 过紧**：无论对齐与否都不稳定，窗口本身不够任务使用。
 4. **numCtx=off 全败**：后端默认窗口与本地预算不一致导致混乱。
 5. **建议下一步**：为 Ollama 创建 Modelfile（PARAMETER num_ctx 16384）或在 gateway 中增加 provider 感知路由（Ollama 走原生 /api/chat）。
+
+---
+
+## §3.25 R15 续：P0 六模块审计 + P1 Token 互斥分类 + P2 动态粒度 + P3 开发顺序
+
+### P0 六模块审计（loop/context/budget/project-memory/gateway/tools）
+
+**分类（四类）**：
+
+| 模块 | 分类 | 状态 |
+|---|---|---|
+| loop.mjs | ① 已实现正常 | AgentLoop 完整闭环：buildContext→模型→工具→回填→完成判定。无进展检测（progress+sigResultSeq+nudgeBaseline）、探索停滞纠偏（零写+有换出+同签名≥2）、A→B→A 循环检测、动态预算扩展（budgetExtensions）、空回答守卫（emptyAnswerNudged/Final）。 |
+| context.mjs | ① 已实现正常 | 三层工作集（永久保护/当前工作/可退出）+ P6 价值分排序 + 换出清单（页表） + 协议完整性检查 + dedupeToolResults 可证明去重。 |
+| budget.mjs | ① 已实现正常 | 分型保守估算（CJK/数字 1.0、结构 1.5、英文 4，×1.15）+ computeBudget 恒等式（window = system + tools + goal + outputReserve + safety + history）+ planTrim/planValueTrim。 |
+| project-memory.mjs | ① 已实现正常 | 三级结构（INDEX + modules/*.md + AGENTS.md）+ loadProjectMemory 小窗口骨架 + formatProjectMemory 弱措辞注入 + recordUserRequirements 失效隔离。 |
+| gateway.mjs | ① 已实现正常 | SSE 流式解析 + load controller 节流 + provider 感知路由（ollama→/api/chat，其他→/v1/chat/completions）+ effectiveNumCtx 统一来源。 |
+| tools/registry.mjs | ① 已实现正常 | schema 校验 + 超时/取消三方竞速 + OUTCOME_UNKNOWN 副作用保护 + 输出截断+artifacts 归档。 |
+
+**R10-FINAL 四场景覆盖复核**：
+- A（正常完成）：✅ 触发 check-pass。
+- B（空响应有副作用）：❌ 模型输出正常文本→COMPLETED，未触发空回答守卫目标分支。
+- C（补救仍失败）：❌ 同上。
+- D（检查环境异常）：❌ 同上。
+- 结论：仅 A 触发，B/C/D 标记"未覆盖（模型行为未触发守卫）"。确定性逻辑由 29 项 unit.empty-answer-guard 覆盖。R10 已冻结完成判定代码，本轮不修改。
+
+### P1 Token 与上下文消耗分析（真实 AgentLoop + qwen3.5:9b，32K，4 文件 CSV 管道）
+
+**互斥 Token 分类**（16K aligned，Run1 + Run2）：
+
+| 指标 | Run1 | Run2 |
+|---|---|---|
+| Total Prompt Tokens | 51,243 | 51,029 |
+| Total Completion Tokens | 3,868 | 3,906 |
+| Total Cached Tokens | 38,922 | 41,570 |
+| Cached/Prompt 命中率 | **76.0%** | **81.7%** |
+| maxBackend prompt_tokens | 7,718 | 7,717 |
+| ollama ps CONTEXT | 32,768 | 32,768 |
+| GPU 显存 | 6.3 GB | 6.3 GB |
+| 系统内存（总/闲） | 31.9/10 GB | 31.9/10 GB |
+
+**Cached Tokens ≠ GPU KV 实际占用**：
+- cached_tokens = prompt cache 命中率（Ollama 报告的 cached/prompt_tokens 比例）。
+- GPU KV 实际窗口 = ollama ps 的 CONTEXT 列 = 32768（GPU VRAM 自动分配，不受请求 options.num_ctx 控制——OpenAI 兼容端点丢弃 num_ctx）。
+- maxBackend prompt_tokens（7,717）是实际请求峰值，远小于 GPU KV 32768——KV Cache 有大量空余空间。
+- **结论**：Cached 命中率反映 KV 缓存复用效率（76-82%），但 GPU KV 实际分配由 VRAM 决定（32768）。两者是不同概念，不互相冒充。
+
+**Ollama 不提供 GPU KV 真实占用数据**：ollama ps 的 CONTEXT 是分配窗口大小（非已用 KV 行数）；无 n_records_running 等指标。明确记录不可观测。
+
+### P2 动态工作粒度设计（三档策略）
+
+**三档验证（8K/16K/32K 实测对照）**：
+
+| 档位 | 窗口 | 步数 | Tool Calls | Evict | 行为 |
+|---|---|---|---|---|---|
+| TIGHT | 8K | 16 | 24 | 11步 working-set/trim | 缩小范围、频繁换出、重复读4文件、探索停滞纠偏 |
+| MODERATE | 16K | 10 | 9 | 0 | 按模块施工、零换出、零重复读、完成 |
+| AMPLE | 32K | 11 | 10 | 0 | 正常施工、零换出、高 cached 率（83%）、完成 |
+
+**现有能力覆盖**：
+- buildContext 的 planWorkingSet + planValueTrim 已实现三档行为——窗口越大，历史预算越多，evict 越少。
+- recentUnits=3 保护当前工作层，只需用户配一个有效 contextWindow。
+- planReadBudget 从源头控制读取量（remainingHistory 递减），避免"读完即裁"。
+- exploreStall 纠偏在 TIGHT 档自动触发（零写 + 有换出 + 同签名≥2）。
+- **无需新增调度器/状态机**——现有 budget/context 能力已覆盖。
+
+### P3 优化工程开发顺序
+
+**已有机制**：
+1. planFiles 检测（L743）：PROJECT_BLUEPRINT.md / PROJECT_OUTLINE.md / TASK_PLAN.md 存在时注入提示"先读规划文件"。
+2. 项目记忆加载（L680-730）：systemPrompt 注入 INDEX + 模块细节 + search_memory 提示。
+3. 探索停滞纠偏（L1612-1619）：TIGHT 档下自动从"只读"转为"动手改"。
+4. recordTaskEnd（L129-157）：任务结束写回项目记忆（INDEX 状态 + 模块进度）。
+5. 规划文件进度更新提示（L746）："Update planning file's progress section as you accomplish each module"。
+
+**工作顺序验证**（16K 实验）：
+- Step 1：读取 PROJECT_BLUEPRINT → 理解架构。
+- Step 2-4：创建 parser.mjs → transformer.mjs → pipeline.mjs（按模块施工）。
+- Step 5-6：创建 test/pipeline.test.mjs + 运行测试。
+- Step 7-10：修复测试通过 → 完成。
+- 全局联通：最后运行测试验证所有模块接口一致。
+
+**结论**：P3 无需新增机制。现有 buildContext + 规划文件检测 + 探索纠偏 + recordTaskEnd 已覆盖"局部施工→全局联通"的完整喊道。
+
+### P3 最终裁决（GO，零生产代码修改）
+
+1. **P0 六模块审计**：全部已实现正常运行，无遗漏。R10-FINAL 四场景 B/C/D 标记未覆盖（模型行为未触发守卫分支，非代码缺陷）。
+2. **P1 Token 互斥分类**：Prompt=51K, Completion=3.8K, Cached=38-41K（命中率 76-82%）；GPU KV=32768（VRAM 自动），与 Cached 不互相冒充；Ollama 无 GPU KV 真实占用数据→明确不可观测。
+3. **P2 动态工作粒度**：三档验证——8K 频繁裁切换出、16K/32K 零换出完成。现有 buildContext 已覆盖，无需新增调度器。
+4. **P3 开发顺序**：规划文件检测 + 项目记忆注入 + 进度写回已覆盖完整喊道。
+5. **全量回归**：32/32 PASS（unit.core 12/12 + integration.gateway 14/14 + adaptive-context 6/6）。
+6. **零生产代码修改**：P0-P3 全部为只读审计 + 设计验证。
