@@ -208,7 +208,8 @@ export async function chatStream({
 
   let body;
   if (isOllama) {
-    // D04: Ollama tool_calls arguments 转换——字符串→对象，解析失败标 incomplete
+    // Ollama tool_calls conversion: arguments string→object, stable unique ID
+    let tcIdx = 0;
     const ollamaMessages = apiMessages.map((m) => {
       if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
         return {
@@ -216,13 +217,12 @@ export async function chatStream({
           tool_calls: m.tool_calls.map((tc) => {
             const args = tc.type === 'function' ? tc.function?.arguments : tc.arguments;
             let obj = {};
-            let incomplete = false;
             if (typeof args === 'string') {
-              try { obj = JSON.parse(args); } catch { incomplete = true; }
+              try { obj = JSON.parse(args); } catch { /* keep empty */ }
             } else if (args && typeof args === 'object') {
               obj = args;
             }
-            return { id: tc.id ?? 'call_0', function: { name: tc.function?.name ?? tc.name ?? 'unknown', arguments: obj }, incomplete };
+            return { id: tc.id ?? `call_${tcIdx++}`, function: { name: tc.function?.name ?? tc.name ?? 'unknown', arguments: obj } };
           }),
         };
       }
@@ -230,21 +230,31 @@ export async function chatStream({
       return m;
     });
 
-    // D08: Ollama options — check only supported parameters
+    // Ollama native image messages: convert OpenAI content arrays to Ollama images field
+    if (visionEnabled) {
+      for (const m of ollamaMessages) {
+        if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+        const parts = m.content.filter((b) => b.type === 'text');
+        const imgs = m.content.filter((b) => b.type === 'image_url').map((b) => b.image_url.url.replace(/^data:.*;base64,/, ''));
+        if (imgs.length) {
+          m.content = parts.map((p) => p.text).join('\n');
+          m.images = imgs;
+        }
+      }
+    }
+
+    // Ollama options
     const opts = {};
     if (maxOutputTokens) opts.num_predict = maxOutputTokens;
     if (hasCtx) opts.num_ctx = effectiveNumCtx;
-    // D08: temperature 在 Ollama 原生协议中属于 options（非顶层）
     if (Number.isFinite(temperature)) opts.temperature = temperature;
-    // D08: think 仅在模型支持时发送（Spark/qwen3.5 支持，原生 tests 已确认）
     if (reasoningEffort && ['low', 'medium', 'high'].includes(reasoningEffort)) opts.think = reasoningEffort;
 
     body = {
       model,
       messages: ollamaMessages,
-      // D08: Ollama 原生 temperature 在 options 内部
       stream: streaming,
-      ...(Array.isArray(tools) && tools.length ? { tools } : {}), // D09: 非流式也发 tools
+      ...(Array.isArray(tools) && tools.length ? { tools } : {}),
       ...(Object.keys(opts).length ? { options: opts } : {}),
     };
   } else {
@@ -320,27 +330,38 @@ export async function chatStream({
     let badFrames = 0;
     let idx = 0; // D03: 唯一内部 ID 索引
 
-    // D04: 工具参数解析——失败标 incomplete，不填假空对象
+    // Unified tool call parsing: produce {id, name, arguments, rawArguments, complete}
+    // Matches the OpenAI SSE path contract (loop.mjs reads call.complete).
     function parseToolCall(tc) {
-      const name = tc.function?.name ?? tc.name ?? 'unknown';
+      const name = tc.function?.name ?? tc.name ?? '';
       const rawArgs = tc.function?.arguments ?? tc.arguments;
       let args = {};
-      let incomplete = false;
+      let rawArgsStr = '';
+      let complete = true;
+      if (name === '') complete = false;
       if (typeof rawArgs === 'string') {
-        try { args = JSON.parse(rawArgs); } catch { incomplete = true; }
+        rawArgsStr = rawArgs;
+        try { args = JSON.parse(rawArgs); } catch { complete = false; }
       } else if (rawArgs && typeof rawArgs === 'object') {
+        rawArgsStr = JSON.stringify(rawArgs);
         args = rawArgs;
+      } else if (rawArgs === null || rawArgs === undefined) {
+        // null/undefined args is legal for zero-arg tools
+      } else {
+        // non-object, non-string (number, array, boolean) → invalid
+        rawArgsStr = String(rawArgs);
+        complete = false;
       }
       return {
-        id: tc.id ? tc.id : `call_${idx++}`, // D03: 唯一 ID
+        id: tc.id ? tc.id : `call_${idx++}`,
         name,
         arguments: args,
-        incomplete, // D04: 标记失败，不假装有效
+        rawArguments: rawArgsStr,
+        complete,
       };
     }
 
     if (!streaming) {
-      // D09: 非流式也支持工具调用
       let json;
       try { json = await res.json(); }
       catch {
@@ -350,17 +371,17 @@ export async function chatStream({
       }
       clearTimeout(timeoutId);
       signal?.removeEventListener('abort', onExternalAbort);
+      // Ollama native error in non-streaming response
+      if (json.error) {
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, `Ollama 原生错误: ${json.error}`);
+      }
       const msg = json.message ?? {};
       content = msg.content ?? '';
       reasoning = msg.thinking ?? '';
-      // D04-D05: proper tool calls
       toolCalls = (msg.tool_calls ?? []).map(parseToolCall);
-      // D05: 检查 done 帧是否存在（done_reason 必须在响应中出现）
-      finishReason = json.done_reason ?? 'length'; // 若 Ollama 缺 done 视为 length（非完整）
-      // D10: 真实 Token 统计——区分缺失与零值
-      const hasPromptTok = json.prompt_eval_count !== undefined;
-      const hasEvalTok = json.eval_count !== undefined;
-      if (hasPromptTok && hasEvalTok) {
+      finishReason = json.done_reason ?? 'stop';
+      // Token stats: distinguish missing vs zero
+      if (json.prompt_eval_count !== undefined && json.eval_count !== undefined) {
         usage = {
           prompt_tokens: json.prompt_eval_count,
           completion_tokens: json.eval_count,
@@ -368,13 +389,16 @@ export async function chatStream({
           source: TokenSource.MEASURED,
         };
       }
-      // D10: 缺失统计保持 unavailable（不填 0 假装 MEASURED）
+      // Incomplete tool calls rejected (not executed)
+      if (toolCalls.some((tc) => !tc.complete)) {
+        toolCalls = [];
+      }
       return {
         content,
         reasoning,
         toolCalls,
         finishReason,
-        usage, // null if missing → source:UNAVAILABLE handled below
+        usage: usage ?? { source: TokenSource.UNAVAILABLE },
         ttftMs: null,
         durationMs: Math.round(performance.now() - started),
         streamed: false,
@@ -382,86 +406,65 @@ export async function chatStream({
       };
     }
 
-    // Ollama 流式 NDJSON
+    // Ollama native NDJSON stream (unified single-frame handler)
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
-    let doneSeen = false; // D05: 跟踪是否收到 done 帧
+    let doneSeen = false;
+    let errorSeen = null;
+
+    function processLine(rawLine) {
+      const line = rawLine.trim();
+      if (!line) return;
+      let chunk;
+      try { chunk = JSON.parse(line); } catch { badFrames += 1; return; }
+      // Ollama native error frame
+      if (chunk.error) { errorSeen = chunk.error; return; }
+      const msg = chunk.message;
+      if (msg) {
+        if (typeof msg.content === 'string' && msg.content.length) {
+          content += msg.content;
+          onDelta?.({ type: 'text', delta: msg.content });
+        }
+        if (typeof msg.thinking === 'string' && msg.thinking.length) {
+          reasoning += msg.thinking;
+          onDelta?.({ type: 'reasoning', delta: msg.thinking });
+        }
+        if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+          for (const tc of msg.tool_calls) {
+            toolCalls.push(parseToolCall(tc));
+          }
+        }
+      }
+      if (chunk.done) {
+        doneSeen = true;
+        finishReason = chunk.done_reason ?? 'stop';
+        if (chunk.prompt_eval_count !== undefined && chunk.eval_count !== undefined) {
+          usage = {
+            prompt_tokens: chunk.prompt_eval_count,
+            completion_tokens: chunk.eval_count,
+            total_tokens: chunk.prompt_eval_count + chunk.eval_count,
+            source: TokenSource.MEASURED,
+          };
+        }
+      }
+    }
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (ttftMs === null) ttftMs = Math.round(performance.now() - started);
-
         buf += decoder.decode(value, { stream: true });
         const parts = buf.split('\n');
-        buf = parts.pop() ?? ''; // 留在缓冲区
-
-        for (const rawLine of parts) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          let chunk;
-          try { chunk = JSON.parse(line); }
-          catch { badFrames += 1; continue; }
-
-          const msg = chunk.message;
-          if (msg) {
-            if (typeof msg.content === 'string' && msg.content.length) {
-              content += msg.content;
-              onDelta?.({ type: 'text', delta: msg.content });
-            }
-            if (typeof msg.thinking === 'string' && msg.thinking.length) {
-              reasoning += msg.thinking;
-              onDelta?.({ type: 'reasoning', delta: msg.thinking });
-            }
-            // D02: 工具调用——聚合而非覆盖
-            if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-              for (const tc of msg.tool_calls) {
-                toolCalls.push(parseToolCall(tc)); // D02: 追加，不覆盖
-              }
-            }
-          }
-          if (chunk.done) {
-            // D05: done 帧确认
-            doneSeen = true;
-            finishReason = chunk.done_reason ?? 'length';
-            // D10: 真实 Token 统计——区分 has vs missing
-            if (chunk.prompt_eval_count !== undefined && chunk.eval_count !== undefined) {
-              usage = {
-                prompt_tokens: chunk.prompt_eval_count,
-                completion_tokens: chunk.eval_count,
-                total_tokens: chunk.prompt_eval_count + chunk.eval_count,
-                source: TokenSource.MEASURED,
-              };
-            }
-          }
-        }
+        buf = parts.pop() ?? '';
+        for (const line of parts) processLine(line);
       }
-      // D06: 处理尾缓冲区——TextDecoder.decode() 无参触发 flush
-      if (buf.trim()) {
-        let chunk;
-        try { chunk = JSON.parse(buf.trim()); } catch { badFrames += 1; }
-        if (chunk) {
-          const msg = chunk.message;
-          if (msg) {
-            if (typeof msg.content === 'string') content += msg.content;
-            if (typeof msg.thinking === 'string') reasoning += msg.thinking;
-            if (Array.isArray(msg.tool_calls)) for (const tc of msg.tool_calls) toolCalls.push(parseToolCall(tc));
-          }
-          if (chunk.done) {
-            doneSeen = true;
-            finishReason = chunk.done_reason ?? 'length';
-            if (chunk.prompt_eval_count !== undefined && chunk.eval_count !== undefined) {
-              usage = {
-                prompt_tokens: chunk.prompt_eval_count,
-                completion_tokens: chunk.eval_count,
-                total_tokens: chunk.prompt_eval_count + chunk.eval_count,
-                source: TokenSource.MEASURED,
-              };
-            }
-          }
-        }
+      // Flush remaining bytes from TextDecoder (final multi-byte CJK chars)
+      const tail = decoder.decode();
+      if (tail) {
+        buf += tail;
+        if (buf.trim()) processLine(buf);
       }
     } catch (e) {
       clearTimeout(timeoutId);
@@ -477,8 +480,29 @@ export async function chatStream({
       signal?.removeEventListener('abort', onExternalAbort);
     }
 
-    // D05: 无 done 帧 → 不视为正常完成
-    if (!doneSeen) finishReason = 'length';
+    if (errorSeen) {
+      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, `Ollama 原生错误: ${errorSeen}`);
+    }
+    // No done frame → connection interrupted, incomplete response
+    if (!doneSeen) {
+      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, 'NDJSON 流未收到 done 帧（连接可能中断）');
+    }
+    // If tool calls arrived but none from done frame, rely on parse
+    // If no tool calls at all and no content, return what we have
+    if (toolCalls.some((tc) => !tc.complete)) {
+      // Reject incomplete tool calls: they should not be executed
+      return {
+        content,
+        reasoning,
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: usage ?? { source: TokenSource.UNAVAILABLE },
+        ttftMs,
+        durationMs: Math.round(performance.now() - started),
+        streamed: true,
+        badFrames,
+      };
+    }
 
     return {
       content,
