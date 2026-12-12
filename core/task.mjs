@@ -29,6 +29,8 @@
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { TaskState, ToolOutcome } from './contracts.mjs';
 import { runTask } from './loop.mjs';
 import { createSessionStore } from '../storage/session.mjs';
@@ -226,6 +228,9 @@ export async function runDualAgent({
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
 
+  // 【P0.2】任务开始前的源码指纹：用于区分"首轮就改好了"与"审核后才改好"
+  const fpStart = fingerprintWorkspace(devConfig?.workspace);
+
   /**
    * 把竞赛文本前置到角色目标（一次性注入，不写入项目记忆，不污染长期规范）。
    * 只在首轮加 intro；feedback 每轮可用。
@@ -243,6 +248,72 @@ export async function runDualAgent({
     if (typeof x === 'string') return x;
     if (typeof x.result === 'string' && x.result) return x.result;
     return '';
+  }
+
+  /**
+   * fingerprintWorkspace — workspace 源码指纹（用于判定"审核后是否真的改过代码"）
+   * 【做什么】对 workspace 内受管源码文件做内容哈希，返回稳定摘要。
+   * 【为什么】`allowPriorWrites` 让第二轮"首轮有写入"就算完成，这无法区分
+   *   "Developer 真的修了 Reviewer 指出的问题" 与 "只输出了一份完成总结"。
+   *   工作令 P0.2 明确：上一轮施工证据不得自动成为下一轮修复成功证据。
+   *   本函数提供客观事实（文件内容变了 / 没变），由报告与 GUI 如实呈现，
+   *   Harness 不替 Developer 判断"审核意见是否成立"。
+   * 【边界】只扫描受管源码，限制深度与文件数（不做重量级文件监控）：
+   *   跳过 node_modules / .git / data / .workbuddy / dist / logs / sessions。
+   * 【与谁关联】runDualAgent 的两轮之间调用；结果进入 _diag.repair 与 finalReport。
+   */
+  function fingerprintWorkspace(ws) {
+    const root = ws?.root ?? ws;
+    if (!root) return { hash: '', files: 0, truncated: false };
+    // 只扫"源码目录"：session/artifact/账本等运行时数据也在 workspace 下，
+    // 若一并计入，每次任务运行都会改变指纹，导致"代码是否变更"完全失真。
+    const SRC_DIRS = ['src', 'lib', 'test', 'tests', 'app', 'pkg', 'cmd', 'core', 'public', 'tools'];
+    const EXTS = new Set(['.mjs', '.js', '.cjs', '.ts', '.json', '.md', '.txt', '.html', '.css', '.yml', '.yaml']);
+    const acc = [];
+    let files = 0;
+    let truncated = false;
+    const collect = (dir, depth) => {
+      if (truncated || depth > 3) return;
+      let ents;
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const e of ents) {
+        if (truncated) return;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (e.name === 'node_modules' || e.name === '.git') continue;
+          collect(full, depth + 1);
+        } else if (e.isFile()) {
+          if (!EXTS.has(path.extname(e.name).toLowerCase())) continue;
+          if (files >= 400) { truncated = true; return; }
+          try {
+            const buf = fs.readFileSync(full);
+            acc.push(path.relative(root, full).split(path.sep).join('/') + ':' + crypto.createHash('md5').update(buf).digest('hex'));
+            files += 1;
+          } catch { /* 不可读跳过 */ }
+        }
+      }
+    };
+    const present = SRC_DIRS.filter((d) => {
+      try { return fs.statSync(path.join(root, d)).isDirectory(); } catch { return false; }
+    });
+    if (present.length > 0) {
+      for (const d of present) collect(path.join(root, d), 0);
+    } else {
+      // 没有约定源码目录时，只扫根层源码文件（不下钻，避免把运行时目录算进来）
+      let ents = [];
+      try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch { /* ignore */ }
+      for (const e of ents.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        if (!e.isFile() || !EXTS.has(path.extname(e.name).toLowerCase())) continue;
+        try {
+          const buf = fs.readFileSync(path.join(root, e.name));
+          acc.push(e.name + ':' + crypto.createHash('md5').update(buf).digest('hex'));
+          files += 1;
+        } catch { /* ignore */ }
+      }
+    }
+    const hash = crypto.createHash('md5').update(acc.join('\n')).digest('hex');
+    return { hash, files, truncated, dirs: present };
   }
 
   /**
@@ -304,9 +375,11 @@ export async function runDualAgent({
    devCtx,
    { ...devConfig, role: 'developer' },
  );
- // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
+ // 【P0.2 修复】首轮结束时的源码指纹：用于后续判定"审核后是否真的改了代码"
+ const fpBeforeReview = fingerprintWorkspace(devConfig?.workspace);
+ // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读调查工具，
  // 不注册写（write_file/edit_file/execute/delete）。Rev 上下文绑定到工件路径。
- const revToolList = revTools ?? revCtx?.tools ?? ['get_index', 'describe_project'];
+ const revToolList = revTools ?? revCtx?.tools ?? ['read_file', 'list_directory', 'search_files'];
  const revCtxSlim = {
    mode: 'review-only',
    goal: '[review-only] 基于已有的 Engineer Output 独立调查设计/实施/测试完成性',
@@ -322,9 +395,11 @@ export async function runDualAgent({
    createdBy: 'runDualAgent',
  });
  /** Rev 工具集：只读白名单，走统一 buildRegistry 构造（与 Dev 同一路径，避免"某角色空 registry"） */
+ // 只保留 registry 中真实存在的只读工具名（旧写法含不存在的 search_content/get_index，
+ // 会被 buildRegistry 过滤掉，白名单里留死名容易误导后续维护）
  const revWhiteSet = new Set([
    ...(revToolList ?? []),
-   'read_file', 'list_directory', 'search_files', 'search_content',
+   'read_file', 'list_directory', 'search_files',
  ]);
  const revReg = buildRegistry(revWhiteSet, {
    maxOutputChars: revConfig.maxOutputChars ?? 8000,
@@ -348,13 +423,14 @@ export async function runDualAgent({
  // P2-3：客观施工摘要（return 字段 _buildSummary）。写入统计由 devFirst.reestr 记录，
  // reportRenderer 在 buildFinalReport 后消费。
  const _md5 = (str) => { try { return crypto.createHash('md5').update(str).digest('hex'); } catch { return null; } };
+ const revText = _rt(revResult0);
  const _buildSummary = {
    md5Dev: _md5(_rt(devFirst)),
-   revisionCount: (_rt(revResult0)).split('\n').filter(Boolean).length,
-   reviewerConfidence: _rt(revResult0).match(/confidence:\s*(\w+)/i)?.[1] ?? 'unknown',
+   revisionCount: revText.split('\n').filter(Boolean).length,
+   reviewerConfidence: revText.match(/confidence:\s*(\w+)/i)?.[1] ?? 'unknown',
  };
 
- const devSecondGoal = buildDevSecondGoal(devGoal, _rt(devFirst), _rt(revResult0));
+ const devSecondGoal = buildDevSecondGoal(devGoal, _rt(devFirst), revText);
  // 【P4】第二轮复用 devFirst 的 session：Developer 保有自己上一轮的施工认知
  // （原地写过的文件、读过的源码都还在 session.messages 里，受既有预算治理约束）
  const devSecond = await innerDev(
@@ -367,6 +443,43 @@ export async function runDualAgent({
    },
    devFirst?._session ?? null,
  );
+
+ /* ── 【P0.2 修复】审核后是否真的改了代码（客观事实，不做语义裁定）──
+    区分四种情况，供联合报告与裁决使用：
+      1. code-changed        ：审核后源码发生实际变化（修复有望落地）
+      2. no-change-observed  ：审核有报告但源码一字未改 → 审核意见可能未被处理
+      3. no-review-report    ：Reviewer 未产出报告 → 无从判断
+      4. no-baseline         ：无法取指纹（非文件工程）→ 如实标记未知
+    注意：本判定**不**宣称"缺陷已修复/未修复"，只报告"是否观察到代码变更"。
+    是否修复由独立验收、人工裁决或调度 AI 依据真实证据决定。 */
+ const fpAfterReview = fingerprintWorkspace(devConfig?.workspace);
+ const repair = (() => {
+   const EMPTY = 'd41d8cd98f00b204e9800998ecf8427e';
+   if (!fpAfterReview.hash || fpAfterReview.hash === EMPTY) {
+     return { status: 'no-baseline', changed: null, filesBefore: fpBeforeReview.files, filesAfter: fpAfterReview.files };
+   }
+   const firstRoundChanged = fpStart.hash !== fpBeforeReview.hash;
+   const correctionChanged = fpBeforeReview.hash !== fpAfterReview.hash;
+   let status;
+   if (correctionChanged) status = 'code-changed';
+   else if (firstRoundChanged) status = 'first-round-only';
+   else status = revText ? 'no-change-observed' : 'no-review-report';
+   return {
+     status,
+     changed: correctionChanged,
+     firstRoundChanged,
+     correctionChanged,
+     hashStart: fpStart.hash,
+     hashBefore: fpBeforeReview.hash,
+     hashAfter: fpAfterReview.hash,
+     filesStart: fpStart.files,
+     filesBefore: fpBeforeReview.files,
+     filesAfter: fpAfterReview.files,
+     truncated: fpStart.truncated || fpBeforeReview.truncated || fpAfterReview.truncated,
+     // Reviewer 是否产出了报告（有报告 ≠ 报告正确；无报告 ≠ 无问题）
+     reviewerReportPresent: Boolean(revText),
+   };
+ })();
 
   // 【§9 修复】删除"按任务状态直接算星星"的错误计分依据。
   // 正式星数只能由真实裁决事件（缺陷确认 / 错误指控确认 / 独立验收通过）改变，
@@ -393,16 +506,19 @@ export async function runDualAgent({
       tools: revResult0?._effectiveTools ?? [],
       toolCount: (revResult0?._effectiveTools ?? []).length,
     },
+    // 审核后代码是否真的变化（客观事实，供联合报告/裁决使用）
+    repair,
   };
-  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond);
+  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond, repair);
 
   return {
     devFirst, revResult0, devSecond,
     finalReport,
     revDelta,          // 恒为 null：正式积分只由真实裁决事件改变（§9）
+    repair,            // { status, changed, hashBefore/After, filesBefore/After }
     _buildSummary,
     _diag,             // 有效配置取证（T01）
-    protocol: '3.31-v3',
+    protocol: '3.31-v4',
   };
 }
 
@@ -438,7 +554,7 @@ function buildDevSecondGoal(devGoal, devReport, revReport) {
   ].join('\n');
 }
 
-function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
+function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null) {
   const t = (x) => {
     if (!x) return '(no report)';
     if (typeof x === 'string') return x;
@@ -446,9 +562,32 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
     // devFirst/devSecond 是 task 对象（含 state）；没产生 final text
     return x.state ? `[${x.state}] (no final text — model only issued tool calls)` : '(no report)';
   };
+  // 【P0.2】第二部分如实标注"审核后是否观察到代码变更"。
+  // 只陈述客观事实，不替 Reviewer/裁决宣布"缺陷已修复"或"未修复"。
+  const repairNote = (() => {
+    if (!repair) return '';
+    switch (repair.status) {
+      case 'code-changed':
+        return '\n[observed] workspace files changed after the review round '
+          + `(${repair.filesBefore}→${repair.filesAfter} files) — whether the change actually fixes the `
+          + 'findings still requires independent verification.';
+      case 'first-round-only':
+        return '\n[first round only] code changed during the first delivery, but no change was observed '
+          + 'after the review round. Reviewer findings raised against the corrected state are NOT '
+          + 'confirmed as addressed.';
+      case 'no-change-observed':
+        return '\n[no change observed] no source change was detected during this run. If the reviewer '
+          + 'raised actionable findings, they are NOT confirmed as fixed; if the developer disputes them, '
+          + 'the dispute is pending arbitration.';
+      case 'no-review-report':
+        return '\n[no reviewer report] no audit text was produced, so no correction could be assessed.';
+      default:
+        return '\n[unknown] workspace fingerprint unavailable; correction cannot be assessed.';
+    }
+  })();
   return [
     'P1 (Developer first delivery):\n' + t(devFirst),
-    '\n\nP2 (Developer correction after review):\n' + t(devSecond),
+    '\n\nP2 (Developer correction after review):\n' + t(devSecond) + repairNote,
     '\n\nP3 (Reviewer original audit):\n' + t(revResult),
   ].join('\n');
 }
