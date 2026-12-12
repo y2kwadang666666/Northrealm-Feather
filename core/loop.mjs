@@ -822,7 +822,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       if (signal?.aborted) {
         emit('turn.aborted', { taskId: task.id, step: task.stepIndex });
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
-        recordTaskMemoryEnd(task, 'user-cancel', { session, config }); // §9.4 取消：只确定性记录，不调模型不续跑
+        task.result = task.stepIndex + ' steps';
+        recordTaskMemoryEnd(task, 'user-cancel', { session, config });
         return task;
       }
 
@@ -1395,6 +1396,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         }
 
       transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
+      task.result = String(resp.content ?? '').slice(0, 4000);
       emit("task.completed", { taskId: task.id, result: resp.content });
       emit("task.metrics", {
         taskId: task.id,

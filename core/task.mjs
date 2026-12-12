@@ -234,10 +234,36 @@ export async function runDualAgent({
       session, goal, registry: reg, config,
       signal, onEvent: (ev) => { ctx?.onEvent?.(ev); onEvent?.(ev); },
     });
-    return { session, result: out };
+    return { session, result: out.result ?? out };
   };
 
-  const devFirst = await innerDev(devGoal, devCtx, devConfig);
+  // 提取工具：取 .result 中的文本字段（若为 task 对象则读 .result string）
+ function _rt(x) {
+   if (!x) return '';
+   if (typeof x === 'string') return x;
+   // x.result 可能是 string 或 task 对象（object）
+   if (typeof x.result === 'string' && x.result) return x.result;
+   if (x.result && typeof x.result === 'object' && 'state' in x.result) {
+     // innerDev 返回 { session, result: task } → task.result 是 string 或 undefined
+     if (typeof x.result.result === 'string' && x.result.result) return x.result.result;
+     // 回到 session.messages 最后一个 assistant
+     const sess = x.session;
+     if (sess?.messages) {
+       const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
+       if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
+     }
+     return '';
+   }
+   // 无 session 或无 messages → 返回空
+   const sess = x.session;
+   if (sess?.messages) {
+     const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
+     if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
+   }
+   return '';
+ }
+
+ const devFirst = await innerDev(devGoal, devCtx, devConfig);
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
  // 不注册写（write_file/edit_file/execute/delete）。Rev 上下文绑定到工件路径。
  const revToolList = revTools ?? revCtx?.tools ?? ['get_index', 'describe_project'];
@@ -246,7 +272,7 @@ export async function runDualAgent({
    goal: '[review-only] 基于已有的 Engineer Output 独立调查设计/实施/测试完成性',
    context: {
      devGoal: String(devGoal ?? ''),
-     devOutput: String(devFirst?.result ?? ''),
+     devOutput: _rt(devFirst),
      workspace: revConfig.workspace,
    },
    toolNames: revToolList,
@@ -276,7 +302,7 @@ export async function runDualAgent({
  }
  const revResult0 = await runTask({
    session: revSess,
-   goal: buildReviewerGoal(devGoal, devFirst?.result),
+   goal: buildReviewerGoal(devGoal, _rt(devFirst)),
    registry: revReg,
    config: { ...revConfig, ...revCtxSlim },
    signal,
@@ -287,12 +313,12 @@ export async function runDualAgent({
  // reportRenderer 在 buildFinalReport 后消费。
  const _md5 = (str) => { try { return crypto.createHash('md5').update(str).digest('hex'); } catch { return null; } };
  const _buildSummary = {
-   md5Dev: _md5(JSON.stringify(devFirst?.result ?? '')),
-   revisionCount: (revResult0?.result ?? '').split('\n').filter(Boolean).length,
-   reviewerConfidence: revResult0?.result?.match(/confidence:\s*(\w+)/i)?.[1] ?? 'unknown',
+   md5Dev: _md5(_rt(devFirst)),
+   revisionCount: (_rt(revResult0)).split('\n').filter(Boolean).length,
+   reviewerConfidence: _rt(revResult0).match(/confidence:\s*(\w+)/i)?.[1] ?? 'unknown',
  };
 
- const devSecondGoal = buildDevSecondGoal(devGoal, devFirst?.result, revResult0);
+ const devSecondGoal = buildDevSecondGoal(devGoal, _rt(devFirst), _rt(revResult0));
  const devSecond = await innerDev(devSecondGoal, devCtx, {
    ...devConfig, maxSteps: devConfig.maxSteps ?? 20,
  });
@@ -337,10 +363,22 @@ function buildDevSecondGoal(devGoal, devReport, revReport) {
 }
 
 function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
+  const t = (x) => {
+    if (!x) return '(no text)';
+    if (typeof x === 'string') return x;
+    if (typeof x.result === 'string' && x.result) return x.result;
+    // Fallback: session.messages 最后一个 assistant content
+    const sess = x.session;
+    if (sess?.messages) {
+      const lastAsst = sess.messages.filter(m => m.role === 'assistant').pop();
+      if (lastAsst?.content) return String(lastAsst.content).slice(0, 4000);
+    }
+    return '(no text)';
+  };
   return [
-    'P1 (Developer first delivery):\n' + (devFirst?.result ?? '(no text)'),
-    '\n\nP2 (Developer correction after review):\n' + (devSecond?.result ?? '(no text)'),
-    '\n\nP3 (Reviewer original audit):\n' + (revResult ?? '(no text)'),
+    'P1 (Developer first delivery):\n' + t(devFirst),
+    '\n\nP2 (Developer correction after review):\n' + t(devSecond),
+    '\n\nP3 (Reviewer original audit):\n' + t(revResult),
   ].join('\n');
 }
 
