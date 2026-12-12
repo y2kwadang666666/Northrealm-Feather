@@ -45,8 +45,8 @@ const result = await runDualAgent({
 - add src/cacheWithTtl.mjs: wraps cacheKey/md5v with ttl variant
 - write test/cacheWithTtl.test.mjs exercising it
 - final list of changed files + test results`,
-  devCtx: { onEvent: (e) => { if (e.type === 'tool.call') evPool.push(e.payload?.name); } },
-  revCtx: { onEvent: (e) => { if (e.type === 'tool.call') evPool.push(e.payload?.name); } },
+  devCtx: { onEvent: (e) => { if (e.type === 'tool.call') evPool.push(e.data?.name); } },
+  revCtx: { onEvent: (e) => { if (e.type === 'tool.call') evPool.push(e.data?.name); } },
   devConfig,
   revConfig,
   devTools: ['read_file'],

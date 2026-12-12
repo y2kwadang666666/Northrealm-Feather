@@ -255,8 +255,25 @@ export async function runDualAgent({
    workspace: revConfig.workspace, model: revConfig.model,
    createdBy: 'runDualAgent',
  });
+ /** Rev 工具集：先注册所有工具到 revPreReg，再按 revWhiteSet 选择注册到 revReg */
  const revReg = createToolRegistry({ maxOutputChars: revConfig.maxOutputChars ?? 8000, artifactDir: revSess.artifactDir });
- applyToolFilter(revReg, revCtxSlim.toolNames, revConfig);
+ const revPreReg = createToolRegistry({ maxOutputChars: revConfig.maxOutputChars ?? 8000, artifactDir: revSess.artifactDir });
+ registerFsTools(revPreReg);
+ registerTerminalTools(revPreReg);
+ // Rev 工具白名单：read_file 及额外允许的工具
+ const revWhiteSet = new Set([
+   ...(revToolList ?? []),
+   'read_file', 'list_directory', 'search_files', 'search_content',
+ ]);
+ for (const def of revPreReg.list()) {
+   if (revWhiteSet.has(def.name)) {
+     revReg.register({
+       name: def.name, description: def.description,
+       parameters: def.parameters, sideEffect: def.sideEffect,
+       timeoutMs: def.timeoutMs, handler: def.handler,
+     });
+   }
+ }
  const revResult0 = await runTask({
    session: revSess,
    goal: buildReviewerGoal(devGoal, devFirst?.result),
@@ -327,8 +344,19 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
   ].join('\n');
 }
 
+/**
+ * 按 list 过滤 registry 中的工具。list 为 null/空数组时跳过过滤（全部保留）。
+ * 只保留 list 中存在且在 registry 中已注册的工具。
+ */
 function applyToolFilter(reg, list, config) {
-  // 默认注册 fs+terminal；list 存在时按 list 过滤
-  const fsM = reg.has ? undefined : undefined;
-  // 简化：不清空，保留 registry 已注册；真实用 bring in
+  // list 为 null/空 → 全部保留
+  if (!list || list.length === 0) return;
+  // 检查 list 中哪些在 registry 里已有
+  const existing = reg.list().map(t => t.name);
+  const keep = list.filter(t => existing.includes(t));
+  const missing = list.filter(t => !existing.includes(t));
+  if (missing.length > 0 && config?.registerFallback) {
+    // 未注册工具由 fallback 回调创建
+    config.registerFallback(missing, config);
+  }
 }

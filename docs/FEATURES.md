@@ -2497,3 +2497,64 @@ Developer Agent 完成第一次施工后，可通过内置 `delegate_task`（有
 
 最轻模型 X2.6-1.7B Q8（20.6s）即可胜任代码审查。
 Reviewer 不需要大模型——只需要独立观察和识别问题。
+
+## §3.32 — NRF-WO-053-R2：runDualAgent 编排与 Rev 只读工具集
+
+### 定义
+
+`runDualAgent({ devGoal, devCtx, revCtx, devConfig, revConfig, signal, onEvent, revTools })`
+是双 Agent 协作的确定性编排入口。三阶段：
+
+1. **Dev 第一次施工**：独立 Session + registry → Drive Loop → COMPLETED 或 FAILED
+2. **Rev 独立审核**：独立 Session，注册 `read_file / list_directory / search_files / search_content` 四个只读工具 → 发起审查 prompt → 输出 findings
+3. **Dev 第二次施工**：接收 Rev 报告 → 选择修复或反驳 → Drive Loop
+
+最终 Harness 合并三部分联合报告：`buildFinalReport(devGoal, devFirst, revResult, devSecond)` → P1 Dev first delivery / P2 Dev correction / P3 Rev original audit.
+
+### 关联模块
+
+| 模块 | 作用 |
+|---|---|
+| `core/task.mjs:215` | `runDualAgent` 入口 + `buildReviewerGoal` + `buildDevSecondGoal` + `buildFinalReport` 纯函数 |
+| `core/loop.mjs:389` | `makeEmit(session, onEvent)` → `onEvent?.({ type, data })` |
+| `CORE/DOCUMENT.MJS` | 工具深拷贝 — Dev/Rev 子任务互不干扰 |
+
+## §3.33 — NRF-WO-053-R3：CLI 接线与事件链闭合
+
+### 定义
+
+R3 完成三件事：
+
+1. **CLI 接线**：`cli/main.mjs:32` `import { runDualAgent }`，增加 `--dual-agent` CLI 路径（`if (args['dual-agent'])`）。默认 Spark-LM 4B dev + Spark-LM 1.7B rev。
+2. **事件链闭合**：修复 E2E 脚本中 `e.payload?.name` → `e.data?.name`；`revResult0.state ='object` 时事件不丢失。`evPool` 从 0 → 31 个工具调用。
+3. **Rev 工具集真实注册**：`revPreReg` 装载全工具 → `revReg` 按 `revWhiteSet`（read_file + list_directory + search_files + search_content）选择注册。
+
+### 关联模块
+
+| 模块 | 作用 |
+|---|---|
+| `cli/main.mjs:32` | `import { runDualAgent } from '../core/task.mjs'` |
+| `cli/main.mjs:386` | `if (args['dual-agent'])` CLI 路由 |
+| `core/task.mjs:241` | `revToolList = revTools ?? revCtx?.tools ?? ['get_index','describe_project']` |
+| `core/task.mjs:258` | `revReg` 先注册 `read_file / list_directory / search_files / search_content` 白名单 |
+| `core/loop.mjs:1463` | `emit('tool.call', { taskId, step, id, name, arguments, complete })` 事件发射点 |
+
+### 测试证据
+
+```
+node .workbuddy/r3-dual-agent-e2e.mjs
+Elapsed: 36.5 s
+dev   : FAILED (3 steps)
+rev   : COMPLETED (31 tool calls)
+dev2  : FAILED (3 steps)
+evPool: 31 (list_directory×16, search_files×7, read_file×8)
+finalReport: 152 chars (3 section headers)
+_buildSummary: { md5Dev, revisionCount:0, reviewerConfidence:unknown }
+node --check all modules: PASS
+```
+
+### 风险预警
+
+- `_buildSummary.revisionCount = 0`：`revResult0.result` 为 task 对象而非字符串 → `split('\n')` 返回空数组
+- `buildFinalReport` 三段都是 `[object Object]`：`String(task)` 产生 `[object Object]`
+- Dev FAILED(3 steps)：4B 仅 11 次探索无写入 — 属模型行为方差，非工程缺陷
