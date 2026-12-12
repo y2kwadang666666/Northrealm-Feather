@@ -330,10 +330,11 @@ export function shouldDelegate(goal) {
 }
 
 function printSummary(task, session, t) {
+  const rawState = typeof task.state === 'object' ? 'FAILED' : (task.state || 'UNKNOWN');
   process.stdout.write(
-    `\n\n${stateColor(task.state)}=== ${t('run.summary', {
-      state: t(`state.${task.state}`),
-      steps: task.stepIndex,
+    `\n\n${stateColor(rawState)}=== ${t('run.summary', {
+      state: t(`state.${rawState}`) || rawState,
+      steps: task.stepIndex ?? 0,
       reason: task.stopReason ?? t('common.none'),
     })} ===\x1b[0m\n`,
   );
@@ -345,7 +346,7 @@ async function cmdRun(cfg, goal, opts, t) {
   const { workspace, store, registry } = await bootstrap(cfg);
   const session = opts.session ? store.open(opts.session) : store.create({
     workspace: cfg.workspace,
-    model: { baseURL: cfg.baseURL, model: cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'openai' },
+    model: { baseURL: cfg.baseURL, model: opts.dualModel || cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'openai' },
   });
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
@@ -383,10 +384,10 @@ async function cmdRun(cfg, goal, opts, t) {
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
   process.on('SIGINT', onSigint);
-  if (args['dual-agent']) {
+  if (opts.dualAgent) {
     const devGoal = goal;
     if (!opts.quiet) {
-      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${opts.dualModel ?? cfg.model} rev=${opts.revModel ?? args.revModel ?? cfg.model}\x1b[0m\n`);
+      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${opts.dualModel ?? cfg.model} rev=${opts.revModel ?? cfg.model}\x1b[0m\n`);
     }
     // 同模型独立 Session：模型复用 ≠ 上下文复用（仍可改变内部 tool registry）
     const rev0 = (opts.revModel && opts.revModel !== 'base') ? opts.revModel : 'SparkLLM/Spark-X2.6-1.7B:q8_0';
@@ -411,7 +412,7 @@ async function cmdRun(cfg, goal, opts, t) {
     if (!opts.quiet) {
       process.stdout.write(`\n\x1b[33m[dual-agent] revDelta: ${JSON.stringify(r3Result.revDelta)}\x1b[0m\n`);
     }
-    printSummary({ state: r3Result.devFirst?.result?.state, stopReason: r3Result.devFirst?.result?.stopReason }, session, t);
+    printSummary({ state: r3Result.devFirst?.state, stopReason: r3Result.devFirst?.stopReason }, session, t);
     process.off('SIGINT', onSigint);
     return { state: TaskState.COMPLETED, result: r3Result };
   }
@@ -624,7 +625,7 @@ async function main() {
   if (cmd === 'run') {
     const goal = args._.slice(1).join(' ').trim();
     if (!goal) { console.error(t('err.noGoal')); process.exit(2); }
-    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'] }, t);
+    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'] }, t);
     process.exitCode = task.state === TaskState.COMPLETED ? 0 : 1;
   } else if (cmd === 'resume') {
     const id = args._[1];
