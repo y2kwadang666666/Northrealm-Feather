@@ -23,8 +23,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { runTask } from '../core/loop.mjs';
-import { createSessionStore } from '../storage/session.mjs';
+import { runTask, resumeTask } from '../core/loop.mjs';
+import { runDualAgent } from '../core/task.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerDocumentTools } from '../tools/document.mjs';
@@ -35,7 +35,7 @@ import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
-import { resumeTask } from '../core/loop.mjs';
+import { createSessionStore } from '../storage/session.mjs';
 import { homePaths, resolveHome } from '../runtime/appRoot.mjs';
 import { loadProjectDoc } from '../runtime/project-doc.mjs';
 
@@ -231,6 +231,58 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       json(res, 404, { error: 'not found' });
+      return;
+    }
+
+    // ── /api/dual-agent: 双 Agent 编排端点（POST） ──────────────────────
+    // 接受 { goal, devModel?, revModel? } → 返回 SSE 流式推送 task.started / step / final / done 事件
+    // 真跑 runDualAgent → 双 Agent 协作 + 最终报告
+    if (pathname === '/api/dual-agent' && req.method === 'POST') {
+      const body = await readBody(req);
+      const goal = body.goal || body.message || '';
+      const devModel = body.devModel || body.dev_model || config.model;
+      const revModel = body.revModel || body.rev_model || config.model;
+      const maxSteps = body.maxSteps || config.maxSteps || 20;
+      if (!goal) { json(res, 400, { error: 'goal required' }); return; }
+
+      sseInit(res);
+      const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
+      sseSend(res, 'started', { goal, devModel, revModel });
+      try {
+        const mkCfg = (mdl) => ({
+          model: { baseURL: config.baseURL, model: mdl, contextWindow: config.contextWindow, maxOutputTokens: config.maxOutputTokens, provider: config.provider },
+          maxSteps,
+          temperature: config.temperature ?? 0,
+          maxOutputTokens: config.maxOutputTokens,
+          contextWindow: config.contextWindow,
+          timeoutMs: config.timeoutMs || 120000,
+          workspace: createWorkspaceGuard(WORKSPACE),
+          dataDir: DATA_DIR,
+          maxOutputChars: 8000,
+        });
+        const r = await runDualAgent({
+          devGoal: goal,
+          devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
+          revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
+          devConfig: mkCfg(devModel),
+          revConfig: mkCfg(revModel),
+        });
+        sseSend(res, 'final', {
+          devFirst: r.devFirst,
+          revResult: r.revResult0,
+          devSecond: r.devSecond,
+          finalReport: r.finalReport || '',
+          revDelta: r.revDelta || {},
+          _buildSummary: r._buildSummary || {},
+          protocol: r.protocol || '3.31-v2',
+        });
+        sseSend(res, 'done', { ok: true });
+      } catch (e) {
+        sseSend(res, 'error', { message: e.message });
+      } finally {
+        clearInterval(heartbeat);
+        res.end();
+      }
       return;
     }
 
