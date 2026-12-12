@@ -232,19 +232,61 @@ export async function runDualAgent({
     return '';
   }
 
-  const innerDev = async (goal, ctx, config) => {
+  /**
+   * buildRegistry — 统一构造角色工具注册表（§3.34）
+   * 【做什么】先在一张临时 registry 里注册全量工具，再按 whiteSet 复制到返回的 registry。
+   * 【为什么必须这样】registry 无 remove() API；且此前 innerDev 直接 createToolRegistry() 后
+   *   不注册任何工具 → Developer 的 registry 为 0 个工具 → 模型无法 write_file → 3 步空转 FAILED。
+   *   这是"不同模型都出现 3 步失败"的 Harness 根因，不是模型能力边界。
+   * 【与谁关联】innerDev（Developer，whiteSet=null → 全量）；Reviewer 块（只读白名单）。
+   * @param {Set<string>|null} whiteSet null 表示保留全量
+   */
+  function buildRegistry(whiteSet, { maxOutputChars, artifactDir }) {
+    const full = createToolRegistry({ maxOutputChars, artifactDir });
+    registerFsTools(full);
+    registerTerminalTools(full);
+    registerDocumentTools(full);
+    registerDocumentCreateTools(full);
+    if (!whiteSet) return full;   // null → 全量（Developer 需要 write/edit/execute）
+    const out = createToolRegistry({ maxOutputChars, artifactDir });
+    for (const def of full.list()) {
+      if (!whiteSet.has(def.name)) continue;
+      out.register({
+        name: def.name, description: def.description,
+        parameters: def.parameters, sideEffect: def.sideEffect,
+        timeoutMs: def.timeoutMs, handler: def.handler,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * innerDev — Developer 施工（可分两轮，第二轮复用同一 Session 保认知连续）
+   * @param {object|null} reuseSession 传入 devFirst 的 session 时，第二轮在此 session 内续作 →
+   *   Developer 能看到自己上一轮的施工历史（P4：Developer 连续，Reviewer 独立）。
+   */
+  const innerDev = async (goal, ctx, config, reuseSession = null) => {
     const store = createSessionStore(config.dataDir);
-    const session = store.create({ workspace: config.workspace, model: config.model });
-    const reg = createToolRegistry({ maxOutputChars: config.maxOutputChars ?? 8000, artifactDir: session.artifactDir });
-    applyToolFilter(reg, ctx?.tools, config);
+    const session = reuseSession
+      ?? store.create({ workspace: config.workspace, model: config.model });
+    // 【P0 修复】registry 必须注册真实工具（此前为空是 3 步失败的根因）。
+    // ctx.tools 存在时才作为白名单；否则全量（Developer 需要写入能力）。
+    const whitelist = Array.isArray(ctx?.tools) && ctx.tools.length ? new Set(ctx.tools) : null;
+    const reg = buildRegistry(whitelist, {
+      maxOutputChars: config.maxOutputChars ?? 8000,
+      artifactDir: session.artifactDir,
+    });
     const out = await runTask({
       session, goal, registry: reg, config,
       signal, onEvent: (ev) => { ctx?.onEvent?.(ev); onEvent?.(ev); },
     });
-    return out;  // 直接返回 task 对象
+    // 有效配置取证（T01）：记录真正进入 AgentLoop 的工具集
+    out._effectiveTools = reg.list().map((t) => t.name);
+    out._session = session;   // 供第二轮复用（P4）
+    return out;
   };
 
- const devFirst = await innerDev(devGoal, devCtx, devConfig);
+ const devFirst = await innerDev(devGoal, devCtx, { ...devConfig, role: 'developer' });
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读工具（get_index/describe_project），
  // 不注册写（write_file/edit_file/execute/delete）。Rev 上下文绑定到工件路径。
  const revToolList = revTools ?? revCtx?.tools ?? ['get_index', 'describe_project'];
@@ -262,33 +304,25 @@ export async function runDualAgent({
    workspace: revConfig.workspace, model: revConfig.model,
    createdBy: 'runDualAgent',
  });
- /** Rev 工具集：先注册所有工具到 revPreReg，再按 revWhiteSet 选择注册到 revReg */
- const revReg = createToolRegistry({ maxOutputChars: revConfig.maxOutputChars ?? 8000, artifactDir: revSess.artifactDir });
- const revPreReg = createToolRegistry({ maxOutputChars: revConfig.maxOutputChars ?? 8000, artifactDir: revSess.artifactDir });
- registerFsTools(revPreReg);
- registerTerminalTools(revPreReg);
- // Rev 工具白名单：read_file 及额外允许的工具
+ /** Rev 工具集：只读白名单，走统一 buildRegistry 构造（与 Dev 同一路径，避免"某角色空 registry"） */
  const revWhiteSet = new Set([
    ...(revToolList ?? []),
    'read_file', 'list_directory', 'search_files', 'search_content',
  ]);
- for (const def of revPreReg.list()) {
-   if (revWhiteSet.has(def.name)) {
-     revReg.register({
-       name: def.name, description: def.description,
-       parameters: def.parameters, sideEffect: def.sideEffect,
-       timeoutMs: def.timeoutMs, handler: def.handler,
-     });
-   }
- }
+ const revReg = buildRegistry(revWhiteSet, {
+   maxOutputChars: revConfig.maxOutputChars ?? 8000,
+   artifactDir: revSess.artifactDir,
+ });
  const revResult0 = await runTask({
    session: revSess,
    goal: buildReviewerGoal(devGoal, _rt(devFirst)),
    registry: revReg,
-   config: { ...revConfig, ...revCtxSlim },
+   // 【P2】role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
+   config: { ...revConfig, ...revCtxSlim, role: 'reviewer' },
    signal,
    onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
  });
+ revResult0._effectiveTools = revReg.list().map((t) => t.name);
 
  // P2-3：客观施工摘要（return 字段 _buildSummary）。写入统计由 devFirst.reestr 记录，
  // reportRenderer 在 buildFinalReport 后消费。
@@ -300,22 +334,49 @@ export async function runDualAgent({
  };
 
  const devSecondGoal = buildDevSecondGoal(devGoal, _rt(devFirst), _rt(revResult0));
+ // 【P4】第二轮复用 devFirst 的 session：Developer 保有自己上一轮的施工认知
+ // （原地写过的文件、读过的源码都还在 session.messages 里，受既有预算治理约束）
  const devSecond = await innerDev(devSecondGoal, devCtx, {
-   ...devConfig, maxSteps: devConfig.maxSteps ?? 20,
- });
+   ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
+   // 【P4】第二轮把首轮写入计入连续施工证据（同一 Session、同一项目）
+   allowPriorWrites: true,
+ }, devFirst?._session ?? null);
 
-  const revDelta = {
-    Rev: revResult0?.state === TaskState.COMPLETED ? 1 : 0,
-    Dev: devFirst?.state === TaskState.COMPLETED ? 1 : 0,
+  // 【§9 修复】删除"按任务状态直接算星星"的错误计分依据。
+  // 正式星数只能由真实裁决事件（缺陷确认 / 错误指控确认 / 独立验收通过）改变，
+  // 由 competition ledger 记账；此处不产生任何积分数值。
+  const revDelta = null;
+
+  // 有效配置取证（T01/T02）：双方真正进入 AgentLoop 的工具集与预算
+  const _diag = {
+    dev: {
+      model: devConfig?.model?.model ?? null,
+      provider: devConfig?.model?.provider ?? null,
+      contextWindow: devConfig?.contextWindow ?? null,
+      maxOutputTokens: devConfig?.maxOutputTokens ?? null,
+      maxSteps: devConfig?.maxSteps ?? null,
+      tools: devFirst?._effectiveTools ?? [],
+      toolCount: (devFirst?._effectiveTools ?? []).length,
+    },
+    rev: {
+      model: revConfig?.model?.model ?? null,
+      provider: revConfig?.model?.provider ?? null,
+      contextWindow: revConfig?.contextWindow ?? null,
+      maxOutputTokens: revConfig?.maxOutputTokens ?? null,
+      maxSteps: revConfig?.maxSteps ?? null,
+      tools: revResult0?._effectiveTools ?? [],
+      toolCount: (revResult0?._effectiveTools ?? []).length,
+    },
   };
   const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond);
 
   return {
     devFirst, revResult0, devSecond,
     finalReport,
-    revDelta,
+    revDelta,          // 恒为 null：正式积分只由真实裁决事件改变（§9）
     _buildSummary,
-    protocol: '3.31-v2',
+    _diag,             // 有效配置取证（T01）
+    protocol: '3.31-v3',
   };
 }
 
@@ -341,9 +402,13 @@ export async function runDualAgent({
 function buildDevSecondGoal(devGoal, devReport, revReport) {
   return [
     'Original requirement:', devGoal,
-    '\n\nPrevious developer report:', devReport ?? '(empty)',
-    '\n\nReviewer report:', revReport ?? '(empty)',
-    '\n\nIncorporate reviewer findings; rebuild or fix; confirm with evidence (tests, tools).',
+    '\n\nYour own previous delivery (you are continuing the same work):', devReport || '(none)',
+    '\n\nReviewer report on your work:', revReport || '(no report produced)',
+    '\n\nContinue this work:',
+    '\n- If the reviewer found actionable defects, fix exactly those and verify (tests / tools).',
+    '\n- If the reviewer found no actionable defects, do NOT re-implement and do NOT re-explore the '
+      + 'codebase. Reply with a short final delivery summary: what changed, how it was verified, '
+      + 'and anything still open.',
   ].join('\n');
 }
 
@@ -360,21 +425,4 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond) {
     '\n\nP2 (Developer correction after review):\n' + t(devSecond),
     '\n\nP3 (Reviewer original audit):\n' + t(revResult),
   ].join('\n');
-}
-
-/**
- * 按 list 过滤 registry 中的工具。list 为 null/空数组时跳过过滤（全部保留）。
- * 只保留 list 中存在且在 registry 中已注册的工具。
- */
-function applyToolFilter(reg, list, config) {
-  // list 为 null/空 → 全部保留
-  if (!list || list.length === 0) return;
-  // 检查 list 中哪些在 registry 里已有
-  const existing = reg.list().map(t => t.name);
-  const keep = list.filter(t => existing.includes(t));
-  const missing = list.filter(t => !existing.includes(t));
-  if (missing.length > 0 && config?.registerFallback) {
-    // 未注册工具由 fallback 回调创建
-    config.registerFallback(missing, config);
-  }
 }

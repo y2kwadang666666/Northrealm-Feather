@@ -660,6 +660,9 @@ function hasHistorySignal(goal) {
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
   const textAccum = { buf: '' };
+  // 【P0.2 逐步取证】记录每步真实结束原因，供"为什么 3 步结束"定位（不猜测）。
+  // 只保留最小必要字段：步骤 / finishReason / 文本长度 / 工具数 / token。
+  const stepLog = [];
   const toolDefs = registry.list();
   // §NRF-WO-010-C 能力适配：tools 能力关闭时不发送工具定义
   const apiTools = (capabilities?.tools === false) ? [] : toOpenAITools(toolDefs);
@@ -1158,6 +1161,20 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       });
       emit('usage', { taskId: task.id, step, ...usageTotal });
 
+      // 【P0.2】逐步取证：真实 finishReason / 文本长度 / 工具数 / 本步 token
+      stepLog.push({
+        step,
+        finishReason: resp.finishReason ?? 'unknown',
+        contentChars: resp.content.length,
+        reasoningChars: (resp.reasoning ?? '').length,
+        toolCalls: resp.toolCalls.length,
+        promptTokens: resp.usage?.prompt_tokens ?? null,
+        completionTokens: resp.usage?.completion_tokens ?? null,
+        reasoningTokens: resp.usage?.completion_tokens_details?.reasoning_tokens
+          ?? resp.usage?.reasoning_tokens ?? null,
+      });
+      task._stepLog = stepLog;
+
  //  记录 assistant 消息
       if (resp.content) textAccum.buf += resp.content;
       const assistantMsg = {
@@ -1356,7 +1373,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
         // ② 非空回答 → 检查实现证据 → 收尾
         if (!emptyText) {
-          const reqImpl = /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
+          // 【P2 角色职责】Reviewer 是只读审核角色：有效产出是"审核结论"，不是"文件写入"。
+          // 此前无差别套用工程施工判定，Reviewer 只读 → 被判"未完成" → nudge → FAILED（误判）。
+          // 这里按角色收敛：role==='reviewer' 时不要求写入/执行证据，产出文本即视为完成。
+          const isReviewRole = config?.role === 'reviewer' || config?.mode === 'review-only';
+          const reqImpl = !isReviewRole
+            && /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
           // F03: 只看有 tool_result 且非失败的
           const hasWriteSuccess = [...writeTCIds].some((id) => completedTCIds.has(id));
           const hasExecOk = taskMessages.some(
@@ -1366,10 +1388,25 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 实际写入文件才算成功
           const hasRealWrite = [...writeTCIds].some((id) => completedTCIds.has(id));
 
+          // 【P4 施工连续性】Developer 第二轮复用同一 Session 时，首轮的写入属于
+          // "同一角色同一项目的连续施工成果"，必须计入工程证据。
+          // 否则 anchorIdx 只看当前任务 → 首轮写入不在范围内 → 误判"未完成" → 空转至 FAILED。
+          // 仅当调用方显式声明 allowPriorWrites 时启用（默认关闭，不影响普通单任务判定）。
+          let priorWrite = false;
+          if (config?.allowPriorWrites && !hasRealWrite) {
+            priorWrite = session.messages.some(
+              (m) => m.role === 'assistant' && Array.isArray(m.tool_calls)
+                && m.tool_calls.some((tc) => {
+                  const n = tc?.function?.name ?? tc?.name;
+                  return n === 'write_file' || n === 'edit_file' || n === 'execute_command';
+                }),
+            );
+          }
+
           // P0 修复：F03 — 先检查客观结果（note: F03 是"纠偏优先判断"的 bug），
           // 即使 nudged>=2，只要有真实写入/执行成功 或 非工程任务，也算完成；
           // 只有"纠偏用尽 + 无真实写入"才执行 FAILED（incomplete_after_nudge）。
-          if (hasRealWrite || hasExecOk || !reqImpl) {
+          if (hasRealWrite || priorWrite || hasExecOk || !reqImpl) {
             // 有真实写入或执行成功 或 非工程任务 → 完成（即使已纠偏 ≥ 2 次也不吃失败）
             task.result = textAccum.buf || String(resp.content ?? '');
           } else if (convergence.nudged >= 2) {
