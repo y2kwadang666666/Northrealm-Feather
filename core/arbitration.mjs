@@ -51,12 +51,15 @@ function buildArbiterGoal({ requirement, reviewerClaim, developerRebuttal, testE
     String(filesHint || 'inspect the workspace source files yourself').slice(0, 800),
     '',
     'Use the read-only tools to inspect the actual source before deciding.',
+    'If a referenced file does not exist, do NOT keep searching for it — decide from the written evidence above and answer insufficient if it cannot settle the dispute.',
     'Do not invent facts. If the evidence is not enough to decide, answer insufficient.',
     '',
-    'Answer in exactly this format (three sections, no extra prose before them):',
-    'VERDICT: developer | reviewer | both-fault | insufficient',
-    'REASON: one or two sentences, concrete and evidence-based',
-    'EVIDENCE: semi-colon separated concrete pointers (file:line, test result)',
+    'ANSWER FORMAT — you MUST output exactly three lines, nothing else.',
+    'No prose before them, no labels, no markdown header, no bullet list.',
+    'Copy the header words VERDICT, REASON, and EVIDENCE into your reply as plain text.',
+    'First line: VERDICT: developer | reviewer | both-fault | insufficient',
+    'Second line: REASON: one or two sentences, concrete and evidence-based',
+    'Third line: EVIDENCE: semi-colon separated concrete pointers (file:line, test result)',
   ].join('\n');
 }
 
@@ -114,9 +117,23 @@ export async function runArbitration({
   });
   session.artifactDir = store.artifactDirOf(session.id);
 
-  // 只读工具：裁决者需要亲自读源码，但绝不改工程
+  // 只读工具：裁决者只授予 read_file（精确读取指定文件），不授予
+  // list_directory / search_files 等探索工具。理由：争议引用的源码路径不存在时，
+  // 探索工具会让裁决器把预算耗在反复搜索上（实测 24 步 BUDGET EXHAUSTED），
+  // 最终无有效结论。只给 read_file：文件在则能读，不在则直接以书面证据裁决。
+  // 与 buildRegistry 白名单模式同构（core/task.mjs），不新建机制。
+  const arbiterTools = new Set(['read_file']);
+  const full = createToolRegistry({ maxOutputChars: 8000, artifactDir: session.artifactDir });
+  registerFsTools(full);
   const reg = createToolRegistry({ maxOutputChars: 8000, artifactDir: session.artifactDir });
-  registerFsTools(reg);
+  for (const def of full.list()) {
+    if (!arbiterTools.has(def.name)) continue;
+    reg.register({
+      name: def.name, description: def.description,
+      parameters: def.parameters, sideEffect: def.sideEffect,
+      handler: def.handler,
+    });
+  }
 
   const goal = buildArbiterGoal({
     requirement, reviewerClaim, developerRebuttal, testEvidence, filesHint,
@@ -128,6 +145,9 @@ export async function runArbitration({
     registry: reg,
     config: {
       maxSteps,
+      // 裁决是有限推理，不是施工：禁用动态预算扩展（否则 6→12→24 步耗在找不存在的源码上）
+      budgetExtensions: 0,
+      maxTaskNudges: 1,
       temperature: 0,
       maxOutputTokens: model.maxOutputTokens ?? 4096,
       contextWindow: model.contextWindow ?? 16384,
@@ -144,6 +164,49 @@ export async function runArbitration({
 
   const raw = typeof task?.result === 'string' ? task.result : '';
   const parsed = parseArbiterAnswer(raw);
+  // 执行层失败（预算耗尽/取消）不是格式错误，不重试，如实返回待裁决。
+  // 只有"有文本但无 VERDICT 结构"才是格式错误，允许一次有限纠正。
+  const execFailed = /^\[(BUDGET EXHAUSTED|CANCELLED)/.test(raw);
+  if (!parsed.valid && raw.length > 0 && !execFailed) {
+    console.log('[arbiter] first attempt invalid, retrying with repair hint');
+    const retryGoal = buildArbiterGoal({ requirement, reviewerClaim, developerRebuttal, testEvidence, filesHint })
+      + '\n\nREMINDER: your last response was not in the expected format. '
+      + 'Output exactly three lines starting with VERDICT:, REASON:, EVIDENCE:. No preamble, no extra prose.';
+    const task2 = await runTask({
+      session,
+      goal: retryGoal,
+      registry: reg,
+      config: {
+        maxSteps: 2,
+        budgetExtensions: 0,
+        maxTaskNudges: 1,
+        temperature: 0,
+        maxOutputTokens: model.maxOutputTokens ?? 4096,
+        contextWindow: model.contextWindow ?? 16384,
+        timeoutMs: 60000,
+        workspace,
+        dataDir,
+        role: 'reviewer',
+        mode: 'review-only',
+      },
+      signal,
+      onEvent: () => {},
+    });
+    const raw2 = typeof task2?.result === 'string' ? task2.result : '';
+    const parsed2 = parseArbiterAnswer(raw2);
+    if (parsed2.valid) {
+      return {
+        ok: true,
+        verdict: parsed2.verdict,
+        reason: parsed2.reason,
+        evidence: parsed2.evidence,
+        raw: raw2,
+        sessionId: session.id,
+        usage: task2?.usage ?? null,
+        parsed: true,
+      };
+    }
+  }
   return {
     ok: parsed.valid,
     verdict: parsed.verdict,

@@ -224,6 +224,7 @@ export async function runDualAgent({
   onEvent,
   revTools,
   champion,     // 可选：最强AI 竞赛注入 { devIntro, revIntro, devFeedback, revFeedback }
+  revOverride,  // 可选：可控 Reviewer 报告文本。给定则跳过真实 Rev 推理，仅用于可控实验
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
@@ -405,19 +406,24 @@ export async function runDualAgent({
    maxOutputChars: revConfig.maxOutputChars ?? 8000,
    artifactDir: revSess.artifactDir,
  });
- const revResult0 = await runTask({
-   session: revSess,
-   goal: withChampion(
-     buildReviewerGoal(devGoal, _rt(devFirst)),
-     champion?.revIntro,
-     champion?.revFeedback,
-   ),
-   registry: revReg,
-   // 【P2】role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
-   config: { ...revConfig, ...revCtxSlim, role: 'reviewer' },
-   signal,
-   onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
- });
+ // 【R7 可控实验】revOverride：给定文本时跳过真实 Rev 推理，直接作为 Reviewer 报告。
+ // 只用于"正确代码 + 错误审核意见"之类可控机制实验，不代表真实误报率。
+ // 默认（不提供）走真实 Reviewer，行为与旧版完全一致。
+ const revResult0 = (typeof revOverride === 'string' && revOverride.length > 0)
+   ? { result: revOverride, state: 'COMPLETED', stepIndex: 0, _controlled: true, _session: revSess }
+   : await runTask({
+     session: revSess,
+     goal: withChampion(
+       buildReviewerGoal(devGoal, _rt(devFirst)),
+       champion?.revIntro,
+       champion?.revFeedback,
+     ),
+     registry: revReg,
+     // 【P2】role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
+     config: { ...revConfig, ...revCtxSlim, role: 'reviewer' },
+     signal,
+     onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
+   });
  revResult0._effectiveTools = revReg.list().map((t) => t.name);
 
  // P2-3：客观施工摘要（return 字段 _buildSummary）。写入统计由 devFirst.reestr 记录，
@@ -477,7 +483,8 @@ export async function runDualAgent({
      filesAfter: fpAfterReview.files,
      truncated: fpStart.truncated || fpBeforeReview.truncated || fpAfterReview.truncated,
      // Reviewer 是否产出了报告（有报告 ≠ 报告正确；无报告 ≠ 无问题）
-     reviewerReportPresent: Boolean(revText),
+     // 空白/纯换行报告不算有效审核报告（E04：缺失不得视为"未发现问题"）
+     reviewerReportPresent: Boolean(revText?.trim()),
    };
  })();
 

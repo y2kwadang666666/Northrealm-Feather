@@ -3403,26 +3403,6 @@ function renderChampModels() {
       champion.devModel = ds.value;
       try { localStorage.setItem('feather-champ-dev-model', ds.value); } catch { /* ignore */ }
       renderChampionBar();
-      const arbBtn = champEl('champ-arbitrate');
-  if (arbBtn) arbBtn.addEventListener('click', requestArbitration);
-  const arbClose = champEl('champ-arbiter-close');
-  if (arbClose) arbClose.addEventListener('click', () => { const b = champEl('champ-arbiter-box'); if (b) b.hidden = true; });
-  const arbAdopt = champEl('champ-arbiter-adopt');
-  if (arbAdopt) {
-    arbAdopt.addEventListener('click', async () => {
-      if (!lastArbitration?.ok || !lastArbitration?.suggestedKind) return;
-      await submitChampVerdict(lastArbitration.suggestedKind, {
-        reason: 'scheduler-ai: ' + (lastArbitration.reason || ''),
-      });
-      const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
-    });
-  }
-  const arbIgnore = champEl('champ-arbiter-ignore');
-  if (arbIgnore) arbIgnore.addEventListener('click', () => {
-    const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
-  });
-
-  loadChampionState().then(renderChampionBar);
     });
   }
   if (!rs.dataset.bound) {
@@ -3450,6 +3430,8 @@ async function requestArbitration() {
 
   const payload = {
     competitionId: champion.competitionId,
+    // 裁决模型 = 本场比赛选定的 Developer 模型；不静默使用全局 activeModel。
+    model: champion.devModel || undefined,
     requirement: lastDual.goal || '',
     reviewerClaim: lastDual.revReport || '',
     developerRebuttal: lastDual.devReport || '',
@@ -3528,6 +3510,26 @@ function initChampion() {
     if (!champion.revModel) champion.revModel = actId;
   }
   renderChampModels();
+
+  // 调度 AI 裁决入口：点击只请求结论，不自动改星（用户必须再点"采纳"）
+  const arbBtn = champEl('champ-arbitrate');
+  if (arbBtn) arbBtn.addEventListener('click', requestArbitration);
+  const arbClose = champEl('champ-arbiter-close');
+  if (arbClose) arbClose.addEventListener('click', () => { const b = champEl('champ-arbiter-box'); if (b) b.hidden = true; });
+  const arbAdopt = champEl('champ-arbiter-adopt');
+  if (arbAdopt) {
+    arbAdopt.addEventListener('click', async () => {
+      if (!lastArbitration?.ok || !lastArbitration?.suggestedKind) return;
+      await submitChampVerdict(lastArbitration.suggestedKind, {
+        reason: 'scheduler-ai: ' + (lastArbitration.reason || ''),
+      });
+      const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
+    });
+  }
+  const arbIgnore = champEl('champ-arbiter-ignore');
+  if (arbIgnore) arbIgnore.addEventListener('click', () => {
+    const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
+  });
 
   loadChampionState().then(renderChampionBar);
   // 恢复上次的最强AI 模式选择（刷新不丢失用户选择；账本数值另由后端持久化）

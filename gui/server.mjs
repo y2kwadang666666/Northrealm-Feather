@@ -365,6 +365,8 @@ const server = http.createServer(async (req, res) => {
           usage: arb.usage,
           rawHead: (arb.raw || '').slice(0, 1200),
           competitionId,
+          // 真实裁决模型身份（G03 取证用）；来自显式请求或比赛选定模型，不伪造
+          model: wantModel,
         });
       } catch (e) {
         // 裁决模型不可用/无有效结论：保持待裁决，不静默改星
