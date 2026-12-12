@@ -2558,3 +2558,178 @@ node --check all modules: PASS
 - `_buildSummary.revisionCount = 0`：`revResult0.result` 为 task 对象而非字符串 → `split('\n')` 返回空数组
 - `buildFinalReport` 三段都是 `[object Object]`：`String(task)` 产生 `[object Object]`
 - Dev FAILED(3 steps)：4B 仅 11 次探索无写入 — 属模型行为方差，非工程缺陷
+
+---
+
+## §3.34 — NRF-WO-053-R5 P0：三步失败根因修复（Developer 工具集为空 + Reviewer 被工程语义误判）
+
+### 定义
+
+此前多轮实验中，不同模型、不同角色都出现同一现象：3 步结束、只调用读取工具、
+无最终文本、无文件写入、进入 `incomplete_after_nudge`、最终 FAILED。
+
+经 A/B/C 隔离实验定位，这是 **Harness 执行条件缺陷**，不是模型能力边界：
+
+1. **Developer 的 registry 为空**：`innerDev()` 调用 `createToolRegistry()` 后
+   `applyToolFilter()`，但后者只做"missing 检查"、不注册任何工具。
+   结果 Developer 的 registry 有 **0 个工具** → 模型无法 `write_file` → 只能空转 →
+   补答 → FAILED。（实测：`innerDev` registry `list().length === 0`，而 Rev 侧为 10）
+2. **Reviewer 被套用工程施工判定**：完成判定用正则匹配 goal 中的
+   `实现|开发|修复|...`，而 Reviewer 的 goal 含用户原始需求（如 "Fix ..."）→
+   `reqImpl=true` → 要求写入证据 → Reviewer 只读 → 必然 FAILED。
+
+### 涉及模块
+
+| 模块 | 作用 |
+|---|---|
+| `core/task.mjs` `buildRegistry()` | 统一角色工具集构造：先注册全量，再按白名单复制（registry 无 remove API） |
+| `core/task.mjs` `innerDev()` | 真正注册工具；`ctx.tools` 仅作白名单；记录 `_effectiveTools` 取证 |
+| `core/task.mjs` `runDualAgent()` | 给 dev 打 `role:'developer'`、rev 打 `role:'reviewer'` |
+| `core/loop.mjs` 收尾判定 | `role==='reviewer'` 时跳过"工程写入证据"要求 |
+| `core/loop.mjs` `_stepLog` | 逐步记录 finishReason / 文本长度 / 工具数 / token（根因取证） |
+
+### 实现原理
+
+- **角色工具集收敛到单一构造路径**：`buildRegistry(whiteSet, opts)`。
+  `whiteSet === null` → 全量（Developer）；否则只复制白名单（Reviewer 只读）。
+  这样任何角色都不可能再出现"空 registry"。
+- **角色语义按配置表达**：`config.role` 区分 `developer` / `reviewer`，
+  不新增关键词判断、不建第二套循环、不新增状态机。
+- **有效配置取证**：`_diag` 返回双方真实 toolCount / maxSteps / model，
+  `_stepLog` 记录每步 `finishReason`，回答"为什么在第 N 步结束"。
+
+### 测试证据（A/B/C/D 隔离实验，Spark 4B dev + 1.7B rev，16K ctx，maxSteps 8）
+
+| 组 | state | steps | 工具数 | 工程结果 |
+|---|---|---|---|---|
+| A 普通 Agent | COMPLETED | 9 | 14 | 代码修复，独立验收 PASS |
+| B 双 Agent Developer | COMPLETED | 7 | 14 | 代码修复，独立验收 PASS |
+| C 独立 Reviewer（只读） | COMPLETED | 2 | 10 | 1287 字符审核报告 |
+| D 完整双 Agent | devFirst COMPLETED / rev COMPLETED / devSecond COMPLETED | 6/6/1 | 14/3/14 | finalReport 4457 字符，P1+P2+P3，Rev 原文逐字保留 |
+
+A 与 B 前 3 步 prompt token 完全一致（3290 / 3337 / 3403），证明两者起点相同；
+差异只在编排，不在模型。
+
+### 风险预警
+
+- `_stepLog` 会随步骤增长，仅保留最小字段，不写入模型上下文。
+- `buildRegistry` 每次角色启动重建 registry，成本为一次 Map 复制（微秒级）。
+
+---
+
+## §3.35 — NRF-WO-053-R5 P4：Developer 施工连续性（第二轮复用 Session）
+
+### 定义
+
+Developer 两轮施工必须是"同一个 Developer 继续工作"，不是两个互不相关的 Agent。
+Reviewer 保持独立认知。
+
+### 实现
+
+- `innerDev(goal, ctx, config, reuseSession)`：第二轮传入 `devFirst._session`，
+  在同一 Session 内续作 → 上一轮读过的源码、写过的文件都在历史里。
+- `config.allowPriorWrites`：第二轮把"首轮写入"计入连续施工证据。
+  否则 `anchorIdx` 只看当前任务 → 首轮写入不在范围内 → 误判未完成 → 空转至 FAILED
+  （实测：修复前 devSecond 14 步全 `text 0`，`no_progress(task_nudge_budget_exhausted)`）。
+- `buildDevSecondGoal()` 明确：若 Reviewer 无 actionable defect，**不要重新实施**，
+  只给最终交付摘要（实测：修复后 devSecond 1 步 COMPLETED）。
+
+### 测试证据
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| devSecond 状态 | FAILED（14 步） | COMPLETED（1 步） |
+| devSecond 文本 | 0 字符 | 1083 字符 |
+| finalReport | 3026 字符 | 4457 字符 |
+
+---
+
+## §3.36 — NRF-WO-053-R5 P7-P9：最强AI（AI Champion）竞赛层
+
+### 定义
+
+最强AI 是双 Agent 协作之上的**趣味激励层**：两个 AI 是合作伙伴，也是两位选手。
+友谊第一，竞赛第二。星星不是货币、不是权限、不是资源配额，不影响安全与验收标准。
+
+**唯一改星入口是真实裁决事件**。任务状态、报告长度、工具调用次数、模型自评
+一律不得换算成星星（已删除按 `task.state` 计算 `revDelta` 的错误做法，现恒为 `null`）。
+
+### 涉及模块
+
+| 模块 | 作用 |
+|---|---|
+| `core/competition.mjs` | 账本：create / load / applyVerdict / correctVerdict / championIntro / competitionFeedback |
+| `core/task.mjs` `runDualAgent({champion})` | 把游戏介绍作为一次性 goal 前置注入两个角色 |
+| `cli/main.mjs` `--champion` | CLI 侧创建/加载比赛并展示双方星数 |
+| `gui/server.mjs` `/api/champion*` | 查询 / 创建 / 裁决 |
+
+### 结算规则
+
+| 事件 | Developer | Reviewer |
+|---|---:|---:|
+| Reviewer 发现经确认的真实缺陷 | -1 | +1 |
+| Reviewer 错误指控（原实现正确） | +1 | -1 |
+| Developer 首次交付完整正确且经独立验收 | +1 | -1 |
+| 争议 / 证据不足 / 双方共同失误 | 0 | 0 |
+
+### 不可破坏的约定
+
+- 总量守恒：`dev + rev === 2 * initialStars`，每次写入前断言，失败即抛错。
+- 边界：`0 <= stars <= 2 * initialStars`；到边界仍可正常工作。
+- 幂等：同一 `verdictId` 只结算一次（防刷新/重试/恢复重复扣星）。
+- 更正：不覆盖历史，追加反向记录并标注 `corrects`。
+- 损坏：JSON 解析失败抛错，**不静默重置**（避免把真实比分洗成默认值）。
+- 不写入项目记忆 / AGENTS.md（游戏介绍只进当轮 goal）。
+
+### 测试证据（`.workbuddy/r5-competition-tests.mjs`，13/13 PASS）
+
+T09 初始 1000/5000 · T10 拒绝 <1000 · T11 缺陷 -1/+1 · T12 错误指控反向 ·
+T13 争议不变 · T14 更正保留历史 · T15 重复幂等 · T16 重启一致 ·
+附加：边界守恒（1200 次裁决 → 0/2000）· 比赛隔离 · 损坏抛错 · 介绍与反馈文本。
+
+### 注入真实性问题（`.workbuddy/r5-champion-e2e.mjs`）
+
+Spark 4B + 1.7B，25.3s：两个 Agent 的第一个 user 消息 / goal 均含游戏介绍与真实星数；
+三个角色全部 COMPLETED；独立验收 PASS（`avg([])===0`）；`AGENTS.md` 未被污染。
+
+---
+
+## §3.37 — NRF-WO-053-R5 P10：GUI / CLI 产品接线
+
+### GUI
+
+| 端点 | 作用 |
+|---|---|
+| `GET /api/champion` | 比分、裁决历史、规则表；不存在返回 `exists:false` |
+| `POST /api/champion/create` | 新建比赛（`initialStars >= 1000`，已存在不覆盖） |
+| `POST /api/champion/verdict` | 唯一改星入口（幂等，支持 `corrects`） |
+| `POST /api/dual-agent` | 接受 `champion` 标记，注入介绍并推送 SSE |
+
+界面：任务状态条下方新增"最强AI · AI Champion"比赛条（双方角色 / 模型 / 星数）；
+点击任意一方打开统一裁决面板（比分 + 守恒总分 + 6 个操作 + 裁决历史）；
+输入框工具栏新增模式开关（localStorage 记住选择）；双 Agent 的三部分联合报告
+直接渲染在聊天流中。沿用现有玻璃主题，中英文双语。
+
+### CLI
+
+`feather run "<任务>" --dual-agent [--champion] [--dual-model M] [--rev-model M]
+[--competition-id ID] [--initial-stars N]`
+
+输出包含：双方模型、`[champion]` 当前比分、双方真实 toolCount/maxSteps、
+finalReport 长度，并明确打印 "stars unchanged (only real verdicts move stars)"。
+
+### 测试证据
+
+- HTTP 契约（`.workbuddy/r5-gui-http.mjs`）：10/10 PASS。
+- 真实浏览器 CDP（`.workbuddy/r5-browser-cdp.mjs`，Chrome headless）：9/9 PASS。
+  T19-3 点击"Reviewer 正确" → 999/1001 → 998/1002（后端真实结算）；
+  T19-4 刷新后仍 998/1002；T19-5 更正 → 999/1001 且历史保留；
+  T20 关闭最强AI 后状态条隐藏、输入框可用（普通 Agent 不受影响）。
+  截图：`.workbuddy/r5-shots/01..06-*.png`。
+- CLI 真跑：`dev=qwen3.5:9b rev=qwen3.5:9b`、`Developer 1000 ★ vs Reviewer 1000 ★`、
+  `dev tools=14 maxSteps=40 | rev tools=3 maxSteps=40`、finalReport 1222 字符。
+
+### 风险预警
+
+- 历史账本中记录的模型身份可能是配置条目名（如 `ollama`）；显示层优先用当前真实模型 id。
+- 前端只渲染后端数值，不做任何积分计算与持久化。

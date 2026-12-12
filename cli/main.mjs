@@ -30,6 +30,9 @@ import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool, runDualAgent } from '../core/task.mjs';
+import {
+  createCompetition, loadCompetition, competitionExists, championIntro,
+} from '../core/competition.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
 import { resolveModelConfig } from '../runtime/model-config.mjs';
@@ -386,16 +389,44 @@ async function cmdRun(cfg, goal, opts, t) {
   process.on('SIGINT', onSigint);
   if (opts.dualAgent) {
     const devGoal = goal;
+    // 模型角色由用户指定；未指定时回退到当前活动模型（不硬编码任何模型名）
+    const dev0 = opts.dualModel || cfg.model;
+    const rev0 = opts.revModel || cfg.model;
     if (!opts.quiet) {
-      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${opts.dualModel ?? cfg.model} rev=${opts.revModel ?? cfg.model}\x1b[0m\n`);
+      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${dev0} rev=${rev0}\x1b[0m\n`);
     }
-    // 同模型独立 Session：模型复用 ≠ 上下文复用（仍可改变内部 tool registry）
-    const rev0 = (opts.revModel && opts.revModel !== 'base') ? opts.revModel : 'SparkLLM/Spark-X2.6-1.7B:q8_0';
+
+    // 最强AI 竞赛注入（--champion）：创建/加载比赛，注入游戏介绍与真实星数
+    let champion = null;
+    let comp = null;
+    if (opts.champion) {
+      const cid = opts.competitionId || `project-${path.basename(cfg.workspace?.root ?? process.cwd())}`;
+      try {
+        comp = competitionExists({ dataDir: cfg.dataDir, competitionId: cid })
+          ? loadCompetition({ dataDir: cfg.dataDir, competitionId: cid })
+          : createCompetition({
+            dataDir: cfg.dataDir, competitionId: cid,
+            projectId: path.basename(cfg.workspace?.root ?? ''),
+            initialStars: Number(opts.initialStars) >= 1000 ? Number(opts.initialStars) : 1000,
+            devModel: dev0, revModel: rev0,
+          });
+        champion = {
+          devIntro: championIntro({ role: 'developer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+          revIntro: championIntro({ role: 'reviewer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+        };
+        if (!opts.quiet) {
+          process.stdout.write(`\x1b[35m[champion] ${comp.competitionId}  Developer ${comp.dev.stars} ★  vs  Reviewer ${comp.rev.stars} ★\x1b[0m\n`);
+        }
+      } catch (e) {
+        process.stderr.write(`\x1b[31m[champion] ${e.message}\x1b[0m\n`);
+      }
+    }
+
     const r3Result = await runDualAgent({
       devGoal,
       devConfig: {
         ...buildRunConfig(cfg, workspace),
-        model: { baseURL: cfg.baseURL, model: opts.dualModel || cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
+        model: { baseURL: cfg.baseURL, model: dev0, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
         dataDir: cfg.dataDir,
       },
       revConfig: {
@@ -404,13 +435,18 @@ async function cmdRun(cfg, goal, opts, t) {
         dataDir: cfg.dataDir,
       },
       signal: ac.signal,
-      revTools: ['read_file', 'search_project'],
+      ...(champion ? { champion } : {}),
     });
-    if (r3Result.finalReport) {
-      process.stdout.write(`\n\x1b[33m[dual-agent] finalReport (${(r3Result.finalReport ?? '').length} chars)\x1b[0m\n`);
-    }
     if (!opts.quiet) {
-      process.stdout.write(`\n\x1b[33m[dual-agent] revDelta: ${JSON.stringify(r3Result.revDelta)}\x1b[0m\n`);
+      const d = r3Result._diag;
+      if (d) {
+        process.stdout.write(`\x1b[90m[dual-agent] dev tools=${d.dev.toolCount} maxSteps=${d.dev.maxSteps} | rev tools=${d.rev.toolCount} maxSteps=${d.rev.maxSteps}\x1b[0m\n`);
+      }
+      process.stdout.write(`\n\x1b[33m[dual-agent] finalReport (${(r3Result.finalReport ?? '').length} chars)\x1b[0m\n`);
+      process.stdout.write(`\x1b[90m[dual-agent] stars unchanged (only real verdicts move stars)\x1b[0m\n`);
+      if (comp) {
+        process.stdout.write(`\x1b[35m[champion] 赛后 ${comp.competitionId}: Developer ${comp.dev.stars} ★ / Reviewer ${comp.rev.stars} ★（裁决后才会变化）\x1b[0m\n`);
+      }
     }
     printSummary({ state: r3Result.devFirst?.state, stopReason: r3Result.devFirst?.stopReason }, session, t);
     process.off('SIGINT', onSigint);
@@ -625,7 +661,7 @@ async function main() {
   if (cmd === 'run') {
     const goal = args._.slice(1).join(' ').trim();
     if (!goal) { console.error(t('err.noGoal')); process.exit(2); }
-    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'] }, t);
+    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'], champion: !!args.champion, competitionId: args['competition-id'], initialStars: args['initial-stars'] }, t);
     process.exitCode = task.state === TaskState.COMPLETED ? 0 : 1;
   } else if (cmd === 'resume') {
     const id = args._[1];
