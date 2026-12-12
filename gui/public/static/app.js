@@ -3072,6 +3072,9 @@ function esc(s) {
    【与谁关联】gui/server.mjs 的 /api/champion*、/api/dual-agent；core/competition.mjs 账本。
    【不可破坏的约定】点星星只打开面板，不直接扣分；必须显式选择并确认才结算。
 */
+// 最近一次双 Agent 任务的材料，供"委托调度 AI 裁决"使用
+let lastDual = { goal: '', revReport: '', devReport: '', repairStatus: '' };
+
 const champion = {
   enabled: false,
   competitionId: '',
@@ -3330,6 +3333,16 @@ async function runChampionTask(message) {
       }
     }
 
+    // 保存裁决材料（原文，不改写）
+    if (finalPayload) {
+      lastDual = {
+        goal: message || '',
+        revReport: String(finalPayload.revResult?.result || ''),
+        devReport: String(finalPayload.devSecond?.result || ''),
+        repairStatus: finalPayload.repair?.status || '',
+      };
+    }
+
     // 渲染三部分联合报告（P1 交付 / P2 审核处理 / P3 Reviewer 原文）
     if (finalPayload) {
       const wrap = document.createElement('div');
@@ -3390,7 +3403,26 @@ function renderChampModels() {
       champion.devModel = ds.value;
       try { localStorage.setItem('feather-champ-dev-model', ds.value); } catch { /* ignore */ }
       renderChampionBar();
-      loadChampionState().then(renderChampionBar);
+      const arbBtn = champEl('champ-arbitrate');
+  if (arbBtn) arbBtn.addEventListener('click', requestArbitration);
+  const arbClose = champEl('champ-arbiter-close');
+  if (arbClose) arbClose.addEventListener('click', () => { const b = champEl('champ-arbiter-box'); if (b) b.hidden = true; });
+  const arbAdopt = champEl('champ-arbiter-adopt');
+  if (arbAdopt) {
+    arbAdopt.addEventListener('click', async () => {
+      if (!lastArbitration?.ok || !lastArbitration?.suggestedKind) return;
+      await submitChampVerdict(lastArbitration.suggestedKind, {
+        reason: 'scheduler-ai: ' + (lastArbitration.reason || ''),
+      });
+      const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
+    });
+  }
+  const arbIgnore = champEl('champ-arbiter-ignore');
+  if (arbIgnore) arbIgnore.addEventListener('click', () => {
+    const b = champEl('champ-arbiter-box'); if (b) b.hidden = true;
+  });
+
+  loadChampionState().then(renderChampionBar);
     });
   }
   if (!rs.dataset.bound) {
@@ -3401,6 +3433,59 @@ function renderChampModels() {
       renderChampionBar();
       loadChampionState().then(renderChampionBar);
     });
+  }
+}
+
+let lastArbitration = null;
+
+/**
+ * requestArbitration — 委托调度 AI 独立裁决（不自动改星）
+ * 只把工程材料送过去：不给任何一方星数，避免排名影响判断。
+ */
+async function requestArbitration() {
+  const box = champEl('champ-arbiter-box');
+  const bodyEl = champEl('champ-arbiter-body');
+  if (box) box.hidden = false;
+  if (bodyEl) bodyEl.textContent = '调度 AI 正在独立调查…（只读源码，不参与比赛）';
+
+  const payload = {
+    competitionId: champion.competitionId,
+    requirement: lastDual.goal || '',
+    reviewerClaim: lastDual.revReport || '',
+    developerRebuttal: lastDual.devReport || '',
+    testEvidence: lastDual.repairStatus ? ('repair status: ' + lastDual.repairStatus) : '',
+    filesHint: 'inspect the workspace source files related to the requirement',
+  };
+  try {
+    const r = await fetch('/api/champion/arbitrate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    lastArbitration = d;
+    if (!bodyEl) return;
+    if (d.ok && d.verdict) {
+      const lines = [
+        '结论：' + d.verdict,
+        '依据：' + (d.reason || '(none)'),
+      ];
+      if (d.evidence) lines.push('证据：' + d.evidence);
+      lines.push('');
+      lines.push('（未自动结算，需你确认后才改变星数）');
+      bodyEl.textContent = lines.join('\n');
+      const adopt = champEl('champ-arbiter-adopt');
+      if (adopt) adopt.hidden = false;
+    } else {
+      const msg = ['调度 AI 未给出有效结论，保持待裁决状态。'];
+      if (d.message) msg.push('原因：' + d.message);
+      bodyEl.textContent = msg.join('\n');
+      const adopt = champEl('champ-arbiter-adopt');
+      if (adopt) adopt.hidden = true;
+    }
+  } catch (e) {
+    if (bodyEl) bodyEl.textContent = '裁决请求失败：' + (e.message || e);
+    lastArbitration = null;
   }
 }
 

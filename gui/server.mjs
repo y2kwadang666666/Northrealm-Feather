@@ -29,6 +29,7 @@ import {
   createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
   championIntro, VERDICT_RULES,
 } from '../core/competition.mjs';
+import { runArbitration, verdictToKind, ARBITER_VERDICTS } from '../core/arbitration.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { registerDocumentTools } from '../tools/document.mjs';
@@ -318,6 +319,59 @@ const server = http.createServer(async (req, res) => {
         });
       } catch (e) {
         json(res, 400, { error: 'verdict_failed', message: e.message });
+      }
+      return;
+    }
+
+    // POST /api/champion/arbitrate → 委托调度 AI 独立裁决（不自动结算）
+    // 只返回结论，用户确认后再调 /api/champion/verdict 才改星。
+    if (pathname === '/api/champion/arbitrate' && req.method === 'POST') {
+      const body = await readBody(req);
+      const competitionId = body.competitionId || defaultCompetitionId();
+      if (!body.reviewerClaim && !body.developerRebuttal) {
+        json(res, 400, { error: 'need_material', message: 'reviewerClaim or developerRebuttal required' });
+        return;
+      }
+      try {
+        // 裁决模型：优先用户指定，其次当前活动模型（不擅自调用未授权云端）
+        const wantModel = body.model || config.model;
+        const arb = await runArbitration({
+          dataDir: DATA_DIR,
+          workspace: createWorkspaceGuard(WORKSPACE),
+          model: {
+            baseURL: config.baseURL,
+            model: wantModel,
+            contextWindow: config.contextWindow,
+            maxOutputTokens: config.maxOutputTokens,
+            provider: config.provider,
+          },
+          requirement: body.requirement || '',
+          reviewerClaim: body.reviewerClaim || '',
+          developerRebuttal: body.developerRebuttal || '',
+          testEvidence: body.testEvidence || '',
+          filesHint: body.filesHint || '',
+          maxSteps: Number(body.maxSteps) > 0 ? Number(body.maxSteps) : 6,
+        });
+        json(res, 200, {
+          ok: arb.ok,
+          verdict: arb.verdict,
+          reason: arb.reason,
+          evidence: arb.evidence,
+          suggestedKind: arb.verdict ? verdictToKind(arb.verdict) : null,
+          allowed: ARBITER_VERDICTS,
+          // 未采纳前不改星；用户需显式确认
+          settled: false,
+          sessionId: arb.sessionId,
+          usage: arb.usage,
+          rawHead: (arb.raw || '').slice(0, 1200),
+          competitionId,
+        });
+      } catch (e) {
+        // 裁决模型不可用/无有效结论：保持待裁决，不静默改星
+        json(res, 200, {
+          ok: false, verdict: null, settled: false, competitionId,
+          error: 'arbitration_failed', message: e.message,
+        });
       }
       return;
     }

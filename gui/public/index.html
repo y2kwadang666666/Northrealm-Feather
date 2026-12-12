@@ -162,6 +162,18 @@
           <button type="button" class="champ-btn" data-verdict="insufficient-evidence" data-side="both">证据不足</button>
           <button type="button" class="champ-btn champ-btn-ghost" data-verdict="dispute" data-side="both">暂不裁决</button>
           <button type="button" class="champ-btn champ-btn-ghost" id="champ-correct">更正上一条裁决</button>
+          <button type="button" class="champ-btn champ-btn-ai" id="champ-arbitrate">委托调度 AI 裁决</button>
+        </div>
+        <div id="champ-arbiter-box" class="champ-arbiter-box" hidden>
+          <div class="champ-arbiter-head">
+            <span id="champ-arbiter-title">调度 AI 裁决依据</span>
+            <button type="button" class="champ-x" id="champ-arbiter-close" aria-label="关闭">×</button>
+          </div>
+          <div id="champ-arbiter-body" class="champ-arbiter-body"></div>
+          <div class="champ-arbiter-actions">
+            <button type="button" class="champ-btn champ-btn-dev" id="champ-arbiter-adopt">采纳并结算</button>
+            <button type="button" class="champ-btn champ-btn-ghost" id="champ-arbiter-ignore">不采纳（保持待裁决）</button>
+          </div>
         </div>
         <div class="champ-modal-history">
           <div class="champ-hist-title">裁决历史</div>

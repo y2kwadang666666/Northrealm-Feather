@@ -2655,3 +2655,40 @@ body.resizing *::after { transition: none !important; }
   color: var(--text);
   font-size: 12.5px;
 }
+
+.champ-btn-ai {
+  grid-column: 1 / -1;
+  border-color: color-mix(in srgb, var(--blue) 42%, var(--hairline));
+  color: var(--blue);
+}
+.champ-arbiter-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--glass-card);
+  border: 1px solid var(--hairline);
+}
+.champ-arbiter-box[hidden] { display: none; }
+.champ-arbiter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--blue);
+  margin-bottom: 6px;
+}
+.champ-arbiter-body {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+}
+.champ-arbiter-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
