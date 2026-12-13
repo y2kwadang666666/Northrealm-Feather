@@ -327,8 +327,54 @@ export async function chatStream({
   if (!isSSE && !isOllama) {
     let rawBody = '';
     try { rawBody = await res.text(); } catch { /* 读取失败按协议错误处理 */ }
+
+    // 【WO-059 P02.1】主动请求非流式（streaming:false，如 capabilities.streaming=false 的验收脚本）
+    // 时，服务端返回 application/json 是**合法约定**，必须解析，不能当作协议违规。
+    // 此前的实现只有 SSE 解析路径，非流式响应会被逐行当 SSE 解析 → content 为空，
+    // 上层误以为"模型没说话"。这里补全这条真实存在的路径。
+    if (!streaming) {
+      let parsed;
+      try { parsed = JSON.parse(rawBody); }
+      catch {
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+          `非流式响应不是合法 JSON（${ctype || 'unknown'}）：${rawBody.slice(0, 200)}`);
+      }
+      if (parsed?.error) {
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+          `非流式响应返回错误对象：${String(parsed.error.message ?? parsed.error).slice(0, 200)}`);
+      }
+      const choice = parsed?.choices?.[0] ?? {};
+      const msg = choice.message ?? {};
+      const ncContent = typeof msg.content === 'string' ? msg.content : '';
+      const ncReasoning = String(msg.reasoning_content ?? msg.reasoning ?? '');
+      const ncToolCalls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : []).map((tc, i) => {
+        const raw = tc?.function?.arguments;
+        const rawStr = typeof raw === 'string' ? raw : JSON.stringify(raw ?? {});
+        let args = {};
+        let complete = true;
+        try { args = rawStr.trim() ? JSON.parse(rawStr) : {}; } catch { complete = false; }
+        const name = tc?.function?.name ?? '';
+        if (!name) complete = false;
+        return { id: tc?.id ?? `call_nc_${i}`, name: name || 'unknown', arguments: args, rawArguments: rawStr, complete };
+      });
+      if (ncContent) onDelta?.({ type: 'text', delta: ncContent });
+      return {
+        content: ncContent,
+        reasoning: ncReasoning,
+        toolCalls: ncToolCalls,
+        finishReason: choice.finish_reason ?? 'stop',
+        usage: parsed?.usage
+          ? { ...parsed.usage, source: TokenSource.MEASURED }
+          : { source: TokenSource.UNAVAILABLE },
+        ttftMs: null,
+        durationMs: Math.round(performance.now() - started),
+        streamed: false,
+        badFrames: 0,
+      };
+    }
+
     throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
-      `期望流式响应(text/event-stream)，实际 ${ctype || 'unknown'}；响应体前 200 字符：${rawBody.slice(0, 200)}`);
+      `请求了流式响应但服务端返回 ${ctype || 'unknown'}；响应体前 200 字符：${rawBody.slice(0, 200)}`);
   }
 
   // Ollama 原生协议路径
@@ -500,21 +546,10 @@ export async function chatStream({
     }
     // If tool calls arrived but none from done frame, rely on parse
     // If no tool calls at all and no content, return what we have
-    if (toolCalls.some((tc) => !tc.complete)) {
-      // Reject incomplete tool calls: they should not be executed
-      return {
-        content,
-        reasoning,
-        toolCalls: [],
-        finishReason: 'stop',
-        usage: usage ?? { source: TokenSource.UNAVAILABLE },
-        ttftMs,
-        durationMs: Math.round(performance.now() - started),
-        streamed: true,
-        badFrames,
-      };
-    }
-
+    // 【WO-059 P02.2】工具参数不完整时，保留 complete=false 的调用交给 Registry 拒绝，
+    // 而不是丢弃后返回空 toolCalls + finishReason:'stop'。
+    // 旧写法会让上层看到"模型正常结束且没有调用工具"，与 OpenAI SSE 路径语义不一致；
+    // 保留标记后，Registry.execute 会以 MODEL_INCOMPLETE_TOOL_CALL 拒绝，不产生任何副作用。
     return {
       content,
       reasoning,
@@ -538,6 +573,60 @@ export async function chatStream({
   let usage = null;
   let badFrames = 0;
   const acc = new Map(); // index → { id, name, args }
+  // 【WO-059 P02.1】流结束语义必须被显式记录。
+  // 旧实现 `if (payload === '[DONE]') continue;` 只是跳过：既不知道是否收到终止帧，
+  // 也不区分"服务端正常收尾"与"连接提前 EOF"。调用方因此无法判断内容是否完整。
+  let sawDone = false;          // 收到 [DONE]
+  let sawFinishReason = false;  // 收到 finish_reason
+
+  const handleData = (payload) => {
+    if (payload === '[DONE]') { sawDone = true; return; }
+
+    let chunk;
+    try { chunk = JSON.parse(payload); }
+    catch { badFrames += 1; return; }
+
+    if (chunk.usage) usage = chunk.usage;
+
+    // 流中途返回错误对象（HTTP 200 + {"error":...}）
+    if (chunk.error) {
+      throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+        `模型流中返回错误对象：${String(chunk.error.message ?? chunk.error).slice(0, 200)}`);
+    }
+
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+
+    const d = choice.delta ?? {};
+
+    if (typeof d.content === 'string' && d.content.length) {
+      content += d.content;
+      onDelta?.({ type: 'text', delta: d.content });
+    }
+    // 厂商扩展：思考内容（不混入正文）
+    const rc = d.reasoning_content ?? d.reasoning;
+    if (typeof rc === 'string' && rc.length) {
+      reasoning += rc;
+      onDelta?.({ type: 'reasoning', delta: rc });
+    }
+
+    if (Array.isArray(d.tool_calls)) {
+      for (const tc of d.tool_calls) {
+        const idx = tc.index ?? 0;
+        const cur = acc.get(idx) ?? { id: undefined, name: undefined, args: '' };
+        if (tc.id) cur.id = tc.id;
+        if (tc.function?.name) cur.name = (cur.name ?? '') + tc.function.name;
+        if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
+        acc.set(idx, cur);
+        onDelta?.({ type: 'tool_delta', index: idx, name: tc.function?.name });
+      }
+    }
+
+    if (choice.finish_reason) {
+      finishReason = choice.finish_reason;
+      sawFinishReason = true;
+    }
+  };
 
   try {
     while (true) {
@@ -553,46 +642,17 @@ export async function chatStream({
         const line = rawLine.trim();
         if (!line || line.startsWith(':') || line.startsWith('event:')) continue;
         if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') continue;
-
-        let chunk;
-        try { chunk = JSON.parse(payload); }
-        catch { badFrames += 1; continue; }
-
-        if (chunk.usage) usage = chunk.usage;
-
-        const choice = chunk.choices?.[0];
-        if (!choice) continue;
-
-        const d = choice.delta ?? {};
-
-        if (typeof d.content === 'string' && d.content.length) {
-          content += d.content;
-          onDelta?.({ type: 'text', delta: d.content });
-        }
- // 厂商扩展：思考内容（不混入正文）
-        const rc = d.reasoning_content ?? d.reasoning;
-        if (typeof rc === 'string' && rc.length) {
-          reasoning += rc;
-          onDelta?.({ type: 'reasoning', delta: rc });
-        }
-
-        if (Array.isArray(d.tool_calls)) {
-          for (const tc of d.tool_calls) {
-            const idx = tc.index ?? 0;
-            const cur = acc.get(idx) ?? { id: undefined, name: undefined, args: '' };
-            if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.name = (cur.name ?? '') + tc.function.name;
-            if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
-            acc.set(idx, cur);
-            onDelta?.({ type: 'tool_delta', index: idx, name: tc.function?.name });
-          }
-        }
-
-        if (choice.finish_reason) finishReason = choice.finish_reason;
+        handleData(line.slice(5).trim());
       }
     }
+    // 【WO-059 P02.1】最后一帧可能没有换行符，残留在 buf 里。
+    // 旧实现直接丢弃，等于把最后一小段正文或最后一个工具调用的参数截断。
+    if (buf.trim()) {
+      const line = buf.trim();
+      if (line.startsWith('data:')) handleData(line.slice(5).trim());
+      buf = '';
+    }
+
   } catch (e) {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', onExternalAbort);
@@ -605,6 +665,16 @@ export async function chatStream({
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  // 【WO-059 P02.1】结束原因必须明确。
+  // 保护两种合法约定：收到 finish_reason，或收到 [DONE]（部分后端只发其一）。
+  // 两者都没有 = 结束未知（连接提前 EOF / 代理截断），不得把已累积的部分内容当完整结果。
+  if (!sawDone && !sawFinishReason) {
+    const gotSomething = content.length > 0 || acc.size > 0;
+    throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, gotSomething
+      ? `流结束原因未知（未收到 finish_reason 或 [DONE]），已收到 ${content.length} 字符 / ${acc.size} 个工具调用，不能作为完整结果`
+      : '流在未收到 finish_reason 或 [DONE] 的情况下结束，且没有任何内容');
   }
 
  //  工具调用收敛
