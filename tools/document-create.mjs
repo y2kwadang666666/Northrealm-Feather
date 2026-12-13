@@ -1,6 +1,6 @@
 /**
  * 【做什么】统一文档创作工具：create_document — 生成专业 Word/Excel/PowerPoint/Markdown/HTML 文件。
- * 【为什么存在】WO-040-R1：用户需要灵羽从"能读文件"升级为"能制作专业文件"。
+ * 【为什么存在】：用户需要灵羽从"能读文件"升级为"能制作专业文件"。
  * 现有 read_document 只负责解析，write_file 只能写纯文本，无法生成合法 OOXML 二进制。
  * 【如何实现】
  * - 按目标格式分发到对应生成器
@@ -454,13 +454,13 @@ function normalizeWorksheetName(name) {
 /**
  * 在 exceljs 生成的工作簿 ZIP 上补充原生图表 part，使图表成为 Excel 可编辑图表。
  * 【做什么】为每个图表规格写入：
- *   - xl/charts/chartN.xml（DrawingML 图表定义：barChart/lineChart/pieChart + 数据引用）
- *   - xl/drawings/drawingN.xml（twoCellAnchor 锚定，graphicFrame 引用 chartN）
- *   - xl/worksheets/sheetK.xml 追加 <drawing r:id="rIdX"/>（工作表 → drawing 关系）
- *   - xl/worksheets/_rels/sheetK.xml.rels（drawing 关系）
- *   - xl/drawings/_rels/drawingN.xml.rels（drawing → chart 关系）
- *   - xl/_rels/workbook.xml.rels（如有需要追加 chart 关系，此处仅 drawing 已足够）
- *   - [Content_Types].xml 追加 chart/drawing 的 Override
+ * - xl/charts/chartN.xml（DrawingML 图表定义：barChart/lineChart/pieChart + 数据引用）
+ * - xl/drawings/drawingN.xml（twoCellAnchor 锚定，graphicFrame 引用 chartN）
+ * - xl/worksheets/sheetK.xml 追加 <drawing r:id="rIdX"/>（工作表 → drawing 关系）
+ * - xl/worksheets/_rels/sheetK.xml.rels（drawing 关系）
+ * - xl/drawings/_rels/drawingN.xml.rels（drawing → chart 关系）
+ * - xl/_rels/workbook.xml.rels（如有需要追加 chart 关系，此处仅 drawing 已足够）
+ * - [Content_Types].xml 追加 chart/drawing 的 Override
  * 【为什么存在】exceljs 4.4.0 无图表 API（addChart/addCharts 均 undefined），
  * 但 OOXML 图表是标准 part，可在 ZIP 层安全补充，得到真正可编辑的 Excel 图表。
  * 【如何实现】解析现有 ZIP → 注入新 part → 用 zipToBuffer 重建。
@@ -567,8 +567,8 @@ function postProcessNativeCharts(buf, charts) {
       : `xl/worksheets/sheet${sheetNum}.xml`;
 
     // 1) drawing part：一份 <?xml?> 声明 + 一个 <xdr:wsDr> 根 + 多个 <xdr:twoCellAnchor> 片段 + 一个闭合。
-    //    [R11 修复] 原 buildDrawingXml 返回完整独立文档被这里再包一层 wsDr 后拼接 → 非法 XML（重复声明/嵌套根）。
-    //    现 buildDrawingAnchorXml 只返回 <xdr:twoCellAnchor> 片段，由本处统一组装成合法 XML。
+    // [R11 修复] 原 buildDrawingXml 返回完整独立文档被这里再包一层 wsDr 后拼接 → 非法 XML（重复声明/嵌套根）。
+    // 现 buildDrawingAnchorXml 只返回 <xdr:twoCellAnchor> 片段，由本处统一组装成合法 XML。
     const frames = entry.charts.map(({ ch, drawRId }) => buildDrawingAnchorXml(ch, drawRId, XDR_NS, A_NS, R_NS)).join('');
     const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
       `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
@@ -616,9 +616,9 @@ function postProcessNativeCharts(buf, charts) {
     let ct = (zip.get(ctPath) || Buffer.from(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)).toString('utf8');
     // 【R12 修复】drawing part 的 ContentType 必须用 OOXML 标准值 ...drawing+xml（spreadsheetDrawing）。
-    //   原实现误用 ...drawingml+xml（那是 WordprocessingML 图形用的类型）。Excel 16 校验 [Content_Types].xml
-    //   时发现 drawing part 类型非法 → 拒绝整个绘图部件（"已删除的部件：绘图形状"）。
-    //   chart part 用 ...drawingml.chart+xml 是正确的（与 Excel 原生一致），保持不变。
+    // 原实现误用 ...drawingml+xml（那是 WordprocessingML 图形用的类型）。Excel 16 校验 [Content_Types].xml
+    // 时发现 drawing part 类型非法 → 拒绝整个绘图部件（"已删除的部件：绘图形状"）。
+    // chart part 用 ...drawingml.chart+xml 是正确的（与 Excel 原生一致），保持不变。
     const drawOv = `<Override PartName="/xl/drawings/drawing${sheetNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`;
     if (!ct.includes(drawOv)) ct = ct.replace(/<\/Types>$/, `${drawOv}</Types>`);
     for (const { chartIdx: ci } of entry.charts) {
@@ -706,7 +706,7 @@ function buildChartXml(ch, catRef, seriesRefs, C_NS, A_NS) {
 /**
  * 生成单个图表锚点片段（<xdr:twoCellAnchor>...</xdr:twoCellAnchor>），graphicFrame 引用图表。
  * 【R11 修复】原 buildDrawingXml 返回完整独立文档（<?xml?> 声明 + <xdr:wsDr> 根元素），
- * 被 postProcessNativeCharts 外层再包一层 wsDr 后 .join() 拼接 → 重复 XML 声明 + 嵌套根元素，
+ * 被 postProcessNativeCharts 外层再包一层 wsDr 后 .join 拼接 → 重复 XML 声明 + 嵌套根元素，
  * 产生非法 XML（Excel 弹"内容损坏修复"框，openpyxl/lxml 严格解析拒绝）。
  * 现拆分为两层：本函数只返回锚点片段（无声明/无根元素），由 postProcessNativeCharts 统一组装
  * 一份声明 + 一个 <xdr:wsDr> 根 + 多个 anchor + 一个闭合，构成合法 XML。
@@ -719,19 +719,19 @@ function buildDrawingAnchorXml(ch, chartRelId, XDR_NS, A_NS, R_NS) {
   const fromCol = ch.anchorCol;
   const fromRow = ch.anchorRow;
   // 【R12 修复】to 锚点必须严格大于 from 锚点（toCol>fromCol 且 toRow>fromRow）。
-  //   原实现 `Math.min(fromCol + width, 10)` 当 fromCol≥10 时（如第 3 个图 col:12）
-  //   会算出 toCol=10 < fromCol=12 → 反向锚点。Excel 16 严格校验 twoCellAnchor 要求
-  //   to 在 from 的右下方，反向即判"内容损坏"弹修复框并删除绘图部件。
-  //   修复：去掉 10/30 的绝对上界钳制，改为从 from 起按尺寸推算跨度，仅保证 to>from。
+  // 原实现 `Math.min(fromCol + width, 10)` 当 fromCol≥10 时（如第 3 个图 col:12）
+  // 会算出 toCol=10 < fromCol=12 → 反向锚点。Excel 16 严格校验 twoCellAnchor 要求
+  // to 在 from 的右下方，反向即判"内容损坏"弹修复框并删除绘图部件。
+  // 修复：去掉 10/30 的绝对上界钳制，改为从 from 起按尺寸推算跨度，仅保证 to>from。
   const toCol = fromCol + Math.max(1, Math.ceil(colPx / 84.5));
   const toRow = fromRow + Math.max(1, Math.ceil(rowPx / 20));
   // 【R12 修复】对齐 Excel 原生 drawing 结构（金标准：openpyxl 生成、Excel 16 接受、不弹修复框）。
-  //   两处关键差异导致 Excel 拒绝"绘图形状"（openpyxl/lxml 不校验这些细节，能加载）：
-  //   1) twoCellAnchor 下 <xdr:xfrm> 必须是空的 <xdr:xfrm/>（位置/范围由 from/to 决定）。
-  //      原实现塞入 <a:off x=0 y=0/><a:ext cx=0 cy=0/>——Excel 将其判为非法绘图形状并删除。
-  //   2) <a:graphic> 必须显式声明 xmlns:a（drawingml main 命名空间）。
-  //      原实现依赖外层 <xdr:wsDr> 继承 a 前缀，但 Excel 严格解析 graphicFrame 内部时要求显式声明。
-  //   锚点位置算法（colPx/rowPx → from/to 行列）保持不变，只修正 xfrm 与命名空间声明。
+  // 两处关键差异导致 Excel 拒绝"绘图形状"（openpyxl/lxml 不校验这些细节，能加载）：
+  // 1) twoCellAnchor 下 <xdr:xfrm> 必须是空的 <xdr:xfrm/>（位置/范围由 from/to 决定）。
+  // 原实现塞入 <a:off x=0 y=0/><a:ext cx=0 cy=0/>——Excel 将其判为非法绘图形状并删除。
+  // 2) <a:graphic> 必须显式声明 xmlns:a（drawingml main 命名空间）。
+  // 原实现依赖外层 <xdr:wsDr> 继承 a 前缀，但 Excel 严格解析 graphicFrame 内部时要求显式声明。
+  // 锚点位置算法（colPx/rowPx → from/to 行列）保持不变，只修正 xfrm 与命名空间声明。
   // 只返回 <xdr:twoCellAnchor> 片段——命名空间由外层 <xdr:wsDr> 统一声明（xdr/a/r/c），
   // 片段内不再重复声明，也不再带 <?xml?> / <xdr:wsDr> 根。
   return `
@@ -1257,7 +1257,7 @@ function colToNum(col) {
  * 1. 对每个 source 文件按扩展名选择解析器（read_document 或 parseMarkdownToSpec）
  * 2. 将解析结果映射到统一的 spec 结构（title/sections/tables/images）
  * 3. 合并策略：MD 提供文本结构，XLSX 提供数据表格，PDF 提供补充文本，
- *    图片作为独立附件插入对应章节
+ * 图片作为独立附件插入对应章节
  * 4. 冲突检测：如果多个源文件的标题/主题不一致，在报告头部标注来源
  * 【与谁关联】read_document (tools/document.mjs)、parseMarkdownToSpec、
  * pdfToWordSpec、generateDocx/generateXlsx
@@ -1549,9 +1549,9 @@ export async function modifyWordDoc(args, ctx) {
       // 必须同样转义后才能在 XML 中匹配到 / 写回合法 XML。
       // 用 lastIndexOf 定位（不走 RegExp，避免 escapeRegExp 把 &amp; 中的 &
       // 转义成 \& 损坏正则模式，也避免用户文本的正则元字符被误当模式）：
-      //   1. 找到转义搜索词在 XML 中的位置；
-      //   2. 向前回退到最近的 <w:t...> 开标签，确认搜索词整体位于该 w:t 内；
-      //   3. 仅当开标签...搜索词...</w:t> 完整匹配时才替换。
+      // 1. 找到转义搜索词在 XML 中的位置；
+      // 2. 向前回退到最近的 <w:t...> 开标签，确认搜索词整体位于该 w:t 内；
+      // 3. 仅当开标签...搜索词...</w:t> 完整匹配时才替换。
       const findPart = escapeXml(searchText);
       const repPart = escapeXml(replaceText);
       let idx = xml.indexOf(findPart);

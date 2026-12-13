@@ -1,7 +1,7 @@
 /**
  * 【做什么】轻量 HTTP/HTTPS 访问工具：让模型能直接访问已知 URL 获取文本/JSON 内容，
  * 而不用绕道 execute_command + curl 解析原始输出。
- * 【为什么存在】NRF-WO-037 第四阶段：低成本联网能力。模型做开发时需要查阅
+ * 【为什么存在】 第四阶段：低成本联网能力。模型做开发时需要查阅
  * 文档、API 参考、远程文件等内容。Node 22 内置模块（http/https/net/tls）已足够，
  * 不需要第三方网络框架。
  * 【如何实现】
@@ -10,17 +10,17 @@
  * - 响应大小限制：默认 1MB，超出截断并标记 truncated。
  * - 重定向限制：手动跟随（最多 5 次），每次跳转前检查目标地址安全边界。
  * - 代理支持（后台配置可配）：
- *   ① HTTP/HTTPS 代理：通过 Proxy-Authorization + CONNECT 隧道（https 走 CONNECT）。
- *   ② SOCKS5 代理：通过 node:net + node:tls 手动实现 SOCKS5 握手 + TLS 隧道。
- *   配置来源（优先级）：FEATHER_PROXY 环境变量 > config/feather.json proxy 字段。
- *   格式：http://host:port、https://host:port、socks5://host:port
- *   认证：http://user:pass@host:port、socks5://user:pass@host:port
+ * ① HTTP/HTTPS 代理：通过 Proxy-Authorization + CONNECT 隧道（https 走 CONNECT）。
+ * ② SOCKS5 代理：通过 node:net + node:tls 手动实现 SOCKS5 握手 + TLS 隧道。
+ * 配置来源（优先级）：FEATHER_PROXY 环境变量 > config/feather.json proxy 字段。
+ * 格式：http://host:port、https://host:port、socks5://host:port
+ * 认证：http://user:pass@host:port、socks5://user:pass@host:port
  * - 安全边界：阻止访问云元数据地址（169.254.169.254）、阻止重定向到私有地址。
- *   localhost/内网地址允许（本地单用户软件，用户可访问自己的本地服务）。
+ * localhost/内网地址允许（本地单用户软件，用户可访问自己的本地服务）。
  * - 凭据脱敏：URL 中的 user:pass@ 不输出到错误信息。
  * - 网络不可用时返回结构化错误，不影响本地任务。
  * 【与谁关联】注册进 tools/registry（builtin 工具），与 fs/terminal/memory 同级。
- *   代理配置从 config/feather.json 的 proxy 字段读取（runtime/model-config 已加载）。
+ * 代理配置从 config/feather.json 的 proxy 字段读取（runtime/model-config 已加载）。
  * 【不可破坏的约定】
  * - 只读（GET/HEAD），不提供 POST/PUT/DELETE（避免误操作远程资源）。
  * - 不执行响应中的 JavaScript（纯文本/JSON 解析，不是浏览器）。
@@ -45,9 +45,9 @@ const MAX_REDIRECTS = 5;
  * 【做什么】解析代理配置。
  * 【配置来源】FEATHER_PROXY 环境变量 > config/feather.json proxy 字段。
  * 【格式】http://host:port / https://host:port / socks5://host:port
- *   认证：scheme://user:pass@host:port
+ * 认证：scheme://user:pass@host:port
  * 【出参】{ type: 'http'|'https'|'socks5', host, port, username?, password?, enabled: true }
- *   或 null（未配置代理）。
+ * 或 null（未配置代理）。
  * @param {object} configObj - 已加载的 config JSON（feather.json 解析结果）
  * @returns {object|null}
  */
@@ -536,8 +536,8 @@ export function createHttpGetTool(options = {}) {
      * 【做什么】执行 HTTP GET/HEAD 请求，返回结构化结果。
      * 【代理】从 FEATHER_PROXY 环境变量或 config proxy 字段读取代理配置。
      * 【安全】手动跟随重定向（最多 5 次），每次检查目标地址。
-     *   云元数据地址阻止；localhost/内网允许（单用户本地软件）。
-     *   URL 中的凭据在错误信息中脱敏。
+     * 云元数据地址阻止；localhost/内网允许（单用户本地软件）。
+     * URL 中的凭据在错误信息中脱敏。
      */
     async handler(args, ctx) {
       const rawUrl = String(args?.url ?? '').trim();

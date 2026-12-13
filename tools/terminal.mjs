@@ -1,6 +1,6 @@
 /**
  * 【做什么】终端工具：execute_command。真实执行命令并返回退出码/输出/耗时/超时/取消状态。
- * 【为什么存在】P4.4 要求真实命令执行，且必须能判定超时、取消与残留进程。
+ * 【为什么存在】要求真实命令执行，且必须能判定超时、取消与残留进程。
  * 【如何实现】
  * - child_process.spawn(shell:true)，cwd 经 workspace.resolve（越界即 PATH_DENIED）。
  * - 超时：先 SIGTERM，Windows 用 taskkill /T /F 杀**进程树**（只 kill 父进程会留下孤儿）。
@@ -27,9 +27,9 @@ const DEFAULT_TIMEOUT = 60000;
 const MAX_CAPTURE = 512 * 1024; // 单流最多捕获，超出截断
 
 /**
- * §NRF-WO-038-R1 【做什么】执行前拦截工作区文件删除命令。
+ * 【做什么】执行前拦截工作区文件删除命令。
  * 【设计】对常见直接删除命令，在执行前阻止并返回结构化引导，
- *   引导模型使用 delete_file 工具（移入回收站，可恢复）。
+ * 引导模型使用 delete_file 工具（移入回收站，可恢复）。
  * 【允许通过（不拦截）】
  * - git clean -n：只读预览，不实际删除
  * - git rm --cached：仅从索引移除，不删除工作区文件
@@ -46,7 +46,7 @@ const MAX_CAPTURE = 512 * 1024; // 单流最多捕获，超出截断
  * | git rm (实际删除) | 阻止 |
  * | git rm --cached (仅索引) | 允许 |
  * 【安全边界声明】这是字符串层的最小拦截，不是 OS 级沙箱。
- *   脚本内部 fs.unlink()/shutil.rmtree() 等属于当前执行环境接受的有限安全边界。
+ * 脚本内部 fs.unlink/shutil.rmtree 等属于当前执行环境接受的有限安全边界。
  *
  * @param {string} command
  * @param {string} workspaceRoot - 工作空间根目录
@@ -62,9 +62,9 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
 
   /**
    * 【做什么】从命令字符串中提取所有候选路径（引号内 + 裸词），
-   *   过滤掉环境变量/重定向/系统路径/通配符，返回在工作区内且存在的绝对路径。
+   * 过滤掉环境变量/重定向/系统路径/通配符，返回在工作区内且存在的绝对路径。
    * 【为什么】旧版只取第一个 \S+，导致 `rm -rf "my project"` 只匹配到引号字符。
-   *   新版遍历所有候选路径，任一命中工作区即拦截。
+   * 新版遍历所有候选路径，任一命中工作区即拦截。
    */
   function extractWorkspacePaths() {
     const found = [];
@@ -88,7 +88,7 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
       if (!abs.startsWith(realRoot + path.sep) && abs !== realRoot) continue;
       // 跳过真正的系统路径（/usr/, /etc/, /boot/ 等 Unix 系统目录）
       // 注意：不跳过 Windows 盘符路径（C:\...），因为工作区绝对路径也是 C:\...
-      //   系统级删除（C:\Windows 等）由 policy.mjs 黑名单兜底
+      // 系统级删除（C:\Windows 等）由 policy.mjs 黑名单兜底
       if (/^\/(usr|etc|boot|proc|sys|dev|var|home)\/\S*/.test(raw)) continue;
       // 跳过通配符（* ?）——可能是 glob 清理临时文件，由 policy.mjs 兜底
       if (raw.includes('*') || raw.includes('?')) continue;
@@ -136,11 +136,11 @@ function interceptWorkspaceDelete(command, workspaceRoot) {
     };
   }
 
-  // ── Git 覆盖操作（§NRF-WO-038-R2 新增）──
+  // ── Git 覆盖操作（ 新增）──
   // 这些命令不"删除"文件，但会覆盖/丢弃工作区未提交的修改，
   // 导致用户丢失工作成果。执行前拦截并给出风险警告 + 建议先提交/备份。
   // 原则：不阻止正常版本管理（git restore --staged 纯索引操作允许），
-  //   对明确可能丢失用户修改的操作拦截。
+  // 对明确可能丢失用户修改的操作拦截。
 
   // git reset --hard：丢弃所有未提交修改（工作区 + 暂存区）
   if (/\bgit\s+reset\b/.test(lower)) {
@@ -292,7 +292,7 @@ export function executeCommand(args, ctx) {
     };
   }
 
-  // ── §NRF-WO-038-R1 执行前删除拦截 ──
+  // ── 执行前删除拦截 ──
   // 对常见工作区文件删除命令，在执行前阻止并引导使用 delete_file（回收站）。
   // 不硬拦截系统级命令（policy.mjs 已处理），只拦截工作区内的直接删除。
   const delIntercept = interceptWorkspaceDelete(command, ctx.workspace.root);
@@ -314,15 +314,15 @@ export function executeCommand(args, ctx) {
     ? Math.min(Math.max(args.timeout_ms, 1000), 600000)
     : DEFAULT_TIMEOUT;
 
-  // ── §NRF-WO-038-R1 Git 代理注入（修正） ──
+  // ── Git 代理注入（修正） ──
   // 【验证结论】GIT_HTTP_PROXY / GIT_HTTPS_PROXY 不被 Git 2.55 识别（实测超时，0 请求）。
-  //   Git 识别标准环境变量 http_proxy / HTTPS_PROXY（实测 "Proxy CONNECT aborted" 证明经过代理）。
+  // Git 识别标准环境变量 http_proxy / HTTPS_PROXY（实测 "Proxy CONNECT aborted" 证明经过代理）。
   // 【修正】改用标准 http_proxy / HTTPS_PROXY 环境变量注入。
-  //   只注入 git 命令，不影响其他命令和模型服务。
+  // 只注入 git 命令，不影响其他命令和模型服务。
   // 【SOCKS5】Git/libcurl 支持 socks5h:// 协议（代理端 DNS 解析）。
-  //   注入 socks5h://host:port 到 http_proxy/HTTPS_PROXY。
+  // 注入 socks5h://host:port 到 http_proxy/HTTPS_PROXY。
   // 【模型/代理分离】模型调用（core/loop.mjs → models/）只用 baseURL 直连本地，
-  //   不读 proxy 配置。只有 git 命令和 http_get 工具读 proxy。
+  // 不读 proxy 配置。只有 git 命令和 http_get 工具读 proxy。
   const proxyStr = process.env.FEATHER_PROXY || ctx.configObj?.proxy || '';
   let proxyEnv = {};
   if (proxyStr) {
@@ -436,12 +436,12 @@ export function executeCommand(args, ctx) {
       if (!stdout && !stderr) parts.push('\n（无输出）');
       if (timedOut) parts.push(`\n⚠️ 命令在 ${timeoutMs}ms 后超时，已强制终止其进程树。`);
 
-      // §NRF-WO-038-R1：删除命令已在执行前拦截（interceptWorkspaceDelete），
-      //   不再需要在执行后追加提示。
+      // 删除命令已在执行前拦截（interceptWorkspaceDelete），
+      // 不再需要在执行后追加提示。
       if (cancelled) {
         parts.push('\n⚠️ 命令因取消被终止。该命令可能已产生部分副作用，结果未知；请先核验真实状态再决定是否重试。');
       }
-      // 【WO-056-R1 P1.1】退出码是结构化事实：非 0 必须是 FAILED，不能让 registry
+      // 退出码是结构化事实：非 0 必须是 FAILED，不能让 registry
       // 默认判 COMPLETED（实测退出码 3/1/0 曾被全部判成功）。exitCode 一并透传供完成判定复用。
       // 超时/取消已由 registry 顶层处理（outcome=OUTCOME_UNKNOWN/CANCELLED），这里只判正常结束的退出码。
       const exitCode = (timedOut || cancelled) ? null : code;

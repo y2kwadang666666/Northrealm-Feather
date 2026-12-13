@@ -1,7 +1,7 @@
 /**
  * 【做什么】统一文档解析工具：read_document — 自动识别文件类型，按格式选择解析策略，
  * 返回结构化文本内容（带来源定位）。
- * 【为什么存在】WO-040 P1/P2：用户需要上传 .txt/.md/.html/.csv/.json/.xml/.yaml/.log/.docx/.xlsx/.pptx/.pdf
+ * 【为什么存在】 P1/P2：用户需要上传 .txt/.md/.html/.csv/.json/.xml/.yaml/.log/.docx/.xlsx/.pptx/.pdf
  * 等格式文件，灵羽需要统一入口读取内容。现有 read_file 只处理纯文本，无法解析二进制格式。
  * 【如何实现】
  * - 按扩展名 + 文件魔数双重判定文件类型
@@ -40,7 +40,7 @@ const MAX_PDF_PAGES = 200;    // PDF 单次最多处理 200 页
 /**
  * 通过扩展名 + 文件魔数判定文件类型。
  * 返回: 'txt' | 'markdown' | 'html' | 'csv' | 'tsv' | 'json' | 'xml' | 'yaml' | 'log' |
- *        'source' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'image' | 'binary' | 'unknown'
+ * 'source' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'image' | 'binary' | 'unknown'
  */
 export function detectFileType(filePath) {
   const ext = path.extname(filePath).toLowerCase();

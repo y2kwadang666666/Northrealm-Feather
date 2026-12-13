@@ -132,10 +132,10 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
  */
   async function execute(call, ctx = {}) {
     const started = performance.now();
- // 【为什么 __subtaskUsage 必须透传】 §P4.3：delegate_task 的 handler 返回
+ // 【为什么 __subtaskUsage 必须透传】 delegate_task 的 handler 返回
  // { content, __subtaskUsage }，core/loop 在工具执行后读取 result.__subtaskUsage 累加进
  // 父任务总成本。若 done 不把这个内部字段带出去，子任务 token 就永远到不了父 usageTotal，
- // "子任务 token 计入整个任务总成本"（§P3.6/G25）成为空话。done 只映射固定字段，必须显式保留。
+ // "子任务 token 计入整个任务总成本"（/G25）成为空话。done 只映射固定字段，必须显式保留。
     const done = (outcome, extra = {}) => ({
       toolCallId: call.id,
       name: call.name,
@@ -146,7 +146,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       dedup: extra.dedup ?? false,
       error: extra.error,
       __subtaskUsage: extra.__subtaskUsage, // 内部字段：父 drive 读取后累加，不进入模型可见 content
-      // 【WO-057 P02.2】产物变化事实（写入/编辑类工具提供 contentChanged 等），
+      // 产物变化事实（写入/编辑类工具提供 contentChanged 等），
       // 供完成判定判断"是否真的产生了新产物"，不从目录扫描或文本推测。同上，不进入模型可见 content。
       __artifact: extra.__artifact,
       durationMs: Math.round(performance.now() - started),
@@ -228,7 +228,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       }
       const raw = result?.content ?? '';
       const budgeted = applyOutputBudget(raw, def.name);
-      // §NRF-WO-010-B：尊重 handler 返回的 outcome（如 read_attachment 的 FAILED）
+      // 尊重 handler 返回的 outcome（如 read_attachment 的 FAILED）
       // 此前 bug：registry 无条件返回 COMPLETED，导致 handler 的 outcome: FAILED
       // 被覆盖为 COMPLETED → 调用方（core/loop）误判工具成功。
       const outcome = result?.outcome && result.outcome !== 'COMPLETED' ? result.outcome : ToolOutcome.COMPLETED;
@@ -238,7 +238,7 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         truncated: budgeted.truncated || Boolean(result?.artifact),
  //
         __subtaskUsage: result?.__subtaskUsage,
-        // 【WO-057 P02.2】透传写入/编辑类工具的产物变化事实（contentChanged 等）。
+        // 透传写入/编辑类工具的产物变化事实（contentChanged 等）。
         __artifact: result?.__artifact,
         dedup: budgeted.dedup,
         error: result?.error ? { code: result.error, message: raw } : undefined,

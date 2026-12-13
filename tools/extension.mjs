@@ -1,19 +1,19 @@
 /**
  * 【做什么】通用工具扩展接口：扫描扩展目录，加载外部 ES Module 工具并注册到 Tool Registry。
  * 【为什么存在】让开发者无需修改灵羽核心代码即可注册自定义工具。
- *   灵羽核心保持纯净，扩展由开发者自主完成（NRF-WO-036 P1）。
+ * 灵羽核心保持纯净，扩展由开发者自主完成（ P1）。
  * 【如何实现】
  * - loadExtensions(dir, registry, { onLog })：
- *   1. 扫描 dir 下所有 .mjs 文件（不递归），按文件名排序（确定性加载顺序）。
- *   2. 逐个 dynamic import()，校验 export default 结构（name/description/parameters/handler）。
- *   3. 名称冲突检查：已存在的工具名（内置或其他扩展）→ 跳过并警告，不覆盖。
- *   4. 调用 registry.register() 完成注册。
- *   5. 单个模块加载/校验/注册失败 → 记录警告并跳过，不中断其他模块。
+ * 1. 扫描 dir 下所有 .mjs 文件（不递归），按文件名排序（确定性加载顺序）。
+ * 2. 逐个 dynamic import，校验 export default 结构（name/description/parameters/handler）。
+ * 3. 名称冲突检查：已存在的工具名（内置或其他扩展）→ 跳过并警告，不覆盖。
+ * 4. 调用 registry.register 完成注册。
+ * 5. 单个模块加载/校验/注册失败 → 记录警告并跳过，不中断其他模块。
  * - 外部工具注册后走与内置工具完全相同的执行链路：
- *   JSON Schema 参数校验 → 超时/取消竞速 → 输出预算 → 结果回填。
+ * JSON Schema 参数校验 → 超时/取消竞速 → 输出预算 → 结果回填。
  * 【与谁关联】
- * - 被 cli/main.mjs bootstrap() 在内置工具注册之后调用。
- * - 依赖 tools/registry 的 register()/get() 接口；不修改 core/loop。
+ * - 被 cli/main.mjs bootstrap 在内置工具注册之后调用。
+ * - 依赖 tools/registry 的 register/get 接口；不修改 core/loop。
  * - 扩展模块的 handler 签名与内置工具一致：(args, ctx) => { content } 或 { denied }。
  * 【不可破坏的约定】
  * - 不修改 AgentLoop、不修改 registry 内部实现。
@@ -37,7 +37,7 @@ import { pathToFileURL } from 'node:url';
  * @param {object} registry Tool Registry 实例（createToolRegistry 返回值）。
  * @param {{ onLog?: (level: string, msg: string) => void }} [opts]
  * @returns {Promise<{ loaded: string[], skipped: string[], errors: string[] }>}
- *   loaded: 成功注册的工具名；skipped: 因冲突/校验失败跳过的文件名；errors: 加载异常。
+ * loaded: 成功注册的工具名；skipped: 因冲突/校验失败跳过的文件名；errors: 加载异常。
  */
 export async function loadExtensions(dir, registry, opts = {}) {
   const log = opts.onLog ?? ((level, msg) => console.error(`[extension] ${level}: ${msg}`));
@@ -95,7 +95,7 @@ export async function loadExtensions(dir, registry, opts = {}) {
       // 包装 handler：兼容两种返回格式
       // 标准: return { content: '...' } — 与内置工具一致
       // 简化: return '...' (string) — 开发者常见写法，自动包装
-      // 不修改原始 handler 定义，仅在注册时包一层，保证 registry.execute() 契约不变。
+      // 不修改原始 handler 定义，仅在注册时包一层，保证 registry.execute 契约不变。
       const originalHandler = def.handler;
       const wrappedHandler = async (args, ctx) => {
         const ret = await originalHandler(args, ctx);
