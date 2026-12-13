@@ -41,16 +41,16 @@ function classifyNetworkError(e) {
  * 【如何实现】
  * - 无附件消息：content 保持字符串（向后兼容，不改变现有行为）。
  * - 有图片附件的 user 消息：content 改为数组，首项为 text（原有文本），
- *   后续每项为 { type:'image_url', image_url:{ url:'data:<mime>;base64,<data>' } }。
+ * 后续每项为 { type:'image_url', image_url:{ url:'data:<mime>;base64,<data>' } }。
  * - 文档类附件（.md/.txt/.json/.csv 等）：内容直接拼入 text 部分（作为上下文），
- *   由上层 context builder 做预算控制，这里只负责协议转换。
+ * 由上层 context builder 做预算控制，这里只负责协议转换。
  * 【与谁关联】被 chatStream 调用；images 由 core/loop 从 session 附件解析后传入。
  * 【不可破坏的约定】
  * - 不含图片的消息绝不改为数组（保持 KV Cache 前缀稳定）。
  * - base64 数据必须来自已校验的附件，不接受任意 URL。
  */
 /**
- * §NRF-WO-010-C 注意力控制：只展开最近一轮的图片，历史图片降级为文本引用。
+ * 注意力控制：只展开最近一轮的图片，历史图片降级为文本引用。
  * 【为什么】每轮重复发送所有历史图片 base64 会无意义消耗大量 token 和带宽，
  * 且图片内容不变（同一文件）。模型在第一轮已"看到"图片，后续轮次
  * 通过文本引用即可关联。如果当前任务仍需视觉证据，模型可通过
@@ -58,27 +58,27 @@ function classifyNetworkError(e) {
  */
 /**
  * 【做什么】最终 API 序列化：把内部消息（可能携带 taskId / __recall / __evictionManifest /
- *           __summary / _source 等内部治理字段）序列化为"只含 OpenAI 协议允许字段"的消息数组。
+ * __summary / _source 等内部治理字段）序列化为"只含 OpenAI 协议允许字段"的消息数组。
  * 【为什么存在】
- *   内部上下文治理（core/context.mjs buildContext 的 planWorkingSet、loop.mjs 主动召回）
- *   依赖这些字段：taskId 区分当前/旧任务 user 以做工作集淘汰，__recall 标记主动召回派生消息，
- *   __evictionManifest 标记换出清单。但它们与 OpenAI Chat Completions 协议无关。
- *   此前这些字段随 toApiMessage / buildContext 一路透传到 built.messages，再被 JSON.stringify
- *   写进 body.messages 发给外部 API（外部 API 要么忽略、要么 400，且构成内部状态泄漏）。
- *   §NRF-WO-033 §2 要求"不能简单删除 taskId 解决协议问题"——保留内部元数据供治理用，
- *   只在**最终 API 序列化**这一步剥离协议外字段，治理层（buildContext 之前/之中）不受影响。
+ * 内部上下文治理（core/context.mjs buildContext 的 planWorkingSet、loop.mjs 主动召回）
+ * 依赖这些字段：taskId 区分当前/旧任务 user 以做工作集淘汰，__recall 标记主动召回派生消息，
+ * __evictionManifest 标记换出清单。但它们与 OpenAI Chat Completions 协议无关。
+ * 此前这些字段随 toApiMessage / buildContext 一路透传到 built.messages，再被 JSON.stringify
+ * 写进 body.messages 发给外部 API（外部 API 要么忽略、要么 400，且构成内部状态泄漏）。
+ * 要求"不能简单删除 taskId 解决协议问题"——保留内部元数据供治理用，
+ * 只在**最终 API 序列化**这一步剥离协议外字段，治理层（buildContext 之前/之中）不受影响。
  * 【如何实现】
- *   白名单式复制：只保留 role / content / tool_calls / tool_call_id 四类协议字段，
- *   其余（taskId/__recall/__evictionManifest/__summary/_source 等）一律不复制。
- *   content 为字符串或数组（多模态展开后）都原样保留；attachments 不在此展开，
- *   交由 toOpenAIMessages 处理（保持单一职责，避免双处展开图片）。
+ * 白名单式复制：只保留 role / content / tool_calls / tool_call_id 四类协议字段，
+ * 其余（taskId/__recall/__evictionManifest/__summary/_source 等）一律不复制。
+ * content 为字符串或数组（多模态展开后）都原样保留；attachments 不在此展开，
+ * 交由 toOpenAIMessages 处理（保持单一职责，避免双处展开图片）。
  * 【与谁关联】
- *   被 chatStream 在 toOpenAIMessages 之前调用；core/loop.mjs 的 buildContext/主动召回
- *   产出带内部字段的 built.messages，经本函数净化后才进请求体。
+ * 被 chatStream 在 toOpenAIMessages 之前调用；core/loop.mjs 的 buildContext/主动召回
+ * 产出带内部字段的 built.messages，经本函数净化后才进请求体。
  * 【不可破坏的约定】
- *   - 不改变任何内部治理逻辑（buildContext 内部仍拿到完整内部消息）。
- *   - 多模态 attachments→image_url 转换不受影响（在 toOpenAIMessages 运行）。
- *   - tool_call/tool_result 配对完整性不受影响（tool_call_id/tool_calls 原样保留）。
+ * - 不改变任何内部治理逻辑（buildContext 内部仍拿到完整内部消息）。
+ * - 多模态 attachments→image_url 转换不受影响（在 toOpenAIMessages 运行）。
+ * - tool_call/tool_result 配对完整性不受影响（tool_call_id/tool_calls 原样保留）。
  */
 export function toApiPayload(messages) {
   return messages.map((m) => {
@@ -162,8 +162,8 @@ export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
  * @param {boolean} [o.visionEnabled] 当前模型是否支持图片（false 时图片附件降级为文本描述）
  * @param {string} [o.reasoningEffort] 推理强度（'low'|'medium'|'high'|'xhigh'），仅 reasoning 模型生效
  * @param {number} [o.numCtx] 后端上下文窗口（Ollama options.num_ctx）。R14：自动回退到 contextWindow，
- *   使本地预算与后端实际窗口一致。仅当有限正数时透传 Ollama options.num_ctx。
- *   默认 undefined 不传（保持向后兼容，后端用默认值）。
+ * 使本地预算与后端实际窗口一致。仅当有限正数时透传 Ollama options.num_ctx。
+ * 默认 undefined 不传（保持向后兼容，后端用默认值）。
  */
 export async function chatStream({
   baseURL,
@@ -317,7 +317,7 @@ export async function chatStream({
     });
   }
 
-  // 【WO-057 P02.6】请求始终带 stream:true（见上方 body），因此只解析流式响应。
+  // 请求始终带 stream:true（见上方 body），因此只解析流式响应。
   // 此前这里有一个 `const isSSE = ctype.includes('text/event-stream')` 却从未被使用：
   // 服务端若返回 application/json（忽略 stream、或被中间代理聚合），会被当作 SSE 逐行解析，
   // 结果是 content 为空字符串——上层会误以为"模型没说话"，而不是"响应不符合协议"。
@@ -328,7 +328,7 @@ export async function chatStream({
     let rawBody = '';
     try { rawBody = await res.text(); } catch { /* 读取失败按协议错误处理 */ }
 
-    // 【WO-059 P02.1】主动请求非流式（streaming:false，如 capabilities.streaming=false 的验收脚本）
+    // 主动请求非流式（streaming:false，如 capabilities.streaming=false 的验收脚本）
     // 时，服务端返回 application/json 是**合法约定**，必须解析，不能当作协议违规。
     // 此前的实现只有 SSE 解析路径，非流式响应会被逐行当 SSE 解析 → content 为空，
     // 上层误以为"模型没说话"。这里补全这条真实存在的路径。
@@ -343,8 +343,19 @@ export async function chatStream({
         throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
           `非流式响应返回错误对象：${String(parsed.error.message ?? parsed.error).slice(0, 200)}`);
       }
-      const choice = parsed?.choices?.[0] ?? {};
-      const msg = choice.message ?? {};
+      // 非流式响应的完整性由 body 完整到达保证，但仍要求具备协议必需字段：
+      // 缺 choices / choices 为空 / 缺 message 说明这不是一次正常补全，
+      // 不能当作"空回答"放过去。
+      if (!Array.isArray(parsed?.choices) || parsed.choices.length === 0) {
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+          `非流式响应缺少 choices 数组或为空：${rawBody.slice(0, 200)}`);
+      }
+      const choice = parsed.choices[0] ?? {};
+      if (!choice.message || typeof choice.message !== 'object') {
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+          `非流式响应缺少 message 对象：${rawBody.slice(0, 200)}`);
+      }
+      const msg = choice.message;
       const ncContent = typeof msg.content === 'string' ? msg.content : '';
       const ncReasoning = String(msg.reasoning_content ?? msg.reasoning ?? '');
       const ncToolCalls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : []).map((tc, i) => {
@@ -352,17 +363,33 @@ export async function chatStream({
         const rawStr = typeof raw === 'string' ? raw : JSON.stringify(raw ?? {});
         let args = {};
         let complete = true;
-        try { args = rawStr.trim() ? JSON.parse(rawStr) : {}; } catch { complete = false; }
+        try {
+          const parsedArgs = rawStr.trim() ? JSON.parse(rawStr) : {};
+          if (parsedArgs === null || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+            complete = false;
+          } else {
+            args = parsedArgs;
+          }
+        } catch { complete = false; }
         const name = tc?.function?.name ?? '';
         if (!name) complete = false;
-        return { id: tc?.id ?? `call_nc_${i}`, name: name || 'unknown', arguments: args, rawArguments: rawStr, complete };
+        const rawId = tc?.id;
+        if (!rawId) complete = false;
+        return {
+          id: rawId ?? `call_nc_${i}`,
+          name: name || 'unknown',
+          arguments: args,
+          rawArguments: rawStr,
+          complete,
+        };
       });
       if (ncContent) onDelta?.({ type: 'text', delta: ncContent });
       return {
         content: ncContent,
         reasoning: ncReasoning,
         toolCalls: ncToolCalls,
-        finishReason: choice.finish_reason ?? 'stop',
+        // 缺失 finish_reason 时如实记为 unknown，不伪造 stop
+        finishReason: choice.finish_reason ?? 'unknown',
         usage: parsed?.usage
           ? { ...parsed.usage, source: TokenSource.MEASURED }
           : { source: TokenSource.UNAVAILABLE },
@@ -436,6 +463,14 @@ export async function chatStream({
       content = msg.content ?? '';
       reasoning = msg.thinking ?? '';
       toolCalls = (msg.tool_calls ?? []).map(parseToolCall);
+      // Ollama 的完成标志是 done:true；done_reason 只在部分版本出现。
+      // done 不为 true 说明这不是一次完整补全，不能按正常结果返回。
+      if (json.done !== true) {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onExternalAbort);
+        throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+          `Ollama 非流式响应未标记 done:true：${JSON.stringify(json).slice(0, 200)}`);
+      }
       finishReason = json.done_reason ?? 'stop';
       // Token stats: distinguish missing vs zero
       if (json.prompt_eval_count !== undefined && json.eval_count !== undefined) {
@@ -446,10 +481,8 @@ export async function chatStream({
           source: TokenSource.MEASURED,
         };
       }
-      // Incomplete tool calls rejected (not executed)
-      if (toolCalls.some((tc) => !tc.complete)) {
-        toolCalls = [];
-      }
+      // 参数不完整的工具调用保留在结果里（complete=false），由 Registry 拒绝执行。
+      // 静默清空会让上层以为"模型没有调用工具"，从而把一次失败的调用当成正常空回答。
       return {
         content,
         reasoning,
@@ -546,7 +579,7 @@ export async function chatStream({
     }
     // If tool calls arrived but none from done frame, rely on parse
     // If no tool calls at all and no content, return what we have
-    // 【WO-059 P02.2】工具参数不完整时，保留 complete=false 的调用交给 Registry 拒绝，
+    // 工具参数不完整时，保留 complete=false 的调用交给 Registry 拒绝，
     // 而不是丢弃后返回空 toolCalls + finishReason:'stop'。
     // 旧写法会让上层看到"模型正常结束且没有调用工具"，与 OpenAI SSE 路径语义不一致；
     // 保留标记后，Registry.execute 会以 MODEL_INCOMPLETE_TOOL_CALL 拒绝，不产生任何副作用。
@@ -563,7 +596,7 @@ export async function chatStream({
     };
   }
 
- //  SSE 主路径（OpenAI 兼容）
+ // SSE 主路径（OpenAI 兼容）
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
@@ -572,19 +605,43 @@ export async function chatStream({
   let finishReason = 'unknown';
   let usage = null;
   let badFrames = 0;
-  const acc = new Map(); // index → { id, name, args }
-  // 【WO-059 P02.1】流结束语义必须被显式记录。
+  const acc = new Map(); // index → { id, name, args, idChanged }
+  // 后端未给 index 时分配独立的负号槽位，避免与真实 index 冲突。
+  let syntheticIdx = -1;
+  let lastSlot = -1;
+  const nextSyntheticIndex = () => syntheticIdx--;
+  // 流结束语义必须被显式记录。
   // 旧实现 `if (payload === '[DONE]') continue;` 只是跳过：既不知道是否收到终止帧，
   // 也不区分"服务端正常收尾"与"连接提前 EOF"。调用方因此无法判断内容是否完整。
   let sawDone = false;          // 收到 [DONE]
   let sawFinishReason = false;  // 收到 finish_reason
+  let corruptFrames = 0;        // 数据帧 JSON 解析失败次数
+  let corruptSample = '';       // 首个坏帧样本（截断，便于诊断）
+  let dataAfterDone = 0;        // [DONE] 之后仍收到的数据帧数
+  let contentAfterFinish = 0;   // finish_reason 之后仍收到的内容/工具增量数
 
   const handleData = (payload) => {
-    if (payload === '[DONE]') { sawDone = true; return; }
+    if (payload === '[DONE]') {
+      if (sawDone) return;
+      sawDone = true;
+      return;
+    }
 
+    // 数据帧解析失败说明这一帧携带的内容已经丢失，且无法判断丢的是正文还是
+    // 工具参数。坏帧不得被静默跳过——否则后续收到 [DONE] 时会把残缺响应
+    // 当成完整结果。这里只记录，等到流结束统一判定。
     let chunk;
     try { chunk = JSON.parse(payload); }
-    catch { badFrames += 1; return; }
+    catch {
+      badFrames += 1;
+      corruptFrames += 1;
+      if (!corruptSample) corruptSample = payload.slice(0, 120);
+      return;
+    }
+
+    // 终止信号之后不应再出现正文或工具增量。部分后端会在结束后补发 usage 帧
+    // （choices 为空），那是合法的；出现内容则说明流语义已经错乱。
+    if (sawDone) dataAfterDone += 1;
 
     if (chunk.usage) usage = chunk.usage;
 
@@ -598,6 +655,10 @@ export async function chatStream({
     if (!choice) return;
 
     const d = choice.delta ?? {};
+    const hasIncrement = (typeof d.content === 'string' && d.content.length > 0)
+      || (typeof (d.reasoning_content ?? d.reasoning) === 'string' && (d.reasoning_content ?? d.reasoning).length > 0)
+      || (Array.isArray(d.tool_calls) && d.tool_calls.length > 0);
+    if (sawFinishReason && hasIncrement) contentAfterFinish += 1;
 
     if (typeof d.content === 'string' && d.content.length) {
       content += d.content;
@@ -612,9 +673,25 @@ export async function chatStream({
 
     if (Array.isArray(d.tool_calls)) {
       for (const tc of d.tool_calls) {
-        const idx = tc.index ?? 0;
-        const cur = acc.get(idx) ?? { id: undefined, name: undefined, args: '' };
-        if (tc.id) cur.id = tc.id;
+        // 协议要求每个工具增量带 index；缺失时若这一帧带了 id 就开新槽位，
+        // 只带参数增量的帧续到最近槽位。这样既不会把两个不同工具的
+        // 参数拼进同一个调用，也支持单工具的连续增量。
+        let idx;
+        if (Number.isInteger(tc.index)) {
+          idx = tc.index;
+        } else if (tc.id || acc.size === 0) {
+          idx = nextSyntheticIndex();
+        } else {
+          idx = lastSlot;
+        }
+        lastSlot = idx;
+        const cur = acc.get(idx) ?? { id: undefined, name: undefined, args: '', idChanged: false };
+        if (tc.id) {
+          // 同一槽位的 ID 在流中途变化，说明后端复用了索引或帧错序；
+          // 该调用的身份不可信，交由收敛阶段标记为不完整。
+          if (cur.id && cur.id !== tc.id) cur.idChanged = true;
+          cur.id = tc.id;
+        }
         if (tc.function?.name) cur.name = (cur.name ?? '') + tc.function.name;
         if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
         acc.set(idx, cur);
@@ -640,13 +717,16 @@ export async function chatStream({
 
       for (const rawLine of lines) {
         const line = rawLine.trim();
+        // SSE 注释（`: ping`）、事件类型行、以及非 data 字段均不携带数据帧
         if (!line || line.startsWith(':') || line.startsWith('event:')) continue;
         if (!line.startsWith('data:')) continue;
         handleData(line.slice(5).trim());
       }
     }
-    // 【WO-059 P02.1】最后一帧可能没有换行符，残留在 buf 里。
-    // 旧实现直接丢弃，等于把最后一小段正文或最后一个工具调用的参数截断。
+    // 流结束时必须 flush TextDecoder：末尾若停在一个多字节字符中间，
+    // 这些字节仍在 decoder 内部缓冲里，丢弃会让最后的汉字/emoji 变成乱码。
+    buf += decoder.decode();
+    // 最后一帧可能没有换行符，残留在 buf 里。
     if (buf.trim()) {
       const line = buf.trim();
       if (line.startsWith('data:')) handleData(line.slice(5).trim());
@@ -667,9 +747,8 @@ export async function chatStream({
     signal?.removeEventListener('abort', onExternalAbort);
   }
 
-  // 【WO-059 P02.1】结束原因必须明确。
-  // 保护两种合法约定：收到 finish_reason，或收到 [DONE]（部分后端只发其一）。
-  // 两者都没有 = 结束未知（连接提前 EOF / 代理截断），不得把已累积的部分内容当完整结果。
+  // 结束原因必须明确：收到 finish_reason 或收到 [DONE]，两者皆无即结束未知
+  // （连接提前 EOF / 代理截断），不得把已累积的部分内容当完整结果。
   if (!sawDone && !sawFinishReason) {
     const gotSomething = content.length > 0 || acc.size > 0;
     throw new FeatherError(ErrorCode.MODEL_BAD_STREAM, gotSomething
@@ -677,20 +756,56 @@ export async function chatStream({
       : '流在未收到 finish_reason 或 [DONE] 的情况下结束，且没有任何内容');
   }
 
- //  工具调用收敛
+  // 坏的数据帧意味着丢过内容，丢的是正文还是工具参数无法确定。
+  // 收到终止信号不等于"响应完整"，此条件下不能返回正常结果。
+  if (corruptFrames > 0) {
+    throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+      `流中包含 ${corruptFrames} 个无法解析的数据帧，响应内容可能残缺；首个坏帧：${corruptSample}`);
+  }
+
+  // 终止信号之后仍收到正文/工具增量 → 流的帧序已不可信
+  if (dataAfterDone > 0 || contentAfterFinish > 0) {
+    throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+      `流在终止信号之后仍收到数据（[DONE] 后 ${dataAfterDone} 帧，finish_reason 后 ${contentAfterFinish} 段增量），帧序不合法`);
+  }
+
+  // 工具调用收敛：每个槽位产出一次调用；身份或参数无法确认时标记 complete=false，
+  // 由 Registry 拒绝执行（不产生副作用），而不是静默丢弃或伪造成功。
   const toolCalls = [];
+  const seenIds = new Set();
   for (const [idx, cur] of [...acc.entries()].sort((a, b) => a[0] - b[0])) {
     const rawArgs = cur.args ?? '';
     let args = {};
     let complete = true;
     try {
-      args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+      const parsedArgs = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+      // 工具参数在协议上是 JSON object；解析成数组/字符串/数字说明这串参数
+      // 已经错位，不能当作可用参数传给工具。
+      if (parsedArgs === null || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+        complete = false;
+      } else {
+        args = parsedArgs;
+      }
     } catch {
       complete = false;
     }
     if (!cur.name) complete = false;
+    if (cur.idChanged) complete = false;
+
+    let callId = cur.id;
+    if (!callId) {
+      callId = `call_${idx}`;
+      complete = false; // 后端未给 ID：身份不可确认
+    }
+    // 两个槽位拿到同一个 ID → 无法把调用与结果严格配对
+    if (seenIds.has(callId)) {
+      complete = false;
+      callId = `${callId}#${idx}`;
+    }
+    seenIds.add(callId);
+
     toolCalls.push({
-      id: cur.id ?? `call_${idx}`,
+      id: callId,
       name: cur.name ?? 'unknown',
       arguments: args,
       rawArguments: rawArgs,
@@ -716,7 +831,7 @@ export async function chatStream({
 /**
  * HTTP 状态 → 结构化错误码。
  * 【为什么细分】旧实现把所有非 2xx 都当 MODEL_HTTP_ERROR，导致 401（密钥错）也会被重试，
- * 既浪费请求又掩盖真因。分类后只有"可恢复"的才重试（ P2.3）。
+ * 既浪费请求又掩盖真因。分类后只有"可恢复"的才重试。
  */
 export function classifyHttpStatus(status) {
   if (status === 401 || status === 403) return ErrorCode.MODEL_AUTH_ERROR;
@@ -740,10 +855,10 @@ export function isRetryableCode(code, detail) {
  * 带有限重试 + 自适应负载节流的包装。
  * 【请求冻结】重试直接复用同一个 opts（含不可变的 messages）——不重建上下文、不重新组装请求。
  * 【错误退避】优先尊重后端 Retry-After；否则 300ms × attempt。
- * 【自适应负载（§NRF-WO-029）】若传入 load（LoadController），每次请求前按其当前档位节流，
- *   请求成功 → load.recordSuccess()（缓慢升档），服务级异常 → load.recordFailure()（快速降档）。
- *   节流等待可被 opts.signal 取消（用户停止不阻塞，§12.1）。
- *   不传 load 时行为与原先完全一致（向后兼容，零新增开销）。
+ * 【自适应负载】若传入 load（LoadController），每次请求前按其当前档位节流，
+ * 请求成功 → load.recordSuccess（缓慢升档），服务级异常 → load.recordFailure（快速降档）。
+ * 节流等待可被 opts.signal 取消（用户停止不阻塞，）。
+ * 不传 load 时行为与原先完全一致（向后兼容，零新增开销）。
  * @param {object} opts chatStream 参数
  * @param {object} [r]
  * @param {number} [r.maxRetries=1]
@@ -753,17 +868,17 @@ export function isRetryableCode(code, detail) {
 export async function chatStreamWithRetry(opts, { maxRetries = 1, onRetry, load } = {}) {
   let attempt = 0;
   while (true) {
-    // 【负载保护（§11）】请求前节流：当前档位要求间隔时，等待到允许时刻（可取消）
+    // 【负载保护】请求前节流：当前档位要求间隔时，等待到允许时刻（可取消）
     try {
       await load?.throttle(opts.signal);
       const result = await chatStream(opts);
-      // 成功 → 记录稳定性证据（连续成功累积，达阈值才缓慢升档，§7.2）
+      // 成功 → 记录稳定性证据（连续成功累积，达阈值才缓慢升档，）
       if (load) load.recordSuccess(result.durationMs ?? 0);
       return result;
     } catch (e) {
-      // 服务级异常（不可达/超时/流中断/5xx）→ 降档；其他错误不降档（§7.3/L08/L09）
+      // 服务级异常（不可达/超时/流中断/5xx）→ 降档；其他错误不降档（/L08/L09）
       if (load && LoadController.isServiceAnomaly(e.code, e.detail)) {
-        // §4.2 区分严重/普通：超时(连续) 或 503 服务不可用 → 严重异常（立即停止加压）；
+        // 区分严重/普通：超时(连续) 或 503 服务不可用 → 严重异常（立即停止加压）；
         // 其他服务级异常（单次 5xx/流中断）→ 普通降档
         const isSevere = e.code === 'MODEL_TIMEOUT' ||
           (e.code === 'MODEL_HTTP_ERROR' && Number(e.detail?.status) === 503);

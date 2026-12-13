@@ -305,3 +305,202 @@ test('G17: streaming:false 但返回非 JSON → 抛错，不静默成功', asyn
     });
   } finally { await s.close(); }
 });
+
+// ── 数据帧完整性：坏帧不得被静默跳过 ──
+
+test('G18: 数据帧 JSON 损坏 + 后续 [DONE] → 抛错，不把残缺响应当完整结果', async () => {
+  const s = await serve(sseOnce([text('前半段'), 'data: {"choices":[{"delta":{"content":"断"}\n\n', DONE()]));
+  try {
+    await assert.rejects(() => call(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G19: 工具参数中途出现损坏帧 → 抛错，不执行参数可能不完整的调用', async () => {
+  const s = await serve(sseOnce([
+    toolDelta(0, 'c1', 'write_file', '{"path":"src/a.js",'),
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"fun\n\n',
+    finish('tool_calls'), DONE(),
+  ]));
+  try {
+    await assert.rejects(() => call(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G20: SSE 注释行与心跳不携带数据 → 不影响正常结果', async () => {
+  const s = await serve(sseOnce([': keep-alive\n\n', 'event: message\n', text('正常'), ': ping\n\n', finish(), DONE()]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.content, '正常');
+    assert.equal(r.finishReason, 'stop');
+  } finally { await s.close(); }
+});
+
+test('G21: 流尾 usage 帧 → 正常返回并保留用量', async () => {
+  const s = await serve(sseOnce([
+    text('A'), finish(),
+    F({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } }),
+    DONE(),
+  ]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.usage.total_tokens, 4);
+    assert.equal(r.usage.source, 'measured');
+  } finally { await s.close(); }
+});
+
+// ── 非流式响应契约 ──
+
+const jsonServer = (body) => async (req, res) => {
+  const payload = typeof body === 'string' ? body : JSON.stringify(body);
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(payload);
+};
+const nc = (base) => call(base, { streaming: false });
+
+test('G22: 非流式缺少 choices → 抛错', async () => {
+  const s = await serve(jsonServer({ id: 'x', object: 'chat.completion' }));
+  try {
+    await assert.rejects(() => nc(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G23: 非流式 choices 为空数组 → 抛错', async () => {
+  const s = await serve(jsonServer({ choices: [] }));
+  try {
+    await assert.rejects(() => nc(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G24: 非流式缺少 message → 抛错', async () => {
+  const s = await serve(jsonServer({ choices: [{ finish_reason: 'stop' }] }));
+  try {
+    await assert.rejects(() => nc(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G25: 非流式缺少 finish_reason → 记 unknown，内容仍然返回', async () => {
+  const s = await serve(jsonServer({ choices: [{ message: { role: 'assistant', content: '答案' } }] }));
+  try {
+    const r = await nc(s.base);
+    assert.equal(r.content, '答案');
+    assert.equal(r.finishReason, 'unknown', '不得为缺失的结束原因伪造 stop');
+  } finally { await s.close(); }
+});
+
+test('G26: 非流式空文本但有合法工具调用 → 正常返回该调用', async () => {
+  const s = await serve(jsonServer({
+    choices: [{
+      message: {
+        role: 'assistant', content: '', tool_calls: [
+          { id: 'c1', function: { name: 'read_file', arguments: '{"path":"a.txt"}' } },
+        ],
+      },
+      finish_reason: 'tool_calls',
+    }],
+  }));
+  try {
+    const r = await nc(s.base);
+    assert.equal(r.toolCalls.length, 1);
+    assert.equal(r.toolCalls[0].complete, true);
+    assert.equal(r.toolCalls[0].arguments.path, 'a.txt');
+    assert.equal(r.finishReason, 'tool_calls');
+  } finally { await s.close(); }
+});
+
+test('G27: 非流式工具参数为半截 JSON → complete=false（交给 Registry 拒绝）', async () => {
+  const s = await serve(jsonServer({
+    choices: [{
+      message: {
+        role: 'assistant', content: '', tool_calls: [
+          { id: 'c1', function: { name: 'write_file', arguments: '{"path":"a.txt","content":"x' } },
+        ],
+      },
+      finish_reason: 'tool_calls',
+    }],
+  }));
+  try {
+    const r = await nc(s.base);
+    assert.equal(r.toolCalls[0].complete, false);
+  } finally { await s.close(); }
+});
+
+// ── 工具调用身份 ──
+
+test('G28: 两个并行调用都不带 index → 不合并到同一槽位', async () => {
+  const s = await serve(sseOnce([
+    F({ choices: [{ delta: { tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"a"}' } }] } }] }),
+    F({ choices: [{ delta: { tool_calls: [{ id: 'c2', function: { name: 'read_file', arguments: '{"path":"b"}' } }] } }] }),
+    finish('tool_calls'), DONE(),
+  ]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.toolCalls.length, 2, '不同 ID 的调用必须是两个独立槽位');
+    const paths = r.toolCalls.map((c) => c.arguments.path).sort();
+    assert.deepEqual(paths, ['a', 'b'], '参数不得互相污染');
+  } finally { await s.close(); }
+});
+
+test('G29: 两个槽位复用同一 ID → 后者标记为不完整', async () => {
+  const s = await serve(sseOnce([
+    toolDelta(0, 'same', 'read_file', '{"path":"a"}'),
+    toolDelta(1, 'same', 'read_file', '{"path":"b"}'),
+    finish('tool_calls'), DONE(),
+  ]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.toolCalls.length, 2);
+    assert.equal(r.toolCalls[1].complete, false, '同一 ID 无法与两个结果配对，不得判定为可执行');
+  } finally { await s.close(); }
+});
+
+test('G30: 工具参数解析为数组而非对象 → complete=false', async () => {
+  const s = await serve(sseOnce([
+    toolDelta(0, 'c1', 'read_file', '["a","b"]'),
+    finish('tool_calls'), DONE(),
+  ]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.toolCalls[0].complete, false);
+  } finally { await s.close(); }
+});
+
+test('G31: 无参数工具（arguments 缺失）→ complete=true', async () => {
+  const s = await serve(sseOnce([
+    F({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'list_directory' } }] } }] }),
+    finish('tool_calls'), DONE(),
+  ]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.toolCalls[0].complete, true, '无参数工具是合法的，不得因缺 arguments 判失败');
+    assert.deepEqual(r.toolCalls[0].arguments, {});
+  } finally { await s.close(); }
+});
+
+// ── 终止语义边界 ──
+
+test('G32: [DONE] 之后仍有内容帧 → 抛错（帧序不合法）', async () => {
+  const s = await serve(sseOnce([text('A'), finish(), DONE(), text('B')]));
+  try {
+    await assert.rejects(() => call(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G33: finish_reason 之后仍有工具参数 → 抛错', async () => {
+  const s = await serve(sseOnce([
+    toolDelta(0, 'c1', 'read_file', '{"path":"a"}'),
+    finish('tool_calls'),
+    toolDelta(0, 'c1', 'read_file', '{"path":"b"}'),
+    DONE(),
+  ]));
+  try {
+    await assert.rejects(() => call(s.base), (e) => e.code === 'MODEL_BAD_STREAM');
+  } finally { await s.close(); }
+});
+
+test('G34: finish_reason=length → 如实返回 length（截断判定在上层）', async () => {
+  const s = await serve(sseOnce([text('半句'), finish('length'), DONE()]));
+  try {
+    const r = await call(s.base);
+    assert.equal(r.finishReason, 'length', '不得把截断改写成 stop');
+  } finally { await s.close(); }
+});

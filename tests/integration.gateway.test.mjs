@@ -90,7 +90,10 @@ test('不完整工具参数 → complete=false（上层必须拒执行）', asyn
   await srv.close();
 });
 
-test('畸形帧被跳过并计数，不污染正文', async () => {
+test('畸形数据帧 → 拒绝整条流，不把残缺响应当完整结果', async () => {
+  // 判据变更（原断言：跳过畸形帧、badFrames=1、正文照常返回）。
+  // 原行为会让"丢过内容"的响应被当作完整结果交付：丢的是正文还是工具参数无法判断。
+  // 现改为 Fail-Closed：出现无法解析的数据帧即 MODEL_BAD_STREAM，由上层重试或如实失败。
   const srv = await startServer((req, res) => {
     sseHead(res);
     res.write('data: {not-json\n\n');
@@ -99,9 +102,10 @@ test('畸形帧被跳过并计数，不污染正文', async () => {
     res.end();
   });
 
-  const r = await chatStream({ baseURL: srv.baseURL, model: 'm', messages: [] });
-  assert.equal(r.content, 'ok');
-  assert.equal(r.badFrames, 1);
+  await assert.rejects(
+    () => chatStream({ baseURL: srv.baseURL, model: 'm', messages: [] }),
+    (e) => e.code === 'MODEL_BAD_STREAM',
+  );
   await srv.close();
 });
 
