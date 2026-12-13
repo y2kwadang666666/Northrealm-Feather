@@ -424,3 +424,24 @@ test('K06: 复审结论独立于首轮（复审 FINDINGS → DISPUTE）', async 
   assert.equal(r.verdict, 'DISPUTE', '复审仍有发现 → DISPUTE，保留双方报告待人工裁决');
   assert.match(r.finalReport, /fix did not take effect/, '复审具体发现必须保留');
 });
+
+// ── S07 P2 跳过原因必须与最终裁决一致（不得在审核失败时写 "review passed"） ──
+test('S07: 审核未完成时 P2 不得宣称 "review passed"', async () => {
+  const ws = makeWs('s07');
+  // 双方模型都失败 → 无有效裁决 → INCONCLUSIVE
+  const { r, threw, srv } = await runDual(ws, [
+    { fail500: true },
+    { fail500: true },
+    { fail500: true },
+    { fail500: true },
+  ], { verdictCompletion: false });
+  await srv.close();
+  if (threw) return; // 抛错也是"未完成"，无需断言文本
+  assert.ok(['INCONCLUSIVE', 'DISPUTE'].includes(String(r.verdict)), `应为未完成态，实际=${r.verdict}`);
+  assert.equal(r.devSecond, null);
+  // 关键：不得出现误导性的 "review passed"
+  assert.doesNotMatch(r.finalReport, /review passed/,
+    'P2 跳过原因不得宣称审核通过（审核实际未完成）');
+  assert.match(r.finalReport, /no usable verdict|not handed to a correction round|pending arbitration/,
+    'P2 必须如实说明跳过原因');
+});

@@ -942,9 +942,22 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
         return '\n[unknown] workspace fingerprint unavailable; correction cannot be assessed.';
     }
   })();
+  // P2 的"跳过原因"必须与 finalVerdict 一致。旧实现无条件写 "review passed"，
+  // 于是双方都因配置/模型失败时报告仍宣称"审核通过"，与 Final Verdict 的
+  // INCONCLUSIVE 自相矛盾（真实浏览器验收中实测到该输出）。
+  const correctionSkipNote = (() => {
+    if (devSecond) return '';
+    switch (finalVerdict) {
+      case 'PASS': return '(skipped — review passed)';
+      case 'INCONCLUSIVE': return '(skipped — the review produced no usable verdict, so no correction round was started)';
+      case 'DISPUTE': return '(skipped — the dispute is pending arbitration)';
+      case 'FINDINGS': return '(skipped — findings were not handed to a correction round)';
+      default: return '(skipped — reason unknown)';
+    }
+  })();
   return [
     'P1 (Developer first delivery):\n' + t(devFirst),
-    '\n\nP2 (Developer correction after review):\n' + (devSecond ? t(devSecond, 'Developer correction') : '(skipped — review passed)') + repairNote,
+    '\n\nP2 (Developer correction after review):\n' + (devSecond ? t(devSecond, 'Developer correction') : correctionSkipNote) + repairNote,
     '\n\nP3 (Reviewer original audit):\n' + t(revResult),
     ...(recheck ? ['\n\nP4 (Reviewer recheck after correction):\n' + t(recheck)] : []),
     '\n\n=== Final Verdict ===',
