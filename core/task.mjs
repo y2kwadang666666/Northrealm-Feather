@@ -949,9 +949,18 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
     ...(recheck ? ['\n\nP4 (Reviewer recheck after correction):\n' + t(recheck)] : []),
     '\n\n=== Final Verdict ===',
     ...(() => {
+      // 【P02 三层语义】Developer 执行状态 / Reviewer 审核结论 / 整体交付 必须分别陈述。
+      // 只凭 finalVerdict 说 "Code delivered as-is" 会在 devFirst 执行失败时误导用户，
+      // 让人以为 Developer 一次做对。执行失败不等于产物错误，也不等于没失败过。
+      const devState = String(devFirst?.state ?? 'UNKNOWN').toUpperCase();
+      const devNotCompleted = devState !== 'COMPLETED';
       switch (finalVerdict) {
         case 'PASS':
-          return ['PASS — structured verdict: no findings on review. Code delivered as-is.'];
+          return ['PASS — structured verdict: no findings on review. '
+            + (devNotCompleted
+              ? `Developer execution state was ${devState} (see P1); this delivery verdict rests on the `
+                + "Reviewer's independent evidence, not on the Developer's execution status."
+              : 'Code delivered as-is.')];
         case 'INCONCLUSIVE':
           return ['INCONCLUSIVE — reviewer produced no valid structured verdict after format completion. Not auto-passed; submitted for human decision.'];
         case 'DISPUTE':
@@ -964,6 +973,7 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
     })(),
     '\n\n[audit facts] review rounds: 1' + (recheck ? ' + 1 recheck (explicitly enabled)' : ' (recheck disabled by default — no second review performed)')
       + ' | developer correction rounds: ' + (devSecond ? 1 : 0)
+      + ' | developer execution state: ' + String(devFirst?.state ?? 'UNKNOWN')
       + ' | source change observed after review: ' + (repair?.changed === true ? 'yes' : repair?.changed === false ? 'no' : 'unknown'),
   ].join('\n');
 }
