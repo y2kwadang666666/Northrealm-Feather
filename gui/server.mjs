@@ -956,7 +956,7 @@ const server = http.createServer(async (req, res) => {
  //  API: 聊天（SSE 流式）
     if (pathname === '/api/chat' && req.method === 'POST') {
       const body = await readBody(req);
-      const { sessionId, message, attachmentIds } = body;
+      const { sessionId, message, attachmentIds, inspect } = body;
       if (!message && (!attachmentIds || attachmentIds.length === 0)) {
         json(res, 400, { error: 'message or attachments required' });
         return;
@@ -1081,6 +1081,8 @@ const server = http.createServer(async (req, res) => {
             // 归档/索引/主动召回（drive 内这些能力依赖 config.dataDir）。
             dataDir: DATA_DIR,
             persona: config.persona || '',
+            // 【WO-056-R1 P3】前端显式声明检查/分析类任务，跳过施工写入门禁（默认保持写入要求）。
+            taskIntent: inspect === true ? 'inspection' : undefined,
           },
           onEvent: (e) => {
             sseSend(res, e.type, e.data);
