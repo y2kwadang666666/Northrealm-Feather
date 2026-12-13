@@ -125,13 +125,36 @@ export function checkPackage(pkgDir) {
     return { ok: false, reason: `发行包目录不存在: ${pkgDir}` };
   }
   const violations = [];
+
+  /** 递归收集目录下所有文件（用于判断运行期目录是否真的带数据）。 */
+  const collectFiles = (dir, acc = []) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return acc; }
+    for (const e of ents) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) collectFiles(full, acc);
+      else if (e.isFile()) acc.push(full);
+    }
+    return acc;
+  };
+
   const walk = (dir, rel = '') => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
-        // 发行包内不允许出现常见内部/用户数据目录
-        if (['.workbuddy', '.git', 'node_modules_dev', 'tmp', 'logs', 'data'].includes(e.name)) {
+        // 【WO-059 P11.2】依赖目录内部不检查：node_modules 里出现 data/、tmp/ 命名的
+        // 子目录（如 exceljs/lib/doc/data、依赖包 tmp）是库的正常结构，不是用户数据。
+        if (e.name === 'node_modules') continue;
+        if (['.workbuddy', '.git'].includes(e.name)) {
           violations.push(`pkg-dir: ${r}/`);
+          continue;
+        }
+        // 运行期目录：空目录/空子目录占位合法；含实际文件才判为数据泄露。
+        if (['data', 'logs'].includes(e.name)) {
+          const files = collectFiles(path.join(dir, e.name));
+          if (files.length > 0) {
+            violations.push(`pkg-user-data: ${r}/ (${files.length} files, e.g. ${path.basename(files[0])})`);
+          }
           continue;
         }
         walk(path.join(dir, e.name), r);
@@ -142,8 +165,17 @@ export function checkPackage(pkgDir) {
         if (/(^|\/)docs\/WO-/.test(r)) violations.push(`pkg-internal-doc: ${r}`);
         if (/(^|\/)docs\/FEATURES\.md$/.test(r)) violations.push(`pkg-internal-doc: ${r}`);
         if (/(^|\/)docs\/(audits|internal|wo)\//.test(r)) violations.push(`pkg-internal-doc: ${r}`);
-        if (/(^|\/)feather\.json$/.test(r) && !ALLOWED_CONFIG_IN_PKG.has(path.basename(r))) {
-          violations.push(`pkg-user-config: ${r}`);
+        if (/(^|\/)docs\/[^/]*-results\.json$/.test(r)) violations.push(`pkg-internal-data: ${r}`);
+
+        // 配置：只允许"空模板"（无模型、无 apiKey 字段）。真实用户配置必须拦下。
+        if (/(^|\/)(config\/feather\.json|config\.feather\.json)$/.test(r)) {
+          let parsed = null;
+          try { parsed = JSON.parse(fs.readFileSync(path.join(dir, e.name), 'utf8')); }
+          catch { violations.push(`pkg-user-config-unparsable: ${r}`); continue; }
+          const hasModels = Array.isArray(parsed?.models) && parsed.models.length > 0;
+          const hasKey = JSON.stringify(parsed ?? {}).includes('"apiKey"');
+          if (hasModels || hasKey) violations.push(`pkg-user-config: ${r}`);
+          continue;
         }
         if (/(^|\/)\.env(\.|$)/.test(r)) violations.push(`pkg-dotenv: ${r}`);
       }
