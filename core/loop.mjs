@@ -705,7 +705,18 @@ function attachTaskMetrics(task, usage, stats, startedAt) {
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
   // 【WO-056-R1 P1.2】任务开始时的源码快照：用于判定 execute_command 是否真的改变了工程。
-  const wsSnapshotStart = snapshotWorkspace(config.workspace?.root ?? config.workspace);
+  // 【WO-058 P10.4】快照改为按需取证。
+  // 旧实现在 drive 入口无条件执行 snapshotWorkspace：普通聊天、翻译、知识问答
+  // 都要先扫一遍工作区源码目录（最多 400 文件 × md5），纯属浪费 I/O。
+  // 新语义：直到第一次真正要执行工具时才取"执行前快照"——纯问答任务从不调工具，
+  // 因此永不扫描；需要工程证据的任务在动手前一刻取基准，语义与"任务开始时"等价。
+  let wsSnapshotStart = null;
+  const ensureWorkspaceSnapshot = () => {
+    if (wsSnapshotStart === null) {
+      wsSnapshotStart = snapshotWorkspace(config.workspace?.root ?? config.workspace);
+    }
+    return wsSnapshotStart;
+  };
   const textAccum = { buf: '' };
   // 【P0.2 逐步取证】记录每步真实结束原因，供"为什么 3 步结束"定位（不猜测）。
   // 只保留最小必要字段：步骤 / finishReason / 文本长度 / 工具数 / token。
@@ -1418,7 +1429,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           }
         }
         const hasWriteOp = successfulWriteIds.length > 0;
-        const wsChangedDuringTask = snapshotWorkspace(config.workspace?.root ?? config.workspace) !== wsSnapshotStart;
+        // 【WO-058 P10.4】只在真的执行过工具（因此取过基准快照）时才计算"工作区是否变化"。
+        // 纯问答任务 wsSnapshotStart 仍为 null，这里直接判定未变化，不做任何目录扫描。
+        const wsChangedDuringTask = wsSnapshotStart !== null
+          && snapshotWorkspace(config.workspace?.root ?? config.workspace) !== wsSnapshotStart;
         const artifactReported = successfulWriteIds.some((id) => artifactById.has(id));
         const hasRealWrite = hasWriteOp && (
           successfulWriteIds.some((id) => artifactById.get(id)?.contentChanged === true)
@@ -1578,9 +1592,26 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 首轮成功写入只证明"施工连续性"，不证明"整改成功"——后者由 repair.fingerprint 标注。
           let priorWrite = false;
           if (config?.allowPriorWrites && !hasRealWrite) {
+            // 【WO-058 P10.1/P10.2】历史写入证据必须能说清"属于哪个任务"。
+            // 旧实现遍历整个 session.messages：任何一次很早以前的写入都会被当作本轮
+            // 施工连续性的依据，跨任务污染无法排除。
+            // 新语义：
+            //   • 只采信"紧邻的上一个任务"（按 taskId 序列取当前任务的前一个）；
+            //   • 没有 taskId 的消息一律不采信（无法确认身份 ⇒ 不得作为完成证明）；
+            //   • 同一 tool_call_id 重复出现时，后写覆盖先写（Map.set 天然行为）。
+            const taskIdSeq = [];
+            for (const m of session.messages) {
+              if (m.taskId && taskIdSeq[taskIdSeq.length - 1] !== m.taskId) taskIdSeq.push(m.taskId);
+            }
+            const curIdx = taskIdSeq.lastIndexOf(task.id);
+            const prevTaskId = curIdx > 0 ? taskIdSeq[curIdx - 1] : null;
+            const priorScope = prevTaskId
+              ? session.messages.filter((m) => m.taskId === prevTaskId)
+              : [];
+
             const priorToolCalls = new Map();
             const priorOutcomes = new Map();
-            for (const m of session.messages) {
+            for (const m of priorScope) {
               if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
                 for (const tc of m.tool_calls) {
                   const n = tc?.function?.name ?? tc?.name ?? '';
@@ -1588,7 +1619,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 }
               }
               if (m.role === 'tool' && m.tool_call_id) {
-                // 【WO-057 P02.1】与上方一致：缺失结构化 outcome 一律未知，不默认成功。
+                // 【WO-057 P02.1】缺失结构化 outcome 一律未知，不默认成功。
                 priorOutcomes.set(m.tool_call_id, m._outcome ?? 'OUTCOME_UNKNOWN');
               }
             }
@@ -1707,8 +1738,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const isReadOnly = READ_ONLY_TOOLS.has(call.name);
         const expandThis = !isReadOnly || readIdx < fullFilesAffordable;
         if (isReadOnly) readIdx += 1;
- // §NRF-WO-014：统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
+        // §NRF-WO-014：统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
         if (call.name === 'write_file' || call.name === 'edit_file') toolStats.writes += 1;
+
+        // 【WO-058 P10.4】在第一次执行工具前取"执行前快照"。
+        // 此刻尚未产生任何副作用，等价于任务开始时的基准；而纯问答任务永远不会走到这一行。
+        ensureWorkspaceSnapshot();
 
         const result = await registry.execute(call, {
           workspace: config.workspace,
