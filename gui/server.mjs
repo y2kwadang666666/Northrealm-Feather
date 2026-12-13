@@ -333,18 +333,47 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
-        // 裁决模型：优先用户指定，其次当前活动模型（不擅自调用未授权云端）
-        const wantModel = body.model || config.model;
+        // 裁决模型身份来源（Fail-Closed，禁止静默回退全局 activeModel）：
+        // 1) 请求体显式 model（前端传比赛选定模型）
+        // 2) 比赛账本绑定的裁决模型
+        // 3) 比赛账本绑定的 Developer 模型
+        // 都来自配置名或真实 modelId；配置名需经现有 model-config 解析成完整条目。
+        const compForModel = competitionExists({ dataDir: DATA_DIR, competitionId })
+          ? loadCompetition({ dataDir: DATA_DIR, competitionId }) : null;
+        const configuredModels = listConfiguredModels(config);
+        const nameSet = new Set(configuredModels.map((m) => m.name));
+        const rawModels = Array.isArray(config.models) ? config.models : [];
+        const candidate = body.model
+          || compForModel?.arbModel
+          || compForModel?.dev?.model
+          || '';
+        if (!candidate) {
+          json(res, 400, {
+            error: 'no_arbiter_model', settled: false, competitionId,
+            message: 'no explicit arbiter model: set competition model or pass model',
+          });
+          return;
+        }
+        // 命中配置名 → 用该配置条目的完整连接信息（从 models 数组按 name 精确取，
+        // 不用 resolveModelConfig({cliName})：后者仍取全局 active 的 baseURL/model，会串味）；
+        // 否则 candidate 已是真实 modelId → 沿用当前端点连接信息。
+        let arbModelCfg = { baseURL: config.baseURL, model: candidate, contextWindow: config.contextWindow,
+          maxOutputTokens: config.maxOutputTokens, provider: config.provider };
+        const matched = rawModels.find((m) => (m.name || '') === candidate);
+        if (matched) {
+          arbModelCfg = {
+            baseURL: matched.baseURL || config.baseURL,
+            model: matched.modelId || matched.model || candidate,
+            contextWindow: Number(matched.contextWindow || config.contextWindow),
+            maxOutputTokens: Number(matched.maxOutputTokens || config.maxOutputTokens),
+            provider: matched.provider || config.provider,
+          };
+        }
+        const wantModel = arbModelCfg.model;
         const arb = await runArbitration({
           dataDir: DATA_DIR,
           workspace: createWorkspaceGuard(WORKSPACE),
-          model: {
-            baseURL: config.baseURL,
-            model: wantModel,
-            contextWindow: config.contextWindow,
-            maxOutputTokens: config.maxOutputTokens,
-            provider: config.provider,
-          },
+          model: arbModelCfg,
           requirement: body.requirement || '',
           reviewerClaim: body.reviewerClaim || '',
           developerRebuttal: body.developerRebuttal || '',
