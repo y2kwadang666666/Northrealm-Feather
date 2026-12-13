@@ -47,6 +47,7 @@ async function runDual(ws, script, opts = {}) {
       signal: new AbortController().signal,
       revTools: ['read_file', 'list_directory', 'search_files'],
       verdictCompletion: opts.verdictCompletion,
+      ...(opts.enableRecheck !== undefined ? { enableRecheck: opts.enableRecheck } : {}),
     });
     return { r, srv };
   } catch (e) {
@@ -308,4 +309,118 @@ test('S05: Developer 成功 + Reviewer PASS → 保留 "Code delivered as-is"', 
   assert.equal(String(r.devFirst?.state).toUpperCase(), 'COMPLETED');
   assert.match(r.finalReport, /Code delivered as-is/, '正常路径表述保持不变');
   assert.doesNotMatch(r.finalReport, /Developer execution state was FAILED/);
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// P03 审核意见进入整改：共享工程事实，不共享私有认知过程
+// ═══════════════════════════════════════════════════════════════════
+
+test('S06: 整改请求含审核意见与具体问题，不含 Reviewer 私有推理', async () => {
+  const ws = makeWs('s06');
+  const SECRET_THOUGHT = 'PRIVATE_REASONING_MARKER_I_am_unsure_about_this';
+  const revBody = 'F1: the export name does not match the requirement.\n'
+    + findingsVerdict('F1', 'export named wrong must be done');
+  const { r, srv } = await runDual(ws, [
+    { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const wrong = 1;\n' } }] },
+    { text: 'DEV first report: created src/app.js.' },
+    { reasoning: SECRET_THOUGHT, text: revBody },   // Reviewer 带私有推理 + 正式报告
+    { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const done = true;\n' } }] },
+    { text: 'DEV fixed the export name.' },
+  ]);
+  assert.equal(r.verdict, 'FINDINGS');
+  assert.ok(r.devSecond, 'FINDINGS 必须触发整改');
+
+  // 第二次 Developer 请求（该 session 的最后一次调用）
+  const devCalls = srv.requests.filter((q) => String(q.body?.model ?? '').includes('dev'));
+  const lastDev = devCalls[devCalls.length - 1];
+  const devPayload = JSON.stringify(lastDev.body);
+
+  // 必须包含：原始要求、审核意见、具体问题
+  assert.match(devPayload, /implement app\.js to export done/, '整改请求必须含原始要求');
+  assert.match(devPayload, /the export name does not match/, '整改请求必须含审核意见正文');
+  assert.match(devPayload, /export named wrong must be done/, '整改请求必须含具体问题依据');
+
+  // 不得包含：Reviewer 私有推理过程
+  assert.equal(devPayload.includes(SECRET_THOUGHT), false,
+    '整改请求不得携带 Reviewer 的私有推理过程（共享事实，不共享认知）');
+
+  // 联合报告保留 Reviewer 原文，但同样不含私有推理
+  assert.match(r.finalReport, /the export name does not match/, '联合报告保留 Reviewer 正式结论');
+  assert.equal(r.finalReport.includes(SECRET_THOUGHT), false, '联合报告不得泄漏私有推理');
+  await srv.close();
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// P07 复审能力（enableRecheck 默认关闭是原始产品设计）
+// ═══════════════════════════════════════════════════════════════════
+
+const findingsThenFix = (recheckText) => [
+  { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const wrong = 1;\n' } }] },
+  { text: 'DEV first report.' },
+  { text: 'F1 found.\n' + findingsVerdict('F1', 'wrong export') },
+  { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const done = true;\n' } }] },
+  { text: 'DEV corrected the export.' },
+  ...(recheckText === null ? [] : [{ text: recheckText }]),
+];
+
+test('K01: 默认（未开启 recheck）→ 只审核一次，无复审阶段', async () => {
+  const ws = makeWs('k01');
+  const { r, srv } = await runDual(ws, findingsThenFix(PASS_VERDICT));
+  await srv.close();
+  assert.equal(r.recheck, null, '默认不得启动复审');
+  assert.equal(r.recheckVerdict, null);
+  assert.doesNotMatch(r.finalReport, /P4 \(Reviewer recheck/, '默认联合报告不得出现 P4');
+  assert.match(r.finalReport, /recheck disabled by default/, 'audit facts 必须说明复审默认关闭');
+});
+
+test('K02: 显式 enableRecheck=true + 有整改 → 启动一次复审（P4）', async () => {
+  const ws = makeWs('k02');
+  const { r, srv } = await runDual(ws, findingsThenFix('RECHECK: fixed.\n' + PASS_VERDICT), { enableRecheck: true });
+  await srv.close();
+  assert.ok(r.recheck, '显式开启且整改后应启动复审');
+  assert.ok(r.recheckVerdict, '复审必须产出结构化裁决');
+  assert.match(r.finalReport, /P4 \(Reviewer recheck after correction\)/, '联合报告必须含 P4');
+  assert.match(r.finalReport, /RECHECK: fixed/, '复审原文必须保留');
+  // P1-P3 不被破坏
+  assert.match(r.finalReport, /P1 \(Developer first delivery\)/);
+  assert.match(r.finalReport, /P3 \(Reviewer original audit\)/);
+});
+
+test('K03: 复审无有效裁决 → DISPUTE，不自动 PASS', async () => {
+  const ws = makeWs('k03');
+  const { r, srv } = await runDual(ws, findingsThenFix('no structured verdict here'), { enableRecheck: true });
+  await srv.close();
+  assert.ok(r.recheck, '复审确实执行');
+  assert.equal(r.recheckVerdict, null, '无效复审裁决不得被解析');
+  assert.equal(r.verdict, 'DISPUTE', '复审无效必须 DISPUTE，不得自动 PASS');
+});
+
+test('K04: 复审不影响积分（revDelta 恒 null）', async () => {
+  const ws = makeWs('k04');
+  const { r, srv } = await runDual(ws, findingsThenFix(PASS_VERDICT), { enableRecheck: true });
+  await srv.close();
+  assert.equal(r.revDelta, null, 'revDelta 必须恒为 null');
+});
+
+test('K05: 无整改（首轮 PASS）→ 即使开启 recheck 也不复审', async () => {
+  const ws = makeWs('k05');
+  const { r, srv } = await runDual(ws, devWriteScript('REV ok.\n' + PASS_VERDICT), { enableRecheck: true });
+  await srv.close();
+  assert.equal(r.verdict, 'PASS');
+  assert.equal(r.devSecond, null, 'PASS 不触发整改');
+  assert.equal(r.recheck, null, '没有整改就没有可复审的对象，不得空转复审');
+});
+
+test('K06: 复审结论独立于首轮（复审 FINDINGS → DISPUTE）', async () => {
+  const ws = makeWs('k06');
+  const { r, srv } = await runDual(
+    ws,
+    findingsThenFix('RECHECK: still broken.\n' + findingsVerdict('F2', 'fix did not take effect')),
+    { enableRecheck: true },
+  );
+  await srv.close();
+  assert.ok(r.recheckVerdict);
+  assert.equal(r.recheckVerdict.verdict, 'FINDINGS');
+  assert.equal(r.verdict, 'DISPUTE', '复审仍有发现 → DISPUTE，保留双方报告待人工裁决');
+  assert.match(r.finalReport, /fix did not take effect/, '复审具体发现必须保留');
 });
