@@ -27,7 +27,7 @@ import { runTask, resumeTask } from '../core/loop.mjs';
 import { runDualAgent } from '../core/task.mjs';
 import {
   createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
-  championIntro, VERDICT_RULES,
+  championIntro, competitionFeedback, VERDICT_RULES,
 } from '../core/competition.mjs';
 import { runArbitration, verdictToKind, ARBITER_VERDICTS } from '../core/arbitration.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
@@ -472,6 +472,10 @@ const server = http.createServer(async (req, res) => {
           champion = {
             devIntro: championIntro({ role: 'developer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
             revIntro: championIntro({ role: 'reviewer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+            // 上一轮已裁决结果反馈（来自本场比赛账本；无裁决时为空串，不注入任何内容）。
+            // 这让连续多轮竞赛真正闭环：星数与上一轮结论进入双方的真实模型请求。
+            devFeedback: competitionFeedback(comp, { role: 'developer' }),
+            revFeedback: competitionFeedback(comp, { role: 'reviewer' }),
           };
           sseSend(res, 'champion', {
             competitionId, initialStars: comp.initialStars,

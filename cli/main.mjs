@@ -31,7 +31,7 @@ import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { registerDelegationTool, runDualAgent } from '../core/task.mjs';
 import {
-  createCompetition, loadCompetition, competitionExists, championIntro,
+  createCompetition, loadCompetition, competitionExists, championIntro, competitionFeedback,
 } from '../core/competition.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
@@ -418,6 +418,9 @@ async function cmdRun(cfg, goal, opts, t) {
         champion = {
           devIntro: championIntro({ role: 'developer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
           revIntro: championIntro({ role: 'reviewer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
+          // 上一轮已裁决结果反馈（真实账本；无裁决时为空，不注入）。
+          devFeedback: competitionFeedback(comp, { role: 'developer' }),
+          revFeedback: competitionFeedback(comp, { role: 'reviewer' }),
         };
         if (!opts.quiet) {
           process.stdout.write(`\x1b[35m[champion] ${comp.competitionId}  Developer ${comp.dev.stars} ★  vs  Reviewer ${comp.rev.stars} ★\x1b[0m\n`);
