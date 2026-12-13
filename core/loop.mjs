@@ -1348,8 +1348,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 用户通过 GUI 中途插话时，那条 user 消息会把本轮已发生的工具证据切在外面，
         // 收尾判定看不到写入 → 误判未完成。taskId 由写入侧统一打标，不依赖消息形态。
         // 历史 session（taskId 为 undefined）不满足筛选，自动回退到原有反向扫描，保持兼容。
+        // 【WO-059 P03.1】证据可信度必须显式标记。
+        // 有 taskId 匹配 ⇒ 这些消息确定属于当前任务，可作为执行证据。
+        // 回退到"反向找 user 消息"（旧 session 无 taskId）⇒ 消息归属无法确认，
+        //   只能作为上下文参考，**不得**作为当前任务的工具证据（否则跨任务污染无法排除）。
         let taskMessages = session.messages.filter((m) => m.taskId != null && m.taskId === task.id);
-        if (taskMessages.length === 0) {
+        const evidenceTrusted = taskMessages.length > 0;
+        if (!evidenceTrusted) {
           let anchorIdx = session.messages.length - 1;
           while (anchorIdx > 0) {
             const m = session.messages[anchorIdx];
@@ -1367,7 +1372,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 权限拒绝、超时、取消都不得被当成工程成功证据。
         const toolCallsById = new Map();
         const toolOutcomeById = new Map();
-        for (const m of taskMessages) {
+        // 【WO-059 P03.2】同一 tool_call_id 出现多次且结果不同 ⇒ 该 id 不可信。
+        // 真实模型与历史 Session 都可能复用 id（如回退重试、多个 mock 都叫 call_0），
+        // 后写覆盖先写会让"失败那次"被"成功那次"抹掉。冲突 id 一律不参与完成判定。
+        const conflictedToolIds = new Set();
+        for (const m of evidenceTrusted ? taskMessages : []) {
           if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
             for (const tc of m.tool_calls) {
               toolCallsById.set(tc.id, tc?.function?.name ?? tc?.name ?? '');
@@ -1379,10 +1388,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             // 旧版本 session 或写入前异常中断——一律 OUTCOME_UNKNOWN，绝不默认 COMPLETED。
             // 不得用 content 文本前缀（"[FAILED"）推测：那是模型可见文本，不是工程事实。
             const outcome = m._outcome ?? 'OUTCOME_UNKNOWN';
+            if (toolOutcomeById.has(m.tool_call_id) && toolOutcomeById.get(m.tool_call_id) !== outcome) {
+              conflictedToolIds.add(m.tool_call_id);
+            }
             toolOutcomeById.set(m.tool_call_id, outcome);
           }
         }
-        const isSuccess = (id) => toolOutcomeById.get(id) === 'COMPLETED';
+        const isSuccess = (id) => !conflictedToolIds.has(id) && toolOutcomeById.get(id) === 'COMPLETED';
         // 成功的写入工具 id（不含 execute_command——它是否产生文件变化需另凭客观证据）。
         const successfulWriteIds = [...toolCallsById.entries()]
           .filter(([, name]) => name === 'write_file' || name === 'edit_file')
@@ -1741,9 +1753,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // §NRF-WO-014：统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
         if (call.name === 'write_file' || call.name === 'edit_file') toolStats.writes += 1;
 
-        // 【WO-058 P10.4】在第一次执行工具前取"执行前快照"。
-        // 此刻尚未产生任何副作用，等价于任务开始时的基准；而纯问答任务永远不会走到这一行。
-        ensureWorkspaceSnapshot();
+        // 【WO-059 P03.5】只有可能产生副作用的工具才需要"执行前基准快照"。
+        // 只读工具（read_file / list_directory / search_files / read_tool_output / read_attachment）
+        // 不可能改变工作区，为它们扫描整个源码目录纯属浪费 I/O。
+        // 旧实现（WO-058）在"任何工具执行前"都取快照，导致"读一个文件"也要扫全项目。
+        if (!READ_ONLY_TOOLS.has(call.name)) ensureWorkspaceSnapshot();
 
         const result = await registry.execute(call, {
           workspace: config.workspace,
