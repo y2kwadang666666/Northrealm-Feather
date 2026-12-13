@@ -1,19 +1,19 @@
 /**
  * 【做什么】发布前安全检查：判断"当前代码是否可以安全地公开/打包"。
  * 【为什么存在】build-release.mjs 的注释里写着"绝不把内部目录打进发行包、绝不写 apiKey"，
- *   但那只是约定。上一轮审计已经证实：约定没有检查就会失守（docs/WO/ 目录规则从未匹配到文件，
- *   39 份内部工作令因此长期被 Git 跟踪）。本脚本把那些约定变成可执行判定。
+ * 但那只是约定。上一轮审计已经证实：约定没有检查就会失守（docs/WO/ 目录规则从未匹配到文件，
+ * 39 份内部因此长期被 Git 跟踪）。本脚本把那些约定变成可执行判定。
  * 【如何实现】四类检查，任一不通过即退出码 1：
- *   1) 索引检查   —— 暂存区/HEAD 是否含禁止公开的内部资产
- *   2) 历史检查   —— origin/main..HEAD 的待推送提交是否涉及内部资产
- *   3) 发行包检查 —— 指定目录（发行包解压结果）是否含用户数据/内部文档/凭据
- *   4) 凭据扫描   —— 文本文件里是否出现真实密钥特征（sk-/ghp_/PRIVATE KEY/apiKey=实值）
+ * 1) 索引检查 —— 暂存区/HEAD 是否含禁止公开的内部资产
+ * 2) 历史检查 —— origin/main..HEAD 的待推送提交是否涉及内部资产
+ * 3) 发行包检查 —— 指定目录（发行包解压结果）是否含用户数据/内部文档/凭据
+ * 4) 凭据扫描 —— 文本文件里是否出现真实密钥特征（sk-/ghp_/PRIVATE KEY/apiKey=实值）
  * 【与谁关联】scripts/build-release.mjs（构建前调用 checkWorkspace）、发布前的 GitHub 推送判断。
  * 【不可破坏的约定】
- *   - 只读：不修改任何文件、不执行 git 写操作。
- *   - 报告只输出路径与类别，绝不输出密钥明文（脱敏）。
- *   - 退出码语义：0=安全，1=不安全，2=环境错误（无法判断时按不安全处理，Fail-Closed）。
- *   - 检查项失败原因必须具体到路径，禁止只给"检查失败"。
+ * - 只读：不修改任何文件、不执行 git 写操作。
+ * - 报告只输出路径与类别，绝不输出密钥明文（脱敏）。
+ * - 退出码语义：0=安全，1=不安全，2=环境错误（无法判断时按不安全处理，Fail-Closed）。
+ * - 检查项失败原因必须具体到路径，禁止只给"检查失败"。
  */
 
 import fs from 'node:fs';
@@ -142,7 +142,7 @@ export function checkPackage(pkgDir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
-        // 【WO-059 P11.2】依赖目录内部不检查：node_modules 里出现 data/、tmp/ 命名的
+        // 依赖目录内部不检查：node_modules 里出现 data/、tmp/ 命名的
         // 子目录（如 exceljs/lib/doc/data、依赖包 tmp）是库的正常结构，不是用户数据。
         if (e.name === 'node_modules') continue;
         if (['.workbuddy', '.git'].includes(e.name)) {
@@ -230,8 +230,8 @@ export function collectTextFiles(root, limit = 3000) {
  * 工作区综合检查（供 build-release 与推送前判断调用）。
  * @param {object} [opt]
  * @param {boolean} [opt.includeHistory=true] 是否检查待推送历史。
- *   构建内部验证包时传 false：包内容由工作树决定，与历史是否含内部文件无关；
- *   判断"能否推送"时必须为 true。
+ * 构建内部验证包时传 false：包内容由工作树决定，与历史是否含内部文件无关；
+ * 判断"能否推送"时必须为 true。
  * @returns {{ok:boolean, checks:object[], violations:string[]}}
  */
 export function checkWorkspace({ cwd = REPO, pkgDir = null, scanSource = true, includeHistory = true } = {}) {

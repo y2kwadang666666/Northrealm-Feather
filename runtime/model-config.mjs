@@ -76,7 +76,7 @@ function extractActiveModel(cfg) {
   if (Array.isArray(cfg.models) && cfg.models.length > 0) {
     const active = cfg.activeModel;
  // 找到激活模型。
- // 【NRF-WO-021 防护】activeModel 指向的 name 在 models 里找不到时（数据不一致），
+ // activeModel 指向的 name 在 models 里找不到时（数据不一致），
  // 旧代码会让 m=undefined → return {} → baseURL 为空 → 前端测试连接报
  // "Failed to parse URL from /models"。改为 fallback 到第一个模型，
  // 保证 config.baseURL 永远有效，绝不静默产生空 URL。
@@ -95,7 +95,7 @@ function extractActiveModel(cfg) {
         timeoutMs: Number(m.timeoutMs || 120000),
         // 后端类型：ollama / vllm / strata / openai / other（用于 GUI 展示与未来差异化处理）
         provider: m.provider || 'openai',
-        // §NRF-WO-010-B 能力适配：透传能力声明与推理强度
+        // 能力适配：透传能力声明与推理强度
         capabilities: m.capabilities || {},
         reasoningEffort: m.reasoningEffort || '',
       };
@@ -137,7 +137,7 @@ export function listConfiguredModels(cfg) {
     modelId: m.modelId || m.model || '',
     isActive: (cfg.activeModel && m.name === cfg.activeModel) || (!cfg.activeModel && m.name === cfg.models[0]?.name),
     provider: m.provider || 'openai',
-    // §NRF-WO-010-B 能力适配：透传能力声明
+    // 能力适配：透传能力声明
     capabilities: m.capabilities || {},
     reasoningEffort: m.reasoningEffort || '',
   }));
@@ -218,7 +218,7 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     maxOutputTokens: Number(active.maxOutputTokens || 4096),
     temperature: Number(active.temperature ?? 0),
     timeoutMs: Number(active.timeoutMs || 120000),
-    // NRF-WO-021：顶层 maxSteps 是全局 Agent 工作参数（非模型属性），
+    // 顶层 maxSteps 是全局 Agent 工作参数（非模型属性），
     // 透传到调用端，避免 server 各处硬编码 12。默认 20（用户可改）。
     maxSteps: Number(cfg.maxSteps || 20),
     // 界面语言（顶层），供 GUI 启动时读取；缺省跟随系统判定。
@@ -232,7 +232,7 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
     persona: cfg.persona || '',
     source,
     configPath: cfgPath,
-    // §NRF-WO-010-B 能力适配
+    // 能力适配
     capabilities: active.capabilities || {},
     reasoningEffort: active.reasoningEffort || '',
     provider: active.provider || 'openai',

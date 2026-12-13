@@ -1,12 +1,12 @@
 /**
- * 【做什么】NRF-WO-022 阶段 B：Ollama 4B–9B 小模型真实 Agent 任务评测脚本。
- * 【为什么存在】工作令要求通过灵羽真实 Agent 执行链测试小模型，不是直接调 Ollama。
+ * 【做什么】 阶段 B：Ollama 4B–9B 小模型真实 Agent 任务评测脚本。
+ * 【为什么存在】要求通过灵羽真实 Agent 执行链测试小模型，不是直接调 Ollama。
  * 【如何实现】
- *   - 每个候选模型使用独立 FEATHER_HOME 与临时工作区，避免污染生产数据。
- *   - 每个模型跑 T01-T08 八类任务，记录状态、步数、耗时、Token、工具调用等。
- *   - 结果输出 JSON 到 docs/ollama-eval-results.json，供后续整理报告。
+ * - 每个候选模型使用独立 FEATHER_HOME 与临时工作区，避免污染生产数据。
+ * - 每个模型跑 T01-T08 八类任务，记录状态、步数、耗时、Token、工具调用等。
+ * - 结果输出 JSON 到 docs/ollama-eval-results.json，供后续整理报告。
  * 【使用】
- *   node scripts/small-model-eval.mjs --models qwen3.5:9b,qwen3:8b,qwen3.5:4b --base http://127.0.0.1:11434/v1 --tasks T01,T02
+ * node scripts/small-model-eval.mjs --models qwen3.5:9b,qwen3:8b,qwen3.5:4b --base http://127.0.0.1:11434/v1 --tasks T01,T02
  */
 
 import fs from 'node:fs';

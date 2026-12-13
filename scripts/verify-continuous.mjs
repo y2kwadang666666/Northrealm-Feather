@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P9 连续工作测试（真实连续多任务 + 取消 + 进程残留/资源检查）。
+ * 【做什么】 连续工作测试（真实连续多任务 + 取消 + 进程残留/资源检查）。
  * 【为什么存在】P9 要求"1 小时级连续工作，不得用无意义填充凑时间"，并核验：
  * - 连续多个真实任务能持续工作（不是只完成一次就崩）；
  * - 取消传播 + 子进程清理（无孤儿进程残留）；
@@ -64,7 +64,7 @@ async function countNodeProcs() {
 }
 
 async function main() {
- // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
+ // 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) {
@@ -80,7 +80,7 @@ async function main() {
   const t0 = Date.now();
   const procBefore = await countNodeProcs();
 
- //  T1 连续 6 个真实任务（读/写/统计/修复/分层/续作），逐个独立核验
+ // T1 连续 6 个真实任务（读/写/统计/修复/分层/续作），逐个独立核验
   {
     const ws = tmp('T1'); const dd = tmp('T1-data');
     const seq = [];
@@ -122,7 +122,7 @@ async function main() {
       `完成 ${done}/6：${seq.map((s) => (s.ok ? '✓' : '✗') + s.name).join(' ')}`);
   }
 
- //  T2 取消传播 + 子进程清理（无孤儿）
+ // T2 取消传播 + 子进程清理（无孤儿）
   {
     const ws = tmp('T2'); const dd = tmp('T2-data');
     fs.writeFileSync(path.join(ws, 'big.txt'), 'y'.repeat(50000), 'utf8');
@@ -132,7 +132,7 @@ async function main() {
     record('T2', '取消传播（任务落 CANCELLED）', cancelled ? 'PASS' : 'PARTIAL', `CANCELLED=${cancelled}；exit=${r.code}`);
   }
 
- //  T3 进程残留核验：CLI 子进程全部退出，无孤儿 node（按进程数前后差）
+ // T3 进程残留核验：CLI 子进程全部退出，无孤儿 node（按进程数前后差）
   {
     await new Promise((r) => setTimeout(r, 2000)); // 等残留进程（若有）稳定
     const procAfter = await countNodeProcs();
@@ -141,7 +141,7 @@ async function main() {
       `node 进程数 前=${procBefore} 后=${procAfter}（差 ${procAfter - procBefore}）；泄漏=${leaked}`);
   }
 
- //  T4 状态一致性：事件计数递增 + 无状态漂移（每个 CLI 独立 data-dir，互不串扰）
+ // T4 状态一致性：事件计数递增 + 无状态漂移（每个 CLI 独立 data-dir，互不串扰）
   {
     const dd = tmp('T4-data'); const ws = tmp('T4');
     fs.writeFileSync(path.join(ws, 'a.txt'), 'A'.repeat(500), 'utf8');

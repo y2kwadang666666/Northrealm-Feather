@@ -5,7 +5,7 @@
  *
  * 【为什么存在】此前模型服务不可用时，Gateway 重试耗尽后任务直接 FAILED，
  * 用户必须手动重发。本轮将"模型不可用→任务等待→服务恢复→自动继续"
- * 纳入核心研发范围（ §P1/§P2）。
+ * 纳入核心研发范围（ /）。
  *
  * 【如何实现】
  * - ModelServiceState：AVAILABLE / UNAVAILABLE / DEGRADED / CHECKING / UNCONFIGURED / CONFIG_ERROR
@@ -30,7 +30,7 @@
 
 import { ErrorCode, FeatherError } from '../core/contracts.mjs';
 
-//  模型服务状态（与 TaskState 完全分离）
+// 模型服务状态（与 TaskState 完全分离）
 export const ModelServiceState = Object.freeze({
   UNCONFIGURED: 'UNCONFIGURED',   // 尚未配置
   CHECKING: 'CHECKING',           // 正在检查
@@ -246,7 +246,7 @@ export class ModelHealthMonitor {
   }
 }
 
-//  全局监测器注册表（按 baseURL 共享，避免多会话重复探测）
+// 全局监测器注册表（按 baseURL 共享，避免多会话重复探测）
 const _monitors = new Map();
 
 /**

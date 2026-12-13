@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P7 四组 A/B/C/D × S/M/L 任务规模对照基准。
+ * 【做什么】 四组 A/B/C/D × S/M/L 任务规模对照基准。
  * 【为什么存在】 P7 要求：独立工作目录、关键对照重复 ≥3 次、完整成本（含子任务/摘要/重试），
  * 用真实收益决定默认策略，而不是拍脑袋。 只跑了 A/D 两端，B/C 中间组缺失（G24 PARTIAL）。
  * 【四组开关】
@@ -45,7 +45,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // §3.1 统一配置来源
+ // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -185,7 +185,7 @@ async function main() {
     }
   }
 
- //  汇总：按组比较（D 取 3 次均值，A/B/C 取单次）
+ // 汇总：按组比较（D 取 3 次均值，A/B/C 取单次）
   log('\n──────── 对照汇总（总token / 请求 / 成功率）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {

@@ -1,17 +1,17 @@
 /**
- * §NRF-WO-024 §3/§4/§5/§12 事件驱动故障注入测试（in-process，无 spawn）
+ * ///事件驱动故障注入测试（in-process，无 spawn）
  *
  * 【核心设计】废除固定 sleep 注入。复用灵羽真实执行链 runTask/resumeTask + 故障代理
- *   + onEvent 事件回调，在**真实事件边界**触发故障：
- *     - tool.result 成功（副作用已落盘）→ 触发故障代理拒绝后续 model.request
- *     - 监控 WAITING → 执行恢复/取消/追加/模型绑定
- *   完全 in-process（同 stability-test 架构），不 spawn 子进程，避免 sandbox 限制。
+ * + onEvent 事件回调，在**真实事件边界**触发故障：
+ * - tool.result 成功（副作用已落盘）→ 触发故障代理拒绝后续 model.request
+ * - 监控 WAITING → 执行恢复/取消/追加/模型绑定
+ * 完全 in-process（同 stability-test 架构），不 spawn 子进程，避免 sandbox 限制。
  *
  * 【故障代理真实性】记录 代理端点/触发事件/拒绝次数/实际错误/任务状态/恢复时间。
  * 【超时保护】未观察到预期事件 → NOT_TRIGGERED 安全结束，不无限等待。
  *
  * 场景：W01 WAITING→恢复 / W02 WAITING→取消 / W04 模型绑定保护
- *   （P02-A/B/C SIGKILL 需杀进程，另由 persistence-test 的事件驱动版覆盖）
+ * （P02-A/B/C SIGKILL 需杀进程，另由 persistence-test 的事件驱动版覆盖）
  *
  * 使用：node scripts/event-driven-fault-test.mjs [--model qwen3.5:9b]
  */
@@ -95,7 +95,7 @@ async function makeSession(baseURL) {
 const GOAL = '创建 lib/math.js，导出 add(a,b) 和 mul(a,b)。创建 lib/math.test.js，用 node:assert 测试 add(1,2)===3 和 mul(3,4)===12。运行 node lib/math.test.js 验证通过。';
 
 async function main() {
-  record(`NRF-WO-024 事件驱动故障注入 model=${MODEL} proxy=${PROXY}`);
+  record(`事件驱动故障注入 model=${MODEL} proxy=${PROXY}`);
 
   // ===== W01: WAITING → 恢复（副作用不重复）=====
   // 事件驱动：放行 1 个模型请求（让模型做第一步），之后持续拒绝后续请求 → 任务 WAITING

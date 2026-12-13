@@ -1,5 +1,5 @@
 /**
- * §NRF-WO-026 阶段E 真实模型记忆验证（R01-R04，需 Ollama 在线）
+ * 真实模型记忆验证（R01-R04，需 Ollama 在线）
  *
  * R01 跨会话恢复项目：会话1提出项目要求→归档→会话2继续同一项目→验证要求进入请求并被遵循
  * R02 跨模块工作：多模块，当前任务只涉及一个→验证读总体+相关模块，无关模块不进上下文
@@ -42,7 +42,7 @@ function runCli(goal, ws, opts = {}) {
 async function main() {
   const log = [];
   const record = (l) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${l}`);
-  record(`NRF-WO-026 真实模型记忆验证 model=${MODEL}`);
+  record(`真实模型记忆验证 model=${MODEL}`);
   const results = {};
 
   // ===== R01 跨会话恢复项目 =====

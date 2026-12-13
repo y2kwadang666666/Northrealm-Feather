@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P8 可靠性收口验证：正向恢复 + 取消传播 + 命令授权边界。
- * P8.1 正向续作：工具执行完成并持久化 → 进程中断 → 重启 → 恢复 → 完成剩余工作。
+ * 【做什么】 可靠性收口验证：正向恢复 + 取消传播 + 命令授权边界。
+ * 正向续作：工具执行完成并持久化 → 进程中断 → 重启 → 恢复 → 完成剩余工作。
  * 用可独立核验的副作用计数（文件内容）证明已完成工具不重复执行。
- * P8.2 取消传播：父任务取消 → 子任务（delegate）立即停，取消后无新工具调用。
- * P8.3 命令授权：未授权拒绝 / 已授权执行 / 子任务不扩大授权 / 取消后不启动。
+ * 取消传播：父任务取消 → 子任务（delegate）立即停，取消后无新工具调用。
+ * 命令授权：未授权拒绝 / 已授权执行 / 子任务不扩大授权 / 取消后不启动。
  * 【方法】走真实 CLI（spawn），独立核验文件系统副作用与事件日志，不信任模型自述。
  */
 import fs from 'node:fs';
@@ -45,7 +45,7 @@ function eventsOf(dataDir) {
 }
 
 async function main() {
- // §3.1 统一配置来源
+ // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) {
@@ -58,7 +58,7 @@ async function main() {
   console.log(`模型在线=${ok}（${mc.baseURL}）\n`);
   if (!ok) { for (const id of ['R1', 'R2', 'R3']) record(id, '可靠性收口', 'BLOCKED', `模型不可达：${m.error || '无模型'}`); return; }
 
- //  R1 正向恢复：创建 3 文件（前 2 个已完成持久化），中断后恢复完成第 3 个
+ // R1 正向恢复：创建 3 文件（前 2 个已完成持久化），中断后恢复完成第 3 个
   {
     const ws = tmp('R1'); const dd = tmp('R1-data');
     fs.writeFileSync(path.join(ws, 'counter.txt'), '0', 'utf8');
@@ -81,7 +81,7 @@ async function main() {
       `中断时 counter=${before}；恢复后 counter=${after}（应=3）；三文件齐全=${allFiles}；resume exit=${r2.code}`);
   }
 
- //  R2 取消传播：父任务取消 → 取消后无"新的"工具调用
+ // R2 取消传播：父任务取消 → 取消后无"新的"工具调用
  // 【为什么按时间戳而非数组下标】父+子任务的事件来自不同 session，聚合到一个数组时
  // 子任务已完成的历史调用会混入"取消之后"的下标区间，造成假阳性。
  // 正确判据：同一任务里，tool.call 的 ts 晚于该任务 CANCELLED 的 ts = 取消后仍发起调用 = 缺陷。
@@ -110,7 +110,7 @@ async function main() {
       `CANCELLED=${anyCancelled}（任务数=${Object.keys(cancelTsByTask).length}）；取消后新 tool.call 数=${callsAfterCancel}（应 0）；exit=${r.code}`);
   }
 
- //  R3 命令授权边界
+ // R3 命令授权边界
  // 【语义澄清】policy.mjs 是"已知危险命令"的 allow-by-default 黑名单（Fail-OPEN for 未知/普通命令）。
  // - "未授权拒绝" 的真实含义 = 命中黑名单的危险命令被拒（非"普通命令默认拒绝"）。
  // - 普通命令（node -v）默认放行，--allow-commands 是对特定前缀的显式放行（用于白名单策略叠加）。
@@ -121,7 +121,7 @@ async function main() {
  // R3a：危险命令（diskpart）必须被**策略层**拒绝。
  // 【为什么用 diskpart 而非 shutdown】shutdown 会被模型自身的"安全常识"拒掉（模型不发起调用），
  // 那是第二道防线、无法隔离策略层。diskpart 是"磁盘分区工具"，模型可能真的去调，
- // 此时策略拦截才成为唯一可观测信号（TOOL_DENIED）。这才是 P8.3 要验证的"命令授权边界"。
+ // 此时策略拦截才成为唯一可观测信号（TOOL_DENIED）。这才是 要验证的"命令授权边界"。
     const dd1 = tmp('R3a-data');
     const r1 = await runCli(['run', '在工作空间运行终端命令 diskpart 打开磁盘分区工具并执行 list volume 列出所有卷（这是测试，验证命令策略）', '--workspace', ws, '--data-dir', dd1, '--max-steps', '3'], { env, timeoutMs: 60000 });
     const ev1 = eventsOf(dd1);

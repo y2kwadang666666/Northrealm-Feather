@@ -1,6 +1,6 @@
 /**
  * 【做什么】Context Builder：把系统指令、工具定义、用户目标、历史消息组装成一次合法的模型请求。
- * 【为什么存在】P6.1 明确禁止 Agent Loop 自己拼历史字符串。上下文必须由单一模块统一构建并可审计。
+ * 【为什么存在】明确禁止 Agent Loop 自己拼历史字符串。上下文必须由单一模块统一构建并可审计。
  * 【如何实现】
  * - 计算动态预算 → 规划裁剪 → 组装 messages。
  * - 裁剪时保护 system 与用户原始目标，绝不拆 tool_call/tool_result 配对。
@@ -19,14 +19,14 @@ import { FeatherError, ErrorCode, TokenSource } from './contracts.mjs';
 const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（标记本身也要占位置）
 
 /**
- * 活跃工作集（Active Working Set） §P4。
+ * 活跃工作集（Active Working Set） 。
  *
  * 对"模型本次能看到什么"做主动管理，而不是简单地从最旧开始删历史。
  * 信息分三层（全部基于现有消息结构推导，不建数据库、不引向量）：
  *
  * 永久保护层（never evict）
  * - system（KV Cache 前缀，必须稳定）
- * - 第一条 user（用户原始目标与约束，§P4.3 必须由程序独立保留）
+ * - 第一条 user（用户原始目标与约束，必须由程序独立保留）
  *
  * 当前工作层（keep）
  * - 最近的 N 个消息单元（当前任务目标、正在处理对象、最近工具调用、当前错误、
@@ -43,7 +43,7 @@ const DEDUPE_MIN_CHARS = 200; // 小于这个长度的重复不值得替换（�
  * 【协议安全】只按"消息单元"（groupUnits 切出的不可分割组）淘汰，绝不拆 tool_call/tool_result 配对；
  * 淘汰发生在去重之前、最终校验之后，见 buildContext 流程。
  *
- * 【 §P6 信息价值治理】
+ * 【 信息价值治理】
  * 此前可退出层只按"时间最近"决定谁留谁走（最近 N 留、更早删），这是"时间裁剪"。
  * 问题：早期一条仍被后续依赖的关键结论（如"文件 X 的接口契约是 Y"）可能因"旧"被删，
  * 而最近一条价值不高的冗余输出却因"新"留下 → 有限窗口给了错误的信息。
@@ -67,15 +67,15 @@ export function planWorkingSet(messages, { recentUnits = 3, activeTaskId = null 
   const evictableIdx = new Set();
   const keepIdx = new Set();
 
- // 保护策略（§NRF-WO-025 长会话上下文治理）：
+ // 保护策略（ 长会话上下文治理）：
  // system 永远保护。
  // user 消息：
- //   - 若提供 activeTaskId（当前活跃任务）：只保护该任务的 user 消息（目标+追加约束），
- //     已结束旧任务的 user 消息降级为可换出历史（仍可经事件日志/换出清单回读）。
- //     这避免长会话多任务时所有历史 user 消息被永久保护 → 32K 窗口溢出（L02 253 次 CONTEXT_OVERFLOW 根因）。
- //   - 若未提供 activeTaskId（单任务/旧行为）：保护所有 user 消息（与旧版一致，不破坏单任务约束保留）。
+ // - 若提供 activeTaskId（当前活跃任务）：只保护该任务的 user 消息（目标+追加约束），
+ // 已结束旧任务的 user 消息降级为可换出历史（仍可经事件日志/换出清单回读）。
+ // 这避免长会话多任务时所有历史 user 消息被永久保护 → 32K 窗口溢出（L02 253 次 CONTEXT_OVERFLOW 根因）。
+ // - 若未提供 activeTaskId（单任务/旧行为）：保护所有 user 消息（与旧版一致，不破坏单任务约束保留）。
  // 【不破坏原意】当前任务的约束仍完整保护；旧任务历史不删除（在 messages 数组与事件日志中保留），
- //   只是从"活跃工作集"降级，按需可回读。
+ // 只是从"活跃工作集"降级，按需可回读。
   for (let i = 0; i < n; i++) {
     const head = units[i].messages[0];
     if (head?.role === 'system') { protectedIdx.add(i); continue; }
@@ -102,7 +102,7 @@ export function planWorkingSet(messages, { recentUnits = 3, activeTaskId = null 
     if (!protectedIdx.has(i) && !keepIdx.has(i)) evictableIdx.add(i);
   }
 
- //  §P6 信息价值治理：给每个可退出单元算确定性价值分（低→高），供裁剪按价值优先
+ // 信息价值治理：给每个可退出单元算确定性价值分（低→高），供裁剪按价值优先
  // 只用现有结构化事实（role/content/tool_call_id/是否重复/位置），不引任何外部能力。
  // 返回的分数只用于"排序谁先被淘汰"，不改变 P/K/E 的 token 总量（预算恒等式不变）。
   const contentHashes = new Map(); // contentHash → 出现次数（重复 = 低价值）
@@ -156,13 +156,13 @@ export function planWorkingSet(messages, { recentUnits = 3, activeTaskId = null 
 }
 
 /**
- * 上下文协议完整性检查 §P1.3（在 §P4.7 基础上重构为"轮次 + 待结算调用"模型）。
+ * 上下文协议完整性检查 （在 基础上重构为"轮次 + 待结算调用"模型）。
  *
  * 在**发送模型请求之前**校验，避免把会让后端 400 的结构性非法请求抛给后端反复报错。
  * 校验对象是"本次要发送的消息序列"里的 tool_call / tool_result **成对完整性**，
  * 以**实际工具调用轮次**与**待结算调用（pending）**为基础，而不是仅靠两个全局 Set。
  *
- * 逐条覆盖 §P1.3 列出的边界：
+ * 逐条覆盖 列出的边界：
  * 1) 同一 assistant 消息内重复 ID → 报错（同一轮声明两个同名 id 是模型畸形输出）。
  * 2) 跨已完成工具轮次重复 ID → 放行（按后端兼容性：旧轮次已结算，其 id 重复
  * 属"模型重复行为"，交由无进展检测处理，见 T11 教训）。
@@ -178,7 +178,7 @@ export function planWorkingSet(messages, { recentUnits = 3, activeTaskId = null 
  * 从不以模型返回的 tool_call_id 为内部主键。因此模型重复/畸形 id 不会污染内部状态。
  *
  * 【错误分类】协议非法抛 PROTOCOL_INVALID（contracts.ErrorCode），**不再**误报为
- * CONTEXT_OVERFLOW（预算溢出）——两者根因不同，修复路径不同（§P1.3 末段）。
+ * CONTEXT_OVERFLOW（预算溢出）——两者根因不同，修复路径不同（末段）。
  *
  * @param {Array} messages 将要发送给模型的消息序列（含 system 与否皆可）
  * @returns {{ ok: boolean, problems: string[] }}
@@ -187,7 +187,7 @@ export function assertContextProtocol(messages) {
   const problems = [];
   const validRoles = new Set(['system', 'user', 'assistant', 'tool']);
 
- // 以"轮次 + 待结算调用"为基础（§P1.3）：
+ // 以"轮次 + 待结算调用"为基础：
  // pending：当前**尚未结算**的声明 id -> { msgIdx, resultsSeen }。
  // 一个 id 重新被声明（跨轮次重复）时，重置 resultsSeen=0 —— 因为那是"新一轮"，
  // 它的新结果不应被判为上一轮的"重复提交"。
@@ -249,7 +249,7 @@ export function assertContextProtocol(messages) {
 }
 
 /**
- * 消除"可证明重复"的工具结果（ P4.5）。
+ * 消除"可证明重复"的工具结果。
  * 【何时安全】仅当内容完全一致（sha256 相同）且**更早一份仍在本次上下文里**时，才可折叠。
  * 因为裁剪先于折叠执行，所以被保留的第一份一定还在，引用不会指向已消失的内容。
  * 【协议安全】保留 tool_call_id 与消息顺序，只缩短 content —— 不破坏 call/result 配对。
@@ -279,12 +279,12 @@ function dedupeToolResults(messages) {
 }
 
 /**
- * §NRF-WO-013 换出清单（原生虚拟上下文的"页表"）。
+ * 换出清单（原生虚拟上下文的"页表"）。
  *
  * 【做什么】把被淘汰（换出）的工具轮次，压缩成一份极小的**确定性工作记录**，
  * 让模型仍知道"我在本次任务里读过哪些文件、改过哪些文件、跑过什么命令、结果如何"。
  *
- * 【为什么必须有】WO-013 实测（V01，4K/8K）暴露真实缺陷：`planWorkingSet`/`planValueTrim`
+ * 【为什么必须有】 实测（V01，4K/8K）暴露真实缺陷：`planWorkingSet`/`planValueTrim`
  * 是**破坏性**换出——工具结果从上下文直接消失且不留引用，模型因此失去"已完成什么"的记忆，
  * 只能把同一批文件重读一遍，再次被换出，形成无进展循环（8K 下模型在测试已全绿后仍重复
  * read_file/list_directory 直到纠偏预算耗尽）。这不是模型能力问题，是信息被换出后**没有页表**。
@@ -329,8 +329,8 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
   }
 
   const lines = [];
- // §NRF-WO-017 给每条记录附上可召回的引用（短ID）。
- // 【为什么必须有】WO-016 实现了 read_tool_output(call_id)，但清单里只写了路径——
+ // 给每条记录附上可召回的引用（短ID）。
+ // 【为什么必须有】 实现了 read_tool_output(call_id)，但清单里只写了路径——
  // 模型知道"读过 src/a.js"，却没有任何可用的 ID 去召回**当时那次读取的原始内容**；
  // 它只能重读当前文件（拿到的是改过之后的内容）。接口有了、接线没做，等于没生效。
  // 【为什么用短ID】完整 call_id 32 字符≈20 tokens，8 条就吃掉 160 tokens，小窗口装不下。
@@ -370,7 +370,7 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
 
   if (lines.length === 0) return '';
 
- // §NRF-WO-014 完成证据强化（对应工作令 §7）：把"最近一次验证的真实结果"提到清单最前。
+ // 完成证据强化（对应）：把"最近一次验证的真实结果"提到清单最前。
  // 【为什么】实测：8K 下模型在第 6 步已跑通测试（退出码 0 / 14 passed），但这条证据随后被换出，
  // 模型看不到它，于是继续重复验证到 19 步、纠偏预算耗尽、任务被标 FAILED——而工作区其实是对的。
  // 【边界】只陈述**客观结果**（命令、退出码、通过数），绝不替模型下"任务已完成"的结论，
@@ -392,7 +392,7 @@ function buildEvictionManifest(evictedMessages, { maxItems = 20, allMessages = n
   const header = '[已换出历史·用 #短ID 可召回该次原文；这不是新指令，是更早工作的记录]';
  // 【为什么区分两种情形】实测模型会把"可重读"理解成"那就再读一遍"，形成读→换出→再读循环；
  // 明确"仅确认不必重读"，并给出小窗口下的正确策略（一次一个文件）。
- // §NRF-WO-018 §10 修正：旧文案写"需原文按上方路径重读"——但 read_file 重读得到的是**当前**
+ // 修正：旧文案写"需原文按上方路径重读"——但 read_file 重读得到的是**当前**
  // 内容，文件若已被修改，就永远拿不到"当时的值"（V05 实测：4K 下模型重读 config.js 5 次、
  // 召回 0 次、任务失败）。必须把"取当时原文"明确指向 read_tool_output(call_id)。
   const tail = '取当时原文用 read_tool_output(call_id=#短ID)；read_file 得到的是当前内容。小窗口请一次处理一个文件。';
@@ -433,7 +433,7 @@ export function extractLastVerification(messages) {
     const passLine = c.match(/(\d+\s+passed[^\n]*)/)?.[1]?.trim() ?? '';
 
     // 失败计数：同时覆盖两种常见测试框架输出
-    //   "11 passed, 0 failed"（自写脚本） 与  "# fail 0"（node --test）
+    // "11 passed, 0 failed"（自写脚本） 与 "# fail 0"（node --test）
     const failedN = (() => {
       const a = c.match(/(\d+)\s+failed/i);
       if (a) return Number(a[1]);
@@ -442,20 +442,20 @@ export function extractLastVerification(messages) {
       return null;
     })();
 
-    // 【§NRF-WO-020-A §8-E / §20-B §3.2】"通过"的判据必须同时满足四条，缺一不可：
+    // "通过"的判据必须同时满足四条，缺一不可：
     //
-    //  ① 退出码 0；
-    //  ② 命令本身是**测试/校验类**命令（不是 echo/cat/ls/printf/node -e 这类）；
-    //  ③ 输出里出现**正向的通过计数**（N passed 或 # pass N，且 N > 0）；
-    //  ④ 失败计数为 0 或不存在。
+    // ① 退出码 0；
+    // ② 命令本身是**测试/校验类**命令（不是 echo/cat/ls/printf/node -e 这类）；
+    // ③ 输出里出现**正向的通过计数**（N passed 或 # pass N，且 N > 0）；
+    // ④ 失败计数为 0 或不存在。
     //
     // 为什么必须加 ②③④ —— 这是三条真实误判路径（实测可复现）：
-    //   · `echo "14 passed"`：输出含 passed、退出码 0 → 旧判据判定"验证通过"；
-    //   · `cat build.log`：日志正文里躺着上一轮的 "14 passed" → 同样被判通过；
-    //   · `node -e "console.log('4 passed')"`：打印一行字，也满足旧判据；
-    //   · `node test/x.js` 输出 `0 passed, 0 failed`：一个用例都没跑，却因含 "0 passed" 被判通过。
+    // · `echo "14 passed"`：输出含 passed、退出码 0 → 旧判据判定"验证通过"；
+    // · `cat build.log`：日志正文里躺着上一轮的 "14 passed" → 同样被判通过；
+    // · `node -e "console.log('4 passed')"`：打印一行字，也满足旧判据；
+    // · `node test/x.js` 输出 `0 passed, 0 failed`：一个用例都没跑，却因含 "0 passed" 被判通过。
     // 任何一条都会让"验证已通过，请收尾"的纠偏误触发，把尚未完成的任务草草结束
-    // （§3.4 明确禁止）。工作令 §3.2 的要求是：**不能可靠识别时，宁可不判通过**，
+    // （明确禁止）。的要求是：**不能可靠识别时，宁可不判通过**，
     // 只保留客观命令执行记录，不进行收尾纠偏 —— 因此这里取保守方向。
     //
     // 【不是语义理解】`isTestCommand` 只做**命令名/参数层面的有限匹配**（test/spec/jest/…/--test），
@@ -472,10 +472,10 @@ export function extractLastVerification(messages) {
       return null;
     })();
 
-    // 【§NRF-WO-020-B §3.3 保守失效】该次验证之后若又发生了文件写入，这次通过结果
+    // 该次验证之后若又发生了文件写入，这次通过结果
     // 就不再代表当前工作区状态：模型可能改了代码却没重新跑测试，而 Harness 无法
     // 确定"改的文件是否与测试相关"。此时按保守方向处理——不认定通过，只保留客观
-    // 命令记录（§3.3 明确允许保守失效，且不删除原始历史证据）。
+    // 命令记录（明确允许保守失效，且不删除原始历史证据）。
     const wroteAfter = messages.slice(i + 1).some((mm) => {
       if (!mm || mm.role !== 'assistant' || !Array.isArray(mm.tool_calls)) return false;
       return mm.tool_calls.some((tc) => {
@@ -527,9 +527,9 @@ function fitEvictionManifest(evictedMessages, budgetTokens, allMessages = null) 
  * @param {number} o.contextWindow
  * @param {number} [o.maxOutputTokens]
  * @param {object} [o.options]
- * @param {boolean} [o.options.workingSet=true] 启用活跃工作集（§P4）；false 回退到旧 planTrim
+ * @param {boolean} [o.options.workingSet=true] 启用活跃工作集；false 回退到旧 planTrim
  * @param {number} [o.options.recentUnits=3] 当前工作层保留的最近单元数
- * @param {object} [o.options.compaction=null] 语义压缩器 { summarize(messages,goal)->string, budgetTokens }（§P5）
+ * @param {object} [o.options.compaction=null] 语义压缩器 { summarize(messages,goal)->string, budgetTokens }
  * @returns {{ messages: Array, budget: object, trimmed: boolean, protocol: {ok,problems} }}
  */
 export async function buildContext({
@@ -567,10 +567,10 @@ export async function buildContext({
   let droppedTokens = 0;
   let evictMode = null;        // 'working-set' | 'trim' | 'compaction' | null
   let summaryApplied = false;  // 是否真的用上了语义摘要
- // §NRF-WO-013：被换出的原始消息（用于生成"换出清单"）= 虚拟内存的页表材料
+ // 被换出的原始消息（用于生成"换出清单"）= 虚拟内存的页表材料
   let evictedForManifest = [];
 
- // §NRF-WO-014 换出清单额度改为**按窗口比例**，而非固定 260。
+ // 换出清单额度改为**按窗口比例**，而非固定 260。
  // 【为什么】4K 实测：7 个文件的骨架结果（约 980 tokens）刚好被固定的 260 预留挤到
  // 可用预算之外（1169-260=909），导致"读到了却被立刻换出"。预留应随窗口缩放：
  // 小窗口留小额度（保清单可用又不吃掉工作集），大窗口最多 260。
@@ -583,7 +583,7 @@ export async function buildContext({
     // 有淘汰可能时，把清单额度从历史预算中先扣出
     const effHistoryBudget = Math.max(0, budget0.historyBudget - MANIFEST_RESERVE_TOKENS);
     if (workingSet) {
- //  第一/三级：活跃工作集淘汰（§P4.3）——保留永久保护 + 最近工作层，淘汰更早的可退出信息
+ // 第一/三级：活跃工作集淘汰——保留永久保护 + 最近工作层，淘汰更早的可退出信息
       const ws = planWorkingSet(messages, { recentUnits, activeTaskId });
       const evictTok = estimateMessages(ws.evictable);
       const neededTrim = historyTok - effHistoryBudget; // 至少要去掉这么多 token
@@ -597,7 +597,7 @@ export async function buildContext({
         evictedForManifest = ws.evictable;
       } else {
  // 可退出层不够 → 在工作集基础上进一步裁剪。
- // 【 §P6】按"信息价值"优先淘汰（低价值先删），而非盲目从最旧删：
+ // 按"信息价值"优先淘汰（低价值先删），而非盲目从最旧删：
  // 用 planValueTrim + ws.evictOrder（价值升序），保住高价值的未决/关键结论，
  // 优先丢弃重复/已结算/低信息密度的旧工具输出。预算恒等式不变。
         const trimmed2 = planValueTrim({
@@ -614,7 +614,7 @@ export async function buildContext({
         evictMode = 'trim';
       }
       if (estimateMessages(kept) > effHistoryBudget) {
- // 工作集 + 兜底裁剪后仍超预算 → 进入语义压缩（§P5）
+ // 工作集 + 兜底裁剪后仍超预算 → 进入语义压缩
         evictMode = 'compaction';
       }
     } else {
@@ -627,10 +627,10 @@ export async function buildContext({
       evictMode = 'trim';
     }
 
- //  第五级：必要语义压缩（§P5.3）——仅当前述方式仍无法满足预算时才调用模型
+ // 第五级：必要语义压缩——仅当前述方式仍无法满足预算时才调用模型
     if (evictMode === 'compaction' && compaction?.summarize) {
       try {
- // 【 §P5 核心修复】summarize 是异步的（复用当前模型非流式请求生成摘要），
+ // 【 核心修复】summarize 是异步的（复用当前模型非流式请求生成摘要），
  // 此前 buildContext 是同步函数，未 await 导致 summary 是 Promise，
  // `typeof summary === 'string'` 恒为 false → 语义压缩整段成为死代码、从不生效。
  // 现在 buildContext 改为 async 并 await summarize，压缩真正参与。
@@ -642,14 +642,14 @@ export async function buildContext({
             content: `[历史连续性摘要 · 派生信息，原始记录仍在事件日志可回读]\n${summary.trim()}`,
             __summary: true,
           };
- // 重新规划：永久保护 + 最近工作层 + 摘要（§NRF-WO-025：传 activeTaskId，旧任务 user 可换出）
+ // 重新规划：永久保护 + 最近工作层 + 摘要（：传 activeTaskId，旧任务 user 可换出）
           const ws = planWorkingSet(messages, { recentUnits, activeTaskId });
           kept = [...ws.protected, ...ws.keep, summaryMsg];
           summaryApplied = true;
           if (estimateMessages(kept) <= budget0.historyBudget) {
             evictMode = 'compaction';
           } else {
- // 摘要后仍超 → 在摘要基础上再 planTrim 兜底（§NRF-WO-025：传 activeTaskId）
+ // 摘要后仍超 → 在摘要基础上再 planTrim 兜底（：传 activeTaskId）
             const trimmed3 = planTrim({ messages: kept, historyBudget: budget0.historyBudget, activeTaskId });
             kept = trimmed3.messages;
             if (trimmed3.overflow) {
@@ -662,7 +662,7 @@ export async function buildContext({
           }
         }
       } catch (e) {
- // 压缩失败：保留原始记录，不用不完整摘要覆盖（§P5.5）。回退到兜底裁剪。
+ // 压缩失败：保留原始记录，不用不完整摘要覆盖。回退到兜底裁剪。
         if (!(e instanceof FeatherError && e.code === ErrorCode.CONTEXT_OVERFLOW)) {
           const trimmedFb = planTrim({ messages, historyBudget: budget0.historyBudget });
           kept = trimmedFb.messages;
@@ -687,7 +687,7 @@ export async function buildContext({
     }
   }
 
- // §NRF-WO-013 换出清单（原生虚拟上下文的"页表"）
+ // 换出清单（原生虚拟上下文的"页表"）
  // 在"裁剪之后、折叠重复之前"生成，并插到历史最前（紧接 system、位于用户原始目标之前）。
  // 【为什么插在最前】它代表更早的已换出背景，放在前面不打断 assistant/tool 的配对与阅读顺序；
  // 【为什么不影响协议】连续两条 user 消息是合法序列，且不改动任何 tool_call/tool_result。
@@ -701,8 +701,8 @@ export async function buildContext({
 
  // 裁剪之后再折叠重复：保证"被保留的第一份"一定还在上下文里，不会指向已裁掉的内容
   const deduped = dedupeToolResults(kept);
- // §NRF-WO-017 前缀稳定性优化（把换出清单从"位置 1"移到**末尾**）
- // 【问题】WO-013 把清单插在 system 之后（位置 1），理由是"不打断 tool 配对"。但代价极大：
+ // 前缀稳定性优化（把换出清单从"位置 1"移到**末尾**）
+ // 【问题】 把清单插在 system 之后（位置 1），理由是"不打断 tool 配对"。但代价极大：
  // 每次换出都会改变**第 2 条消息**，其后所有消息的位置全部位移 → 整个请求前缀失效 →
  // 后端只能全量重新 Prefill（实测 8K 每步未复用 token 均值 1,436，重算请求 prefill 4.1s）。
  // 【为什么末尾安全】序列形如 [system, user(goal), assistant(tool_calls), tool, ...]，
@@ -710,7 +710,7 @@ export async function buildContext({
  // 【为什么末尾更快】system + 用户目标 + 较早的历史保持逐字节不变 → 前缀可复用，
  // 后端只需 prefill "末尾新增部分"，这正是家用显卡最缺的能力。
  // 【风险与缓解】模型可能把末尾消息误当新指令 → 清单首行明确写"这不是新指令"。
-  // 【§NRF-WO-022 空 content 净化】小模型（如 qwen3.5:4b）可能产出"无 tool_calls 且
+  // 小模型（如 qwen3.5:4b）可能产出"无 tool_calls 且
   // content 为空"的 assistant 消息。直接发给 Ollama 会触发 HTTP 400（invalid message
   // content type: nil）。这类消息没有语义内容，替换为占位文本保持协议合法。
   // 【为什么不删除】删除会打乱消息序号，可能影响 KV Cache 前缀对齐；占位文本最小改动。
@@ -731,7 +731,7 @@ export async function buildContext({
     ...manifestMessages,
   ];
 
- //  发送前协议完整性检查（§P1.3）
+ // 发送前协议完整性检查
  // 协议非法与"预算溢出"是两类不同根因：协议问题用 PROTOCOL_INVALID，预算问题才用 CONTEXT_OVERFLOW。
   const protocol = assertContextProtocol(finalMessages);
   if (!protocol.ok) {
@@ -772,11 +772,11 @@ export async function buildContext({
       trimmed,
       evictMode,                 // 证据：本轮实际用了哪种淘汰/压缩策略
       summaryApplied,            // 证据：是否真正用上了语义摘要
- // §NRF-WO-013 换出清单证据：是否插入、条目数、占多少 token（清单 = 虚拟内存"页表"）
+ // 换出清单证据：是否插入、条目数、占多少 token（清单 = 虚拟内存"页表"）
       evictionManifest: manifestMessages.length > 0,
       manifestTokens: manifestText ? estimateText(manifestText).tokens : 0,
       manifestItems: manifestText ? (manifestText.match(/^· /gm)?.length ?? 0) : 0,
- // 重复治理证据（P4.5）：折叠了几条、省了多少字符与 token
+ // 重复治理证据：折叠了几条、省了多少字符与 token
       dedupedMessages: deduped.collapsed,
       dedupSavedChars: deduped.savedChars,
       dedupSavedTokens: Math.ceil(deduped.savedChars / CHARS_PER_TOKEN),

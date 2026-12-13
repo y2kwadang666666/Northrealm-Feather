@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P1.2 持续工作验证：区分"同一 Agent 运行时持续工作"与"同一会话累计上下文压力"
+ * 【做什么】 持续工作验证：区分"同一 Agent 运行时持续工作"与"同一会话累计上下文压力"
  * 两类**不能互相替代**的连续运行形态，并按任务类型做**独立确定性验收**（禁止仅以 exit=0 判断成功）。
- * 【为什么存在】 的 soak 只是"循环启动独立 CLI 进程"（§P1.2 第 5 类），只能证明重复任务执行
+ * 【为什么存在】 的 soak 只是"循环启动独立 CLI 进程"（第 5 类），只能证明重复任务执行
  * 稳定性，不能证明长期驻留 Agent 的资源稳定性；且其验收仅凭 exit=0 + 简单 stdout 匹配，
- * 把"进程退出码 0"误当"业务完成"。本脚本补上 §P1.2 的 B（同进程持续）与 C（同会话累计压力）两类。
+ * 把"进程退出码 0"误当"业务完成"。本脚本补上 的 B（同进程持续）与 C（同会话累计压力）两类。
  * 【如何实现】
  * - 直接 import 产品核心（runTask/store/registry），在**同一个 Node 进程**内连续跑多任务（B 类），
  * 以及**同一 session** 连续多轮（C 类），全程在同一运行时驻留。
@@ -44,7 +44,7 @@ function record(id, name, status, detail) {
 
 function tmp(tag) { return fs.mkdtempSync(path.join(os.tmpdir(), `feather-sust-${tag}-`)); }
 
-/** 探测模型是否在线（§3.1 统一配置来源，用产品实际调用链，非 curl） */
+/** 探测模型是否在线（统一配置来源，用产品实际调用链，非 curl） */
 async function modelBase() {
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
@@ -150,11 +150,11 @@ async function main() {
   const rssDelta = Math.round((memEnd.rss - memStart.rss) / 1048576);
   record('B1', `同一 Agent 运行时连续工作（同进程连续 ${B_N} 任务，独立验收）`, bOk === bTotal ? 'PASS' : bOk >= bTotal * 0.6 ? 'PARTIAL' : 'FAIL',
     `完成 ${bOk}/${bTotal}（文件/计算/读文件独立核验）；进程 RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memEnd.rss / 1048576)}MB（Δ=${rssDelta}MB）。` +
-    `【§3.3 结论边界】本测试只验证"同进程连续多任务的基本能力"；短时长 RSS 小幅变化不能证明长期无内存泄漏。`);
+    `【结论边界】本测试只验证"同进程连续多任务的基本能力"；短时长 RSS 小幅变化不能证明长期无内存泄漏。`);
 
  // ════════════════════════════════════════════════════════════
- // C 类：同一会话短期累积验证（§3.3/§3.4 修正后）
- // 拆成两个**独立**验证，避免早期强信息（8080）干扰后续独立任务：
+ // C 类：同一会话短期累积验证（/修正后）
+ // 拆成两个**独立**验证，避免早期强信息干扰后续独立任务：
  // C1 早期约束保留：单独 session 读 early.txt 记 8080 → 多轮无关对话后复测 8080
  // C2 计算累积：单独 session 连续多轮纯计算（无早期干扰），确定性 JSON 验收
  // 此前把"记 8080"与"做计算"混在同一 session，导致模型把 8080 当成每轮答案
@@ -180,7 +180,7 @@ async function main() {
   };
   const jsonNum = (s) => { const m = s.match(/"result"\s*:\s*(\d+)/); return m ? Number(m[1]) : null; };
 
- //  C1 早期约束保留（单独 session）
+ // C1 早期约束保留（单独 session）
   {
     const { s, ws } = mkSession('C1');
     fs.writeFileSync(path.join(ws, 'early.txt'), 'EARLY PORT=8080\n', 'utf8');
@@ -196,9 +196,9 @@ async function main() {
     got = jsonNum(rl.out); maxCtx = Math.max(maxCtx, rl.maxCtx);
     ok = got === 8080 && rl.state === 'COMPLETED';
     record('C1', `同一会话早期约束保留（${C_N} 轮后复测 8080）`, ok ? 'PASS' : 'FAIL',
-      `早期端口复测：期望=8080 实测=${got} maxCtx=${maxCtx}。【§3.3 边界】只验证短期信息保留，非有限上下文压力下的注意力控制。`);
+      `早期端口复测：期望=8080 实测=${got} maxCtx=${maxCtx}。【边界】只验证短期信息保留，非有限上下文压力下的注意力控制。`);
   }
- //  C2 计算累积（单独 session，纯计算多轮，无早期干扰）
+ // C2 计算累积（单独 session，纯计算多轮，无早期干扰）
   {
     const { s, ws } = mkSession('C2');
     let ok = 0, tot = 0;
@@ -210,7 +210,7 @@ async function main() {
       log(`  C2#${i} ${i}*${i} ${pass ? '✓' : '✗'} 期望=${expect} 实测=${got} 状态=${r.state} maxCtx=${r.maxCtx}`);
     }
     record('C2', `同一会话计算累积（${C_N} 轮纯计算，无早期干扰）`, ok === tot ? 'PASS' : ok >= tot * 0.6 ? 'PARTIAL' : 'FAIL',
-      `确定性 JSON 验收 ${ok}/${tot}。【§3.4】独立核验 result 字段值，非"含任意数字"。【§3.3 边界】只验证同会话累积下任务持续可完成。`);
+      `确定性 JSON 验收 ${ok}/${tot}。独立核验 result 字段值，非"含任意数字"。【边界】只验证同会话累积下任务持续可完成。`);
   }
 
  // ════════════════════════════════════════════════════════════
@@ -220,7 +220,7 @@ async function main() {
   record('RES', '进程资源变化审计（同进程全程 RSS/heap，短时长）',
     (memFinal.rss < memStart.rss * 3) ? 'PASS' : 'PARTIAL',
     `RSS ${Math.round(memStart.rss / 1048576)}MB→${Math.round(memFinal.rss / 1048576)}MB；heapUsed ${Math.round(memFinal.heapUsed / 1048576)}MB（短时长无异常暴涨）。` +
-    `【§3.3 结论边界】这是短时长观测，不构成"长期无泄漏"证明；长期资源稳定性需 ≥1h 持续运行 + GC 后复测。`);
+    `【结论边界】这是短时长观测，不构成"长期无泄漏"证明；长期资源稳定性需 ≥1h 持续运行 + GC 后复测。`);
 
   const tally = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
   log(`\n════ 汇总 ════`);

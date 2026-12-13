@@ -1,9 +1,9 @@
 /**
- * §NRF-WO-026 阶段F 真实模型连续运行（同 session 递增任务，验证长会话记忆+上下文治理）
+ * 真实模型连续运行（同 session 递增任务，验证长会话记忆+上下文治理）
  *
- * 工作令 §21 第二阶段：同一 Agent 进程/同一 session/同一项目，任务内容持续产生实际变化，
+ * 第二阶段：同一 Agent 进程/同一 session/同一项目，任务内容持续产生实际变化，
  * 逐步 20/50/100 任务。本轮先做 20 任务（Ollama 稳定性约束下可控），跨原 L02 T116 失效区
- * （WO-025 已验证 30 任务 0 溢出，本轮 20 任务作记忆体系叠加后的回归验证）。
+ * （ 已验证 30 任务 0 溢出，本轮 20 任务作记忆体系叠加后的回归验证）。
  *
  * 每个任务独立成果验收（程序验证文件），RSS 采样，逐任务持久化（中断保留已完成）。
  * 使用：node scripts/long-run-memory-test.mjs [--model qwen3.5:9b] [--tasks 20]
@@ -46,7 +46,7 @@ async function main() {
   const outFile = path.join(REPO_ROOT, 'docs', `long-run-${MODEL.replace(':', '_')}-${TASKS}tasks.json`);
   const results = { model: MODEL, tasks: TASKS, items: [], rssStart: process.memoryUsage().rss, startTs: new Date().toISOString() };
   const persist = () => writeFileSync(outFile, JSON.stringify(results, null, 2));
-  console.log(`[start] NRF-WO-026 阶段F 连续运行 model=${MODEL} tasks=${TASKS}`);
+  console.log(`[start] 连续运行 model=${MODEL} tasks=${TASKS}`);
   const t0 = Date.now();
   let ok = 0, fail = 0;
 

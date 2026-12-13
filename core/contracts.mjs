@@ -9,7 +9,7 @@
  * - 错误必须带 code，禁止抛裸字符串。
  */
 
-//  任务生命周期（CORE_CONTRACTS §1.1）
+// 任务生命周期（CORE_CONTRACTS ）
 export const TaskState = Object.freeze({
   READY: 'READY',
   RUNNING: 'RUNNING',
@@ -35,7 +35,7 @@ export const CORE_TRANSITIONS = Object.freeze({
 
 export const TERMINAL_STATES = Object.freeze(['COMPLETED', 'FAILED', 'CANCELLED']);
 
-/** 工具执行语义（CORE_CONTRACTS §1.2） */
+/** 工具执行语义（CORE_CONTRACTS ） */
 export const ToolOutcome = Object.freeze({
   NOT_STARTED: 'NOT_STARTED',
   COMPLETED: 'COMPLETED',
@@ -44,14 +44,14 @@ export const ToolOutcome = Object.freeze({
   CANCELLED: 'CANCELLED',
 });
 
-/** Token 计量来源（CORE_CONTRACTS §1.3） */
+/** Token 计量来源（CORE_CONTRACTS ） */
 export const TokenSource = Object.freeze({
   MEASURED: 'measured',
   ESTIMATED: 'estimated',
   UNAVAILABLE: 'unavailable',
 });
 
-/** 结构化错误码（CORE_CONTRACTS §5） */
+/** 结构化错误码（CORE_CONTRACTS ） */
 export const ErrorCode = Object.freeze({
   MODEL_UNAVAILABLE: 'MODEL_UNAVAILABLE',
   MODEL_TIMEOUT: 'MODEL_TIMEOUT',
@@ -114,9 +114,4 @@ export function assertTransition(from, to) {
 /** 是否为终态 */
 export function isTerminal(state) {
   return TERMINAL_STATES.includes(state);
-}
-
-/** 轻量对象判空（避免引入依赖） */
-export function isPlainObject(v) {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }

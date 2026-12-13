@@ -1,24 +1,24 @@
 /**
  * 【做什么】项目连续性记忆：三级结构（总体规范/模块索引/模块细节）+ 用户需求识别与更新 + 任务生命周期接线。
- * 【为什么存在】NRF-WO-026 §8/§9/§10/§11：让灵羽持续理解当前项目的总体要求、局部设计及工作进度，
- *   跨会话/跨进程保持项目连续性，用户不需要每次重新解释项目背景。
+ * 【为什么存在】 ///让灵羽持续理解当前项目的总体要求、局部设计及工作进度，
+ * 跨会话/跨进程保持项目连续性，用户不需要每次重新解释项目背景。
  * 【如何实现】
- *   一级总体规范 = 复用 AGENTS.md（已有加载链路 project-doc.mjs→system prompt，不新建）
- *   二级模块索引 = <workspace>/.feather/project/INDEX.md（模块名/功能/位置/状态/细节文档位置）
- *   三级模块细节 = <workspace>/.feather/project/modules/<name>.md（目标/要求/设计/契约/决策/完成/未完成）
- *   需求识别 = 任务结束时经摘要器提炼"用户明确要求"，落盘到对应模块或总体规范（带来源保护 §10.2/§10.3）
- *   生命周期 = 执行前 loadProjectMemory（读总体+索引+相关模块）；执行后 recordTaskEnd（写回）
+ * 一级总体规范 = 复用 AGENTS.md（已有加载链路 project-doc.mjs→system prompt，不新建）
+ * 二级模块索引 = <workspace>/.feather/project/INDEX.md（模块名/功能/位置/状态/细节文档位置）
+ * 三级模块细节 = <workspace>/.feather/project/modules/<name>.md（目标/要求/设计/契约/决策/完成/未完成）
+ * 需求识别 = 任务结束时经摘要器提炼"用户明确要求"，落盘到对应模块或总体规范（带来源保护 /）
+ * 生命周期 = 执行前 loadProjectMemory（读总体+索引+相关模块）；执行后 recordTaskEnd（写回）
  * 【与谁关联】被 core/loop runTask 调用（执行前加载/执行后记录）；复用 core/memory 的摘要能力；
- *   依赖 node:fs，零第三方。
+ * 依赖 node:fs，零第三方。
  * 【不可破坏的约定】
- *   - 一级规范复用 AGENTS.md，不建第二套总体规范（§8 避免冲突）。
- *   - 需求识别严格区分：用户明确要求 / 模型建议 / 实际完成 / 未完成（§10.3），
- *     模型建议不得自动升级为用户永久要求。
- *   - 每条需求带来源（用户消息引用+时间+作用范围），可追溯（§10.2）。
- *   - 需求变更：更新当前有效要求，保留原始历史，不静默删除（§10.4）。
- *   - 任务异常结束（FAILED/WAITING/CANCELLED）不写虚假完成记忆（§11.4/A14）。
- *   - 小窗口（<8K）只加载总体规范精简版，不加载模块索引（省预算，§13.4）。
- *   - 项目记忆不能扩大工具权限、不能覆盖安全规则（复用 formatProjectDoc 安全措辞）。
+ * - 一级规范复用 AGENTS.md，不建第二套总体规范（避免冲突）。
+ * - 需求识别严格区分：用户明确要求 / 模型建议 / 实际完成 / 未完成，
+ * 模型建议不得自动升级为用户永久要求。
+ * - 每条需求带来源（用户消息引用+时间+作用范围），可追溯。
+ * - 需求变更：更新当前有效要求，保留原始历史，不静默删除。
+ * - 任务异常结束（FAILED/WAITING/CANCELLED）不写虚假完成记忆（/A14）。
+ * - 小窗口（<8K）只加载总体规范精简版，不加载模块索引（省预算，）。
+ * - 项目记忆不能扩大工具权限、不能覆盖安全规则（复用 formatProjectDoc 安全措辞）。
  */
 
 import fs from 'node:fs';
@@ -73,13 +73,13 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 执行前加载（§11.1）：读总体规范(AGENTS.md 由 project-doc 单独加载)+模块索引+相关模块细节。
+   * 执行前加载：读总体规范(AGENTS.md 由 project-doc 单独加载)+模块索引+相关模块细节。
    * @param {object} [opts] { contextWindow, relevantModules: [name], maxModuleTokens }
    * @returns {{ index: string, modules: [{name, text}], totalTokens: number }}
    */
   function loadProjectMemory(opts = {}) {
     const window = Number(opts.contextWindow ?? 0);
-    // 小窗口：只给索引骨架（不加载模块细节），省预算（§13.4）
+    // 小窗口：只给索引骨架（不加载模块细节），省预算
     const smallWindow = Number.isFinite(window) && window > 0 && window < 8192;
     const index = safeRead(indexFile) || '';
     const modules = [];
@@ -99,8 +99,8 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 注入 system prompt 的段落（复用 formatProjectDoc 安全措辞风格 / §14 失效标识）。
-   * 【§14】注入时明确标识：当前有效要求 vs 已失效要求（历史参考，不应指导当前行为）。
+   * 注入 system prompt 的段落（复用 formatProjectDoc 安全措辞风格 / 失效标识）。
+   * 注入时明确标识：当前有效要求 vs 已失效要求（历史参考，不应指导当前行为）。
    * @param {ReturnType<typeof loadProjectMemory>} mem
    */
   function formatProjectMemory(mem) {
@@ -122,16 +122,16 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 执行后记录（§11.3）：更新模块索引/细节。
+   * 执行后记录：更新模块索引/细节。
    * @param {object} task { goal, status: 'COMPLETED'|'FAILED'|'WAITING'|'CANCELLED', result, decisions, modules, userRequirements }
    * @param {object} [meta] { workspace, ts }
    */
   function recordTaskEnd(task, meta = {}) {
     const ts = (meta.ts || new Date().toISOString()).slice(0, 19).replace('T', ' ');
     const status = task.status || 'UNKNOWN';
-    // A14：失败/取消/等待不写"已完成"记忆，只记录事实状态（§11.4）
+    // A14：失败/取消/等待不写"已完成"记忆，只记录事实状态
     const completed = status === 'COMPLETED';
-    // §NRF-WO-027 §9 全生命周期：失败/取消/暂停/等待也记录真实进度（不写虚假完成）。
+    // 全生命周期：失败/取消/暂停/等待也记录真实进度（不写虚假完成）。
     const inProgress = !completed && status !== 'UNKNOWN';
     // 更新涉及的模块细节
     const modules = task.modules || [];
@@ -141,14 +141,14 @@ export function createProjectMemory(workspace, projectId) {
         status,
         completed,
         result: completed ? (task.result || '') : '',
-        // §9.2 失败结束：记录真实失败位置 + 已完成步骤数（用于后续恢复，§9.5）
+        // 失败结束：记录真实失败位置 + 已完成步骤数（用于后续恢复，）
         failedAt: inProgress ? (task.failedAt || '') : '',
         stepsDone: inProgress ? (task.stepsDone || 0) : 0,
         decisions: task.decisions || [],
         ts,
       });
     }
-    // 用户明确要求（§10）：落盘到对应模块或总体
+    // 用户明确要求：落盘到对应模块或总体
     if (task.userRequirements && task.userRequirements.length > 0) {
       recordUserRequirements(task.userRequirements, modules, ts);
     }
@@ -156,7 +156,7 @@ export function createProjectMemory(workspace, projectId) {
     upsertIndexStatus(modules, status, ts);
   }
 
-  /** 更新/创建模块细节文档（三级，§8.3） */
+  /** 更新/创建模块细节文档（三级，） */
   function upsertModule(name, info) {
     const file = moduleFile(name);
     let doc = safeRead(file);
@@ -166,7 +166,7 @@ export function createProjectMemory(workspace, projectId) {
     }
     let change = `### ${info.ts} · ${info.status}${info.completed ? '（已完成）' : ''}\n- 目标：${info.goal || '（未记录）'}\n`;
     if (info.result) change += `- 成果：${String(info.result).slice(0, 500)}\n`;
-    // §NRF-WO-027 §9.2 失败/中断记录：真实失败位置 + 已完成步骤数（供后续恢复，§9.5）
+    // 失败/中断记录：真实失败位置 + 已完成步骤数（供后续恢复，）
     if (info.failedAt) change += `- 中断位置：${String(info.failedAt).slice(0, 160)}\n`;
     if (info.stepsDone) change += `- 已完成步骤：${info.stepsDone}\n`;
     if (info.decisions && info.decisions.length) change += `- 决策：${info.decisions.join('；')}\n`;
@@ -178,7 +178,7 @@ export function createProjectMemory(workspace, projectId) {
     atomicWrite(file, doc);
   }
 
-  /** 更新模块索引（二级，§8.2） */
+  /** 更新模块索引（二级，） */
   function upsertIndexStatus(modules, status, ts) {
     let idx = safeRead(indexFile);
     if (idx == null) idx = `# 项目模块索引\n\n_模块/功能/位置/状态/细节文档。由任务执行自动维护，人工可编辑。\n\n`;
@@ -198,20 +198,20 @@ export function createProjectMemory(workspace, projectId) {
   }
 
   /**
-   * 记录用户明确要求（§10 核心 / §14 失效要求隔离）：带来源保护，区分用户要求/模型建议。
-   * 【§14 失效语义】每条要求可携带：
-   *   - supersedes: string（被替换的旧要求文本）→ 旧要求标记为 [已失效]，新要求当前有效
-   *   - note: string（备注/澄清）→ 追加备注，不改旧要求状态
+   * 记录用户明确要求（核心 / 失效要求隔离）：带来源保护，区分用户要求/模型建议。
+   * 【失效语义】每条要求可携带：
+   * - supersedes: string（被替换的旧要求文本）→ 旧要求标记为 [已失效]，新要求当前有效
+   * - note: string（备注/澄清）→ 追加备注，不改旧要求状态
    * 失效要求保留历史（不删除），注入 system prompt 时明确标识"当前有效" vs "已失效（历史参考）"。
-   * 不能仅凭时间较晚撤销，需明确 supersedes 关系（§14 禁止静默覆盖）。
+   * 不能仅凭时间较晚撤销，需明确 supersedes 关系（禁止静默覆盖）。
    * @param {Array<{scope:'project'|'module', module?: string, text, source, ts, kind?: string, supersedes?: string, note?: string}>} reqs
    */
   function recordUserRequirements(reqs, modules, ts) {
     for (const r of reqs) {
-      // §10.3：只记录"用户明确要求"或"用户已确认"，不记录模型建议
+      // 只记录"用户明确要求"或"用户已确认"，不记录模型建议
       const kind = r.kind || 'user_requirement';
       if (kind === 'model_suggestion') continue; // 模型建议不升级为永久要求
-      // §NRF-WO-028 §5.1 来源追溯修复：每条要求用**自己的 r.ts**（记录时刻）作时间戳
+      // 来源追溯修复：每条要求用**自己的 r.ts**（记录时刻）作时间戳
       const recTs = r.ts || ts;
       const src = `[${r.source || '用户'}] ${recTs}`;
       const isModule = r.scope === 'module' && r.module;
@@ -226,7 +226,7 @@ export function createProjectMemory(workspace, projectId) {
         doc += `\n## ${isModule ? '用户要求' : '项目要求'}\n`;
       }
 
-      // §14 失效语义：若指定 supersedes，先标记旧要求为已失效
+      // 失效语义：若指定 supersedes，先标记旧要求为已失效
       if (r.supersedes) {
         // 逐行匹配：找到以 "- {supersedes} [" 开头的行，在其末尾追加失效标记
         const lines = doc.split('\n');
@@ -262,7 +262,7 @@ export function createProjectMemory(workspace, projectId) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  /** 列出模块（GUI 记忆页用，§17） */
+  /** 列出模块（GUI 记忆页用，） */
   function listModules() {
     if (!fs.existsSync(modulesDir)) return [];
     return fs.readdirSync(modulesDir).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, ''));

@@ -1,11 +1,11 @@
 /**
  * 【做什么】项目回收站：灵羽对文件执行删除时，永远只移动，不永久删除。
- * 【为什么存在】NRF-WO-038 §一~§八：灵羽是开发助手，可以删除文件但不能让用户失去文件。
- *   所有"删除"转换为"移动到 .feather-trash/"，用户通过 Windows 文件管理器自行决定是否永久删除。
- *   灵羽本身不提供永久删除、清空回收站、自动清理和定时清理功能。
+ * 【为什么存在】 灵羽是开发助手，可以删除文件但不能让用户失去文件。
+ * 所有"删除"转换为"移动到 .feather-trash/"，用户通过 Windows 文件管理器自行决定是否永久删除。
+ * 灵羽本身不提供永久删除、清空回收站、自动清理和定时清理功能。
  * 【如何实现】
  * - 目录结构：.feather-trash/projects/<project-id>/<operation-id>/{metadata.json,files/}
- *   和 .feather-trash/conversations/<conversation-id>/<operation-id>/{metadata.json,files/}
+ * 和 .feather-trash/conversations/<conversation-id>/<operation-id>/{metadata.json,files/}
  * - 移动：fs.rename 同卷移动（跨卷时 fs.copyFile + fs.unlink 降级，失败保留原文件）。
  * - 元数据：metadata.json 记录原始路径、存储路径、文件列表、操作时间、发起任务。
  * - 恢复：从 .feather-trash/ 移回原始路径；原始路径已存在同名文件时拒绝覆盖。
@@ -37,9 +37,9 @@ const TRASH_DIR_NAME = '.feather-trash';
 /**
  * 【做什么】计算文件的 SHA-256 哈希（流式，不一次性读入内存）。
  * 【为什么】R4 要求内容级校验而非仅大小校验。相同大小但不同内容的文件
- *   不会被大小检查发现，SHA-256 能捕获任何字节级差异。
+ * 不会被大小检查发现，SHA-256 能捕获任何字节级差异。
  * 【如何实现】createReadStream + hash.update 逐块读取，1MB 块大小平衡
- *   内存占用与 I/O 效率。
+ * 内存占用与 I/O 效率。
  * @param {string} filePath - 文件绝对路径
  * @returns {Promise<string>} SHA-256 hex 摘要
  */
@@ -56,8 +56,8 @@ function sha256File(filePath) {
 /**
  * 【做什么】原子写入 JSON 文件：先写临时文件，再 rename 替换目标。
  * 【为什么】直接 fs.writeFileSync 在进程中断时可能留下半截 JSON，
- *   导致 listTrash 跳过该条目（无法识别的孤儿）。原子写入保证：
- *   要么完整的旧内容，要么完整的新内容，不会有关联文件丢失。
+ * 导致 listTrash 跳过该条目（无法识别的孤儿）。原子写入保证：
+ * 要么完整的旧内容，要么完整的新内容，不会有关联文件丢失。
  * 【如何实现】写入 <target>.tmp-<random>，fsync 后 rename 到目标。
  * @param {string} targetPath - 目标文件绝对路径
  * @param {string} content - 要写入的内容
@@ -82,9 +82,9 @@ function atomicWriteFile(targetPath, content) {
 /**
  * 【做什么】递归校验目录：对每个文件计算 SHA-256，与源目录逐文件比对。
  * 【为什么】R4 要求目录使用递归清单校验（相对路径 + 大小 + 内容摘要）。
- *   仅校验大小不够——相同大小不同内容的文件会漏过。
+ * 仅校验大小不够——相同大小不同内容的文件会漏过。
  * 【如何实现】遍历源目录收集 (relPath, size, sha256) 清单，
- *   再遍历目标目录逐文件比对。符号链接跳过（不跟随）。
+ * 再遍历目标目录逐文件比对。符号链接跳过（不跟随）。
  * @param {string} srcDir - 源目录
  * @param {string} destDir - 目标目录
  * @returns {Promise<{ok: boolean, mismatch?: string, filesChecked: number}>}
@@ -161,7 +161,7 @@ function ensureTrashRoot(projectRoot) {
  * - .git 是文件（worktree/submodule）：读取内容获取主仓库 .git 路径，写入主仓库的 .git/info/exclude
  * - 不修改用户已有的 .gitignore
  * 【为什么用 .git/info/exclude】它是 Git 的本地排除文件，不进入版本控制，
- *   不影响其他协作者，比 .gitignore 更安全。
+ * 不影响其他协作者，比 .gitignore 更安全。
  * @param {string} projectRoot
  */
 function setupGitExclude(projectRoot) {
@@ -299,14 +299,14 @@ function recursiveCopy(src, dest) {
  * @param {string} [params.taskName] - 发起删除的任务名（记录到元数据）
  * @param {string} [params.reason] - 删除原因（记录到元数据）
  * @returns {{
- *   success: boolean,
- *   message?: string,
- *   operationId?: string,
- *   trashPath?: string,
- *   filesMoved?: number,
- *   totalBytes?: number,
- *   error?: string,
- *   sourcePreserved?: boolean
+ * success: boolean,
+ * message?: string,
+ * operationId?: string,
+ * trashPath?: string,
+ * filesMoved?: number,
+ * totalBytes?: number,
+ * error?: string,
+ * sourcePreserved?: boolean
  * }}
  */
 export async function moveToTrash(params) {
@@ -363,8 +363,8 @@ export async function moveToTrash(params) {
 
   // 4. 预写元数据（R4 核心原则：没有可靠的操作记录，不应开始移动用户文件）
   // 【为什么】如果移动成功但元数据写入失败，回收站中会出现无元数据的孤儿文件，
-  //   listTrash 无法识别。预写元数据（status=MOVING）确保即使后续任何步骤失败，
-  //   用户都能通过元数据找到被移动的文件。
+  // listTrash 无法识别。预写元数据（status=MOVING）确保即使后续任何步骤失败，
+  // 用户都能通过元数据找到被移动的文件。
   const sourceStat = fs.statSync(absSource);
   const isDir = sourceStat.isDirectory();
   const fileName = path.basename(absSource);
@@ -464,7 +464,7 @@ export async function moveToTrash(params) {
 
     // 阶段 3：删除源文件
     // 【安全】即使 unlink 失败，源文件仍保留（双份安全：源 + 回收站副本）。
-    //   绝不能因为 unlink 失败就删除回收站副本（那样双份都丢了）。
+    // 绝不能因为 unlink 失败就删除回收站副本（那样双份都丢了）。
     try {
       if (isDir) {
         fs.rmSync(absSource, { recursive: true, force: true });
@@ -523,12 +523,12 @@ export async function moveToTrash(params) {
  * @param {string} projectRoot
  * @param {string} [filter] - 'all' | 'projects' | 'conversations'，默认 'all'
  * @returns {{
- *   success: boolean,
- *   entries: Array<{
- *     operationId, contextType, contextId, deletedAt, sourcePath,
- *     isDirectory, totalBytes, filesCount, status
- *   }>,
- *   totalBytes, filesCount
+ * success: boolean,
+ * entries: Array<{
+ * operationId, contextType, contextId, deletedAt, sourcePath,
+ * isDirectory, totalBytes, filesCount, status
+ * }>,
+ * totalBytes, filesCount
  * }}
  */
 export function listTrash(projectRoot, filter = 'all') {
@@ -603,12 +603,12 @@ export function listTrash(projectRoot, filter = 'all') {
  * @param {string} params.operationId - 要恢复的 operation-id
  * @param {string} [params.restoreTo] - 恢复到另一个路径（可选）
  * @returns {{
- *   success: boolean,
- *   message?: string,
- *   restoredPath?: string,
- *   filesRestored?: number,
- *   conflict?: boolean,
- *   error?: string
+ * success: boolean,
+ * message?: string,
+ * restoredPath?: string,
+ * filesRestored?: number,
+ * conflict?: boolean,
+ * error?: string
  * }}
  */
 export async function restoreTrash(params) {

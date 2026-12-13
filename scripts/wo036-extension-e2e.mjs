@@ -1,13 +1,13 @@
 /**
- * NRF-WO-036 P3: 扩展工具端到端验证
+ * P3: 扩展工具端到端验证
  * 【做什么】将 file_info 扩展工具注册到灵羽完整 AgentLoop，在真实模型下验证：
- *   模型发现工具 → 生成正确参数 → 执行 → 结果返回 → 模型基于结果回答。
- * 【为什么】工作令要求"不能只用 registry.register() 的单元测试代替端到端验收"。
+ * 模型发现工具 → 生成正确参数 → 执行 → 结果返回 → 模型基于结果回答。
+ * 【为什么】要求"不能只用 registry.register 的单元测试代替端到端验收"。
  * 【与谁关联】复用 core/loop.mjs 的 runTask + tools/extension.mjs 的 loadExtensions。
  * 【使用】node scripts/wo036-extension-e2e.mjs
- *   环境变量：FEATHER_EXT_E2E_BASE_URL（默认 http://127.0.0.1:8080/v1）
- *             FEATHER_EXT_E2E_MODEL（默认 QWEN4）
- *             FEATHER_EXT_E2E_TIMEOUT（默认 120000）
+ * 环境变量：FEATHER_EXT_E2E_BASE_URL（默认 http://127.0.0.1:8080/v1）
+ * FEATHER_EXT_E2E_MODEL（默认 QWEN4）
+ * FEATHER_EXT_E2E_TIMEOUT（默认 120000）
  */
 
 import fs from 'node:fs';

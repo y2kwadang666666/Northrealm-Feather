@@ -1,15 +1,15 @@
 /**
- * 【做什么】NRF-WO-022 阶段 D：长期运行稳定性压力测试。
- * 【为什么存在】工作令 §10 要求验证 20 任务 / 60 分钟 / 4 小时 / 恢复测试。
- *   本脚本在当前环境（Ollama 11434 本地模型）做可执行的稳定性验证：
- *   ① 10 个连续真实任务（含文件创建/修改/测试/多步工程），验证无内存泄漏、
- *      无累积错误、任务成功率；
- *   ② 一次模型服务中断（故障代理 reset）→ 等待恢复 → resumeTask 自动续作；
- *   ③ RSS 内存监控（每任务采样），检测增长趋势。
+ * 【做什么】 阶段 D：长期运行稳定性压力测试。
+ * 【为什么存在】要求验证 20 任务 / 60 分钟 / 4 小时 / 恢复测试。
+ * 本脚本在当前环境（Ollama 11434 本地模型）做可执行的稳定性验证：
+ * ① 10 个连续真实任务（含文件创建/修改/测试/多步工程），验证无内存泄漏、
+ * 无累积错误、任务成功率；
+ * ② 一次模型服务中断（故障代理 reset）→ 等待恢复 → resumeTask 自动续作；
+ * ③ RSS 内存监控（每任务采样），检测增长趋势。
  * 【如何实现】复用灵羽真实执行链 runTask/resumeTask（core/loop.mjs）+
- *   故障注入代理（透传到 Ollama，reset 时 destroy 连接模拟服务中断）+
- *   健康监控（runtime/model-health.mjs）。独立 dataDir + 临时工作区隔离，
- *   不碰生产数据。
+ * 故障注入代理（透传到 Ollama，reset 时 destroy 连接模拟服务中断）+
+ * 健康监控（runtime/model-health.mjs）。独立 dataDir + 临时工作区隔离，
+ * 不碰生产数据。
  * 【使用】node scripts/stability-test.mjs [--model qwen3.5:9b] [--base http://127.0.0.1:11434/v1] [--tasks 10]
  */
 import http from 'node:http';
@@ -41,7 +41,7 @@ const MODEL = args.model || 'qwen3.5:9b';
 const OLLAMA_HOST = '127.0.0.1';
 const OLLAMA_PORT = 11434;
 
-//  故障注入代理：透传到 Ollama，reset 模式 destroy 连接
+// 故障注入代理：透传到 Ollama，reset 模式 destroy 连接
 let faultMode = 'none';
 const proxy = http.createServer((req, res) => {
   if (faultMode === 'reset') { res.destroy(); return; }
@@ -71,7 +71,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rssNow = () => process.memoryUsage.rss();
 
 const N_TASKS = Number(args.tasks || 10);
-// §NRF-WO-023 L02/L03/L04：支持按持续时间运行（如 --duration 3600000 = 60 分钟）。
+// L02/L03/L04：支持按持续时间运行（如 --duration 3600000 = 60 分钟）。
 // 时间到达前循环执行任务；超时后停止并报告实际运行时长。
 const DURATION_MS = Number(args.duration || 0);
 const stats = {
@@ -159,9 +159,9 @@ async function runTaskWithRecovery(goal, label) {
 }
 
 if (isDurationMode) {
-  record(`NRF-WO-023 长周期稳定性测试开始: model=${MODEL} duration=${DURATION_MS}ms ws=${tmpWs}`);
+  record(`长周期稳定性测试开始: model=${MODEL} duration=${DURATION_MS}ms ws=${tmpWs}`);
 } else {
-  record(`NRF-WO-022 阶段 D 稳定性测试开始: model=${MODEL} tasks=${N_TASKS} ws=${tmpWs}`);
+  record(`阶段 D 稳定性测试开始: model=${MODEL} tasks=${N_TASKS} ws=${tmpWs}`);
 }
 
 // 连续任务：第 5 个任务前注入一次模型中断（持续 8s，确保任务进入 WAITING）
@@ -200,7 +200,7 @@ while (true) {
 }
 if (faultTimer) clearTimeout(faultTimer);
 
-//  资源与最终验收
+// 资源与最终验收
 stats.rssSamples.push(rssNow());
 const totalDur = Date.now() - tStart;
 record(`稳定性测试完成: 总耗时=${totalDur}ms 工作=${stats.workMs}ms 模型等待=${stats.modelWaitMs}ms`);

@@ -14,8 +14,8 @@
  * 【与谁关联】models/gateway（chatStream/toOpenAITools）、tools/registry（工具定义）、core/task（delegate_task 定义）。
  * 【不可破坏的约定】
  * - 只读现有 gateway/registry，不改任何算法/协议。
- * - 模型端点来自统一配置（scripts/model-config.mjs，§3.1）。
- * - 历史归因（576/288）在本报告中明确标记为"未完全验证"（原始请求不存在）。
+ * - 模型端点来自统一配置（scripts/model-config.mjs，）。
+ * - 历史归因在本报告中明确标记为"未完全验证"（原始请求不存在）。
  */
 
 import fs from 'node:fs';

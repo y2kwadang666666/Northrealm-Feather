@@ -3,7 +3,7 @@
  * 【为什么存在】注意力控制的地基。没有预算就无法判断"能不能发这个请求"，没有裁剪就会撞上下文溢出。
  * 【如何实现】全部纯函数、无 I/O、无随机。
  *
- * 【 §P9.1 估算校准】
+ * 【 估算校准】
  * 旧实现一律 chars/4，文档自称"保守"，但实测（qwen38-27b-vllm-8093 后端）证明它对
  * 中文/JSON/长数字/文件路径**系统性低估 45%~78%**：
  * 中文段落 chars/4=23 vs 实测61（-62%）；JSON 30 vs 65（-54%）；
@@ -16,7 +16,7 @@
  *
  * 【与谁关联】core/context 调用 computeBudget/planTrim/planValueTrim；core/loop 用其判断是否可发请求。
  * 【不可破坏的约定】
- * - 估算必须**偏保守（over-estimate）**，不得为"看起来够"而低估（§P9.1 安全方向）。
+ * - 估算必须**偏保守（over-estimate）**，不得为"看起来够"而低估（安全方向）。
  * - 输出预留与安全余量必须随窗口缩放（禁止只适合大窗口的固定预留）。
  * - 裁剪不得破坏 tool_call / tool_result 配对，不得删除用户原始目标。
  */
@@ -27,7 +27,7 @@ import { FeatherError, ErrorCode, TokenSource } from './contracts.mjs';
 export const CHARS_PER_TOKEN = 4;
 
 // 分内容类型的 chars/token 比（**偏小 = 估算出更多 token = 保守**）。
-// 依据 §P9.1 实测（qwen38 tokenizer 比通用 BPE 对 CJK/数字/路径更"碎"）：
+// 依据 实测（qwen38 tokenizer 比通用 BPE 对 CJK/数字/路径更"碎"）：
 // - CJK（中日韩汉字/全角标点）：实测约 1.5~2 chars/token → 用 1.5（保守偏多）
 // - 连续数字/长数字串：实测可达 ~1 char/token → 用 1.5（保守偏多）
 // - 路径/JSON/符号密集：用 2（保守偏多）
@@ -52,7 +52,7 @@ export function estimateText(text) {
   for (const r of runs) digits += r.length;
 
   const rest = s.length - cjk - digits; // 英文/空格/一般符号
- // 保守加权（§P9.1 实测校准 + 安全方向）：
+ // 保守加权（实测校准 + 安全方向）：
  // CJK 1.0 chars/token、数字 1.0 chars/token、JSON/路径/符号密集（rest 里的非字母）1.5、纯英文 4。
  // 实测：中文≈1.7/char→token 密度高；JSON/路径/长数字 token 数远超 chars/4。
  // 为"宁多勿少"，这里对 CJK/数字用 1.0（即每个字符估 1 token），对 rest 再细分：
@@ -85,7 +85,7 @@ export function estimateMessage(msg) {
       est += estimateText(JSON.stringify({ name: tc?.function?.name, args: tc?.function?.arguments })).tokens;
     }
   }
-  // §NRF-WO-010-B 多模态预算：图片附件的 token 开销远大于文本
+  // 多模态预算：图片附件的 token 开销远大于文本
   // OpenAI 兼容 API 中，一张 1024x1024 图片约 765 token（低分辨率）~ 1290 token（高分辨率）
   // 保守估算：每张图 1000 token
   if (Array.isArray(msg.attachments)) {
@@ -118,7 +118,7 @@ export function estimateTools(tools) {
 }
 
 /**
- * 动态预算（V1.0 §4.3.5：W >= S + T + G + H + A + R + M）
+ * 动态预算（V1.0 W >= S + T + G + H + A + R + M）
  * @param {object} o
  * @param {number} o.window 模型实际可用窗口
  * @param {number} o.systemTokens S
@@ -208,7 +208,7 @@ export function planTrim({ messages, historyBudget, activeTaskId = null }) {
   const units = groupUnits(messages);
   const protectedIdx = new Set();
 
- // 保护 system + 当前活跃任务的 user 消息（§NRF-WO-025 长会话治理）。
+ // 保护 system + 当前活跃任务的 user 消息（ 长会话治理）。
  // 【单任务/无 activeTaskId】保护所有 user（旧行为，不破坏单任务约束保留）。
  // 【多任务长会话】只保护当前任务 user（目标+约束），旧任务 user 可换出（仍留 messages/事件日志可回读），
  // 避免所有历史 user 永久保护导致 32K 溢出。
@@ -256,7 +256,7 @@ export function planTrim({ messages, historyBudget, activeTaskId = null }) {
 }
 
 /**
- * 【 §P6 信息价值裁剪】与 planTrim 不同：不盲目从"最旧"删，
+ * 【 信息价值裁剪】与 planTrim 不同：不盲目从"最旧"删，
  * 而是按调用方给定的 evictOrder（可退出单元的索引序列，低价值在前）优先淘汰低价值信息。
  * 保护单元（system/user）永不淘汰，且不在 evictOrder 中出现。
  *
@@ -272,7 +272,7 @@ export function planValueTrim({ messages, historyBudget, evictOrder, activeTaskI
   const units = groupUnits(messages);
   const n = units.length;
   const protectedIdx = new Set();
-  // §NRF-WO-025：保护 system + 当前活跃任务 user；旧任务 user 可换出（无 activeTaskId 时保护所有 user）。
+  // 保护 system + 当前活跃任务 user；旧任务 user 可换出（无 activeTaskId 时保护所有 user）。
   for (let i = 0; i < n; i++) {
     const head = units[i].messages[0];
     if (head?.role === 'system') { protectedIdx.add(i); continue; }
@@ -313,7 +313,7 @@ export function planValueTrim({ messages, historyBudget, evictOrder, activeTaskI
     .map((t, i) => (droppedIdx.has(i) ? t : 0))
     .reduce((a, b) => a + b, 0);
 
- // §NRF-WO-013 虚拟内存"页表"：把被淘汰单元的**原始消息**一并返回。
+ // 虚拟内存"页表"：把被淘汰单元的**原始消息**一并返回。
  // 【为什么需要】淘汰是破坏性的（消息直接从上下文消失）。模型因此失去"我做过什么、
  // 结果如何"的记忆，在受限窗口下只能重新读同一批文件 → 无进展循环。
  // 调用方（core/context）据此生成极小的"换出清单"，让模型知道被移出的工作可用

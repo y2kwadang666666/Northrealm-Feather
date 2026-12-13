@@ -11,7 +11,7 @@
  * - 会话管理：/api/sessions 列出/创建/删除会话。
  * - 模型配置：/api/config 获取/更新模型配置（复用 runtime/model-config）。
  * - 安全：Host/Origin 校验，仅允许 127.0.0.1 访问。
- * 【与谁关联】core/loop.mjs（runTask）、runtime/model-config.mjs、storage/session.mjs、tools/*。
+ * 【与谁关联】core/loop.mjs（runTask）、runtime/model-config.mjs、storage/session.mjs、tools/*
  * 【不可破坏的约定】
  * - 不引入 Electron / 大型前端框架 / 第三方 npm 依赖。
  * - 本地服务默认仅监听 127.0.0.1。
@@ -92,13 +92,13 @@ function decryptApiKey(stored, workspace) {
   } catch { return ''; }
 }
 
-//  配置
+// 配置
 // P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
 let config = resolveModelConfig({});
 const HOME = resolveHome().home;
 const HP = homePaths(HOME);
 const DATA_DIR = HP.dataDir;
-//  服务端口：优先级 命令行 --port > env FEATHER_GUI_PORT > config.port > 3000。
+// 服务端口：优先级 命令行 --port > env FEATHER_GUI_PORT > config.port > 3000。
 // 支持 --port 3001 形式；改动 config.port 需重启生效。
 function parsePortArg(argv) {
   const i = argv.indexOf('--port');
@@ -108,11 +108,11 @@ function parsePortArg(argv) {
 const PORT = Number(parsePortArg(process.argv) || process.env.FEATHER_GUI_PORT || config.port || 3000);
 const HOST = '127.0.0.1';
 
-//  存储
+// 存储
 const store = createSessionStore(DATA_DIR);
 const sessions = new Map(); // id → session object
 /**
- * ：正在运行的任务控制器（sessionId → { controller, startedAt, message }）。
+ * 正在运行的任务控制器（sessionId → { controller, startedAt, message }）。
  * 【为什么需要】此前 /api/chat 没有把 AbortSignal 传给 runTask，前端"停止"只断开 SSE，
  * 服务端任务继续执行（工具照跑），停止按钮不生效。这里保存控制器，供
  * POST /api/cancel 与 /api/inject 的取消类指令真实中止执行。
@@ -120,11 +120,11 @@ const sessions = new Map(); // id → session object
 const runningTasks = new Map();
 
 /**
- * 工作区解析（WO-058 P08）
+ * 工作区解析
  * 【做什么】确定 Agent 可以在哪个目录里读写文件。
  * 【为什么改】旧实现硬编码 `path.resolve(__dirname, '..')`，即**产品源码根目录**。
- *   Agent 因此可以在灵羽自己的源码里施工：上一轮 README 被覆盖成"Web 项目-基础函数库"、
- *   `src/` 脚手架落进产品目录，都是这个默认值造成的。产品入口不该把源码目录当作用户工作区。
+ * Agent 因此可以在灵羽自己的源码里施工：上一轮 README 被覆盖成"Web 项目-基础函数库"、
+ * `src/` 脚手架落进产品目录，都是这个默认值造成的。产品入口不该把源码目录当作用户工作区。
  * 【优先级】命令行 --workspace > 环境变量 FEATHER_WORKSPACE > config.workspace > <我>用户目录/workspace
  * 【与谁关联】createRegistry / session 创建 / competitionId 派生。
  */
@@ -155,14 +155,14 @@ function createRegistry() {
   registerDocumentTools(registry);
   registerDocumentCreateTools(registry, createWorkspaceGuard(WORKSPACE));
   registerTerminalTools(registry, createWorkspaceGuard(WORKSPACE));
-  // §NRF-WO-027 §3/§16：GUI 聊天注册记忆检索工具（此前 GUI 路径无 search_memory，
+  // /GUI 聊天注册记忆检索工具（此前 GUI 路径无 search_memory，
   // 导致 GUI 用户无法主动检索历史/项目记忆，与 CLI 行为不一致）。
-  // 与 CLI 使用同一 DATA_DIR + WORKSPACE，保证两套入口记忆行为一致（§3 同一数据根）。
+  // 与 CLI 使用同一 DATA_DIR + WORKSPACE，保证两套入口记忆行为一致（同一数据根）。
   registerMemoryTools(registry, { dataDir: DATA_DIR, workspace: createWorkspaceGuard(WORKSPACE) });
   return registry;
 }
 
-//  安全：Host + Origin 校验（§NRF-WO-010-C 加固）
+// 安全：Host + Origin 校验（ 加固）
 // 【为什么】localhost 上的其他服务（任意端口）不应能调用本地 Agent API。
 // DNS Rebinding 防护：Host 头必须精确匹配 127.0.0.1:PORT 或 localhost:PORT。
 function checkOrigin(req) {
@@ -210,7 +210,7 @@ function sseSend(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-//  路由
+// 路由
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'OPTIONS') {
@@ -231,7 +231,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
     const pathname = url.pathname;
 
- //  静态文件
+ // 静态文件
     if (pathname === '/' || pathname === '/index.html') {
       const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -239,8 +239,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname.startsWith('/static/')) {
- // §P8 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
- // P1 根因修复：原实现 `'.' + pathname.slice(7)` 把 '/static/style.css'
+ // 安全：防路径穿越（resolve 后必须仍在 PUBLIC_DIR 内）
+ // P1 根因修复：原实现 `'.' + pathname.slice` 把 '/static/style.css'
  // 切成 './style.css' → 解析到 gui/public/style.css（不存在）→ CSS/JS 全部 404。
  // '/static/' 是 8 个字符；正确做法是保留完整 pathname（'.' + '/static/style.css'
  // → './static/style.css'），或按 slice('/static/'.length) 取相对路径。
@@ -506,14 +506,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 会话列表
+ // API: 会话列表
     if (pathname === '/api/sessions' && req.method === 'GET') {
       const list = store.list ? store.list() : [];
       json(res, 200, { sessions: list });
       return;
     }
 
- //  API: 创建会话
+ // API: 创建会话
     if (pathname === '/api/sessions' && req.method === 'POST') {
       const body = await readBody(req);
       const session = store.create({
@@ -531,7 +531,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 运行环境 / 版本（设置中心"关于"分类，只读）
+ // API: 运行环境 / 版本（设置中心"关于"分类，只读）
     if (pathname === '/api/env' && req.method === 'GET') {
       json(res, 200, {
         node: process.version,
@@ -544,7 +544,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 项目约定（AGENTS.md）状态（设置中心"记忆"分类，只读）
+ // API: 项目约定（AGENTS.md）状态（设置中心"记忆"分类，只读）
  // 复用 runtime/project-doc 的同一加载逻辑，与 Agent 实际注入的约定一致。
     if (pathname === '/api/session-doc' && req.method === 'GET') {
       const doc = loadProjectDoc(WORKSPACE, { contextWindow: config.contextWindow });
@@ -558,7 +558,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 保存项目约定（AGENTS.md）——设置中心"记忆"分类可编辑
+ // API: 保存项目约定（AGENTS.md）——设置中心"记忆"分类可编辑
  // 安全：workspace 路径守卫 + 只写 AGENTS.md 文件，不碰其他文件。
     if (pathname === '/api/session-doc' && req.method === 'PUT') {
       const body = await readBody(req);
@@ -578,8 +578,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  §NRF-WO-026 §17 GUI 最小接线：记忆页查看长期经历记忆 + 项目连续性记忆（复用 createMemoryStore/createProjectMemory）
- // 安全：只读展示，不暴露 API Key/凭据（记忆存储本身已不含凭据，§16.2）。
+ // GUI 最小接线：记忆页查看长期经历记忆 + 项目连续性记忆（复用 createMemoryStore/createProjectMemory）
+ // 安全：只读展示，不暴露 API Key/凭据（记忆存储本身已不含凭据，）。
     if (pathname === '/api/memory' && req.method === 'GET') {
       try {
         const { createMemoryStore } = await import('../core/memory.mjs');
@@ -608,7 +608,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 合并导入配置（设置中心"数据"分类）
+ // API: 合并导入配置（设置中心"数据"分类）
  // 安全：只合并 models 数组（按 name 去重，已存在则更新）、activeModel/maxSteps/language 可选覆盖；
  // 不接受任意顶层字段，避免注入非预期配置项。导入前校验 JSON 结构与模型字段完整性。
     if (pathname === '/api/config/import' && req.method === 'POST') {
@@ -650,7 +650,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 会话实时状态（ 右侧状态面板）
+ // API: 会话实时状态（ 右侧状态面板）
  // 只读快照：任务/上下文/运行时三组指标全部来自事件日志，缺失一律 null。
     if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/status') && req.method === 'GET') {
       const parts = pathname.split('/').filter(Boolean); // ['api','sessions','<id>','status']
@@ -673,7 +673,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 获取会话历史消息（ P0-4 修复：浏览器刷新后恢复聊天历史）
+ // API: 获取会话历史消息（ P0-4 修复：浏览器刷新后恢复聊天历史）
  // 注意：排除 /api/sessions/attachments（附件列表，在后面处理）
     if (pathname.startsWith('/api/sessions/') && pathname !== '/api/sessions/attachments' && req.method === 'GET') {
       const id = pathname.split('/').pop();
@@ -688,7 +688,7 @@ const server = http.createServer(async (req, res) => {
           return;
         }
  // 提取消息列表（user/assistant/tool 角色）
- // ：附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
+ // 附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
  // 而不是只在当前会话的实时交互里可见。
         const msgs = opened.messages.map((m) => ({
           role: m.role || 'assistant',
@@ -711,7 +711,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 删除会话
+ // API: 删除会话
     if (pathname.startsWith('/api/sessions/') && req.method === 'DELETE') {
       const id = pathname.split('/').pop();
       sessions.delete(id);
@@ -719,15 +719,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 模型配置
+ // API: 模型配置
     if (pathname === '/api/config' && req.method === 'GET') {
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
       const models = listConfiguredModels(cfg).map((m) => {
- // §P8 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
+ // 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
         const { apiKey, ...rest } = m;
         return { ...rest, hasKey: Boolean(apiKey) };
       });
-      // NRF-WO-021：GET 返回全局设置（maxSteps 默认 20、language、persona），供设置中心回填。
+      // GET 返回全局设置（maxSteps 默认 20、language、persona），供设置中心回填。
       json(res, 200, {
         models,
         activeModel: cfg.activeModel || (models[0]?.name),
@@ -741,8 +741,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 保存配置（切换活动模型 / 全局设置 maxSteps / language）
- // NRF-WO-021：activeModel 改为可选——只改 maxSteps/language 时不强制带 activeModel，
+ // API: 保存配置（切换活动模型 / 全局设置 maxSteps / language）
+ // activeModel 改为可选——只改 maxSteps/language 时不强制带 activeModel，
  // 三者读-改-写同一文件原子落盘，避免 GUI 显示新值但后台仍旧值的分叉。
     if (pathname === '/api/config' && req.method === 'PUT') {
       const body = await readBody(req);
@@ -822,7 +822,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 保存/更新模型（ 模型 CRUD）
+ // API: 保存/更新模型（ 模型 CRUD）
     if (pathname === '/api/config/save-model' && req.method === 'POST') {
       const body = await readBody(req);
       const { model, idx } = body;
@@ -852,7 +852,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 删除模型（ 模型 CRUD）
+ // API: 删除模型（ 模型 CRUD）
     if (pathname === '/api/config/delete-model' && req.method === 'POST') {
       const body = await readBody(req);
       if (!body.name) {
@@ -884,14 +884,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 模型服务状态（ §P4）
+ // API: 模型服务状态
     if (pathname === '/api/model-status' && req.method === 'GET') {
       const snap = healthMonitor?.snapshot() ?? { state: 'UNCONFIGURED' };
       json(res, 200, { ...snap, allMonitors: allMonitorsSnapshot() });
       return;
     }
 
- //  API: 模型连接测试
+ // API: 模型连接测试
     if (pathname === '/api/config/test' && req.method === 'POST') {
       const body = await readBody(req);
       const base = body.baseURL || config.baseURL;
@@ -910,7 +910,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 运行期间追加指令（：分类 + 优先级处理）
+ // API: 运行期间追加指令（：分类 + 优先级处理）
  // 【为什么服务端再分类一次】前端传来的内容不可信；分类结果决定调度方式，
  // 必须在服务端权威判定：
  // cancel → 中止当前任务（control，不进入模型上下文）
@@ -939,7 +939,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
- // 控制类：暂停 —— §NRF-WO-010-B：真实暂停（安全边界暂停）
+ // 控制类：暂停 —— ：真实暂停（安全边界暂停）
       if (intent.kind === MessageKind.PAUSE) {
         const entry = runningTasks.get(sessionId);
         if (entry) {
@@ -975,7 +975,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 聊天（SSE 流式）
+ // API: 聊天（SSE 流式）
     if (pathname === '/api/chat' && req.method === 'POST') {
       const body = await readBody(req);
       const { sessionId, message, attachmentIds, inspect } = body;
@@ -1008,19 +1008,19 @@ const server = http.createServer(async (req, res) => {
         const registry = createRegistry();
         sseSend(res, 'session', { id: session.id });
 
- // ：为本次任务建立 AbortController，让"停止"真正中止服务端执行。
+ // 为本次任务建立 AbortController，让"停止"真正中止服务端执行。
  // 此前 /api/chat 没有把 signal 传给 runTask，前端 abort 只断开了 SSE，
  // 服务端任务仍在继续跑（工具照常执行），停止按钮形同虚设。
         const controller = new AbortController();
         runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
 
- //  解析附件：从事件日志中查找 attachmentIds 对应的附件元数据
- // §NRF-WO-010-B 修复：
+ // 解析附件：从事件日志中查找 attachmentIds 对应的附件元数据
+ // 修复：
  // 1. 跨会话隔离：attachmentId 必须属于本 session（事件日志 sessionId 校验）
  // 2. 附件与消息关联：保存 attachment.messageId = task.id，刷新后可按消息定位
  // 3. 图片 base64 按需从磁盘读取（事件日志可能截断）
  // 4. 文档正文不再注入 goal（避免每轮重复注入）；改为在 goal 中给出附件引用提示，
- //    由模型通过 read_attachment 工具按需读取
+ // 由模型通过 read_attachment 工具按需读取
         let attachments = [];
         if (Array.isArray(attachmentIds) && attachmentIds.length > 0) {
           const { events: allEvts } = session.events.readAll();
@@ -1051,8 +1051,8 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
- //  视觉能力检测：模型配置中是否声明了 vision 能力
- // §NRF-WO-010-B 能力适配：从 config 的 models 数组读取 capabilities
+ // 视觉能力检测：模型配置中是否声明了 vision 能力
+ // 能力适配：从 config 的 models 数组读取 capabilities
         const activeModelObj = (Array.isArray(config.models) &&
           config.models.find((m) => m.name === config.name)) || null;
         const visionEnabled = !!(activeModelObj?.capabilities?.vision === true ||
@@ -1062,7 +1062,7 @@ const server = http.createServer(async (req, res) => {
           activeModelObj?.reasoningEffort) ? activeModelObj.reasoningEffort : undefined;
 
         // 构造带附件上下文的目标消息
- // §NRF-WO-010-B 注意力控制：
+ // 注意力控制：
  // - 图片：不注入 base64 到 goal 文本；由 toOpenAIMessages 在 API 层展开为 image_url
  // - 文档：goal 中只写附件引用（文件名+大小+读取提示），正文由 read_attachment 工具按需返回
  // - 避免每轮重复注入完整文档正文
@@ -1090,7 +1090,7 @@ const server = http.createServer(async (req, res) => {
           visionEnabled,
           reasoningEffort,
           capabilities: activeModelObj?.capabilities,
-          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置，
+          // maxSteps 读全局配置（默认 20）、temperature 读活动模型配置，
           // 不再硬编码 12/0 —— 否则用户在设置中心改 maxSteps/推理温度后实际请求不生效。
           config: {
             maxSteps: config.maxSteps || 20,
@@ -1099,11 +1099,11 @@ const server = http.createServer(async (req, res) => {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
-            // 【§NRF-WO-032 §8 GUI 记忆接线】传 dataDir 使 GUI 真实聊天路径触发
+            // 传 dataDir 使 GUI 真实聊天路径触发
             // 归档/索引/主动召回（drive 内这些能力依赖 config.dataDir）。
             dataDir: DATA_DIR,
             persona: config.persona || '',
-            // 【WO-056-R1 P3】前端显式声明检查/分析类任务，跳过施工写入门禁（默认保持写入要求）。
+            // 前端显式声明检查/分析类任务，跳过施工写入门禁（默认保持写入要求）。
             taskIntent: inspect === true ? 'inspection' : undefined,
           },
           onEvent: (e) => {
@@ -1131,7 +1131,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 恢复暂停的任务（§NRF-WO-010-B）
+ // API: 恢复暂停的任务
     if (pathname === '/api/resume' && req.method === 'POST') {
       const body = await readBody(req);
       const sid = body.sessionId;
@@ -1166,7 +1166,7 @@ const server = http.createServer(async (req, res) => {
       runningTasks.set(sid, { controller: ctrl, session, task: pausedTask });
 
       // 异步恢复（不阻塞当前 HTTP 响应）
-      // §NRF-WO-010-C 跨进程恢复：重建 session.meta.model + 能力声明
+      // 跨进程恢复：重建 session.meta.model + 能力声明
       (async () => {
         try {
           const cfg = resolveModelConfig({});
@@ -1191,7 +1191,7 @@ const server = http.createServer(async (req, res) => {
             capabilities: caps,
             visionEnabled: visionEn,
             reasoningEffort: rEffort,
-            // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
+            // maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
             config: {
               maxSteps: cfg.maxSteps || 20,
               temperature: cfg.temperature ?? 0,
@@ -1199,7 +1199,7 @@ const server = http.createServer(async (req, res) => {
               contextWindow: cfg.contextWindow,
               timeoutMs: cfg.timeoutMs || 120000,
               workspace: createWorkspaceGuard(WORKSPACE),
-              // 【§NRF-WO-032 §8 GUI 记忆接线】resume 同样传 dataDir（保持一致）
+              // resume 同样传 dataDir（保持一致）
               dataDir: DATA_DIR,
               apiKey: cfg.apiKey,
               persona: cfg.persona || '',
@@ -1217,7 +1217,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 立即停止任务
+ // API: 立即停止任务
  // 真正中止服务端执行：abort 会让 loop 在下一个检查点退出、中断进行中的模型流、
  // 杀掉正在执行的工具子进程树（terminal 已接 signal）。
     if (pathname === '/api/cancel' && req.method === 'POST') {
@@ -1245,7 +1245,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 读取工作空间文件（ 文件工作区）
+ // API: 读取工作空间文件（ 文件工作区）
  // 路径经 workspace 守卫（Fail-Closed），只允许读取 workspace 内的文件。
  // 前端标签页打开文件时调用；返回原始文本 + 文件元信息。
     if (pathname === '/api/file' && req.method === 'GET') {
@@ -1330,7 +1330,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 工作空间目录列表（ 文件入口）
+ // API: 工作空间目录列表（ 文件入口）
     if (pathname === '/api/directory' && req.method === 'GET') {
       const dirPath = url.searchParams.get('path') || '.';
       const guard = createWorkspaceGuard(WORKSPACE);
@@ -1361,10 +1361,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 附件上传（ 多模态交互）
+ // API: 附件上传（ 多模态交互）
  // 安全：单文件 10MB、单消息最多 8 个、保存到 session 专属目录、
  // 文件名经 sanitize（防路径穿越）、图片类型白名单 + MIME 核验。
- // §NRF-WO-010-B 安全修复：
+ // 安全修复：
  // 1. sessionId 必须真实存在或合法新建（拒绝路径穿越/非法 ID）
  // 2. 图片 MIME 用 magic bytes 验证，不信任前端声明
  // 3. 同会话同 hash 去重，避免重复存储
@@ -1378,7 +1378,7 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: 'sessionId required' });
           return;
         }
-        // §1 会话 ID 合法性：必须是已存在的会话，或 'new'（自动创建）
+        // 会话 ID 合法性：必须是已存在的会话，或 'new'（自动创建）
         let sess = sessions.get(body.sessionId);
         let actualSessionId = body.sessionId;
         if (!sess && body.sessionId !== 'new') {
@@ -1416,7 +1416,7 @@ const server = http.createServer(async (req, res) => {
         const MAX_FILE = 10 * 1024 * 1024;
         if (buf.length > MAX_FILE) { json(res, 413, { error: 'file too large (max 10MB)' }); return; }
 
-        // §2 图片 magic bytes 验证（不信任前端 MIME 声明）
+        // 图片 magic bytes 验证（不信任前端 MIME 声明）
         const magic = detectImageMagic(buf);
         const declaredImage = isImageMime(mime) || /\.(png|jpe?g|webp|gif)$/i.test(filename);
         let isImage = false;
@@ -1435,7 +1435,7 @@ const server = http.createServer(async (req, res) => {
         const storedName = `${fileId}_${filename}`;
         const storedPath = path.join(attachDir, storedName);
 
-        // §3 同会话同 hash 去重
+        // 同会话同 hash 去重
         const hash = crypto.createHash('sha256').update(buf).digest('hex');
         let dedup = false;
         let existingMeta = null;
@@ -1452,7 +1452,7 @@ const server = http.createServer(async (req, res) => {
           // 去重：复用已存储文件，不写新文件
           dedup = true;
         } else {
-          // §4 写文件；失败则不产生事件（不留孤立文件）
+          // 写文件；失败则不产生事件（不留孤立文件）
           try {
             fs.writeFileSync(storedPath, buf);
           } catch (wErr) {
@@ -1461,7 +1461,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
-        // §5 textContent 不再写入事件日志（文档正文通过 read_attachment 工具按需读取）
+        // textContent 不再写入事件日志（文档正文通过 read_attachment 工具按需读取）
         // 事件只保存元数据 + 引用（storedName），正文不落盘到事件
         const meta = {
           id: fileId,
@@ -1474,7 +1474,7 @@ const server = http.createServer(async (req, res) => {
           isImage,
           dedup,
           addedAt: Date.now(),
-          // §6 base64 保留在响应中（供 /api/chat 直接构造多模态请求）
+          // base64 保留在响应中（供 /api/chat 直接构造多模态请求）
           // 事件日志中 base64 截断到 200KB（仅图片，用于历史恢复时重新加载）
           base64: isImage ? base64 : null,
         };
@@ -1499,8 +1499,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 附件读取（ 历史恢复 + 跨会话隔离）
- // §NRF-WO-010-B 安全修复：
+ // API: 附件读取（ 历史恢复 + 跨会话隔离）
+ // 安全修复：
  // - session 参数必须真实存在
  // - attachment id 必须是该 session 事件日志中登记的附件（不是任意文件名前缀匹配）
  // - 返回前校验 storedName 仍在该 session 的附件目录内（防符号链接逃逸）
@@ -1553,8 +1553,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  API: 会话附件列表（ 刷新后恢复历史附件卡片）
- // §NRF-WO-010-B 修复：事件日志中的 attachment.add 可能因 base64 过大被截断，
+ // API: 会话附件列表（ 刷新后恢复历史附件卡片）
+ // 修复：事件日志中的 attachment.add 可能因 base64 过大被截断，
  // 这里从事件读取元数据，base64 为 null 时由前端按需通过 /api/attachment/:id 重新加载。
     if (pathname === '/api/sessions/attachments' && req.method === 'GET') {
       try {
@@ -1582,14 +1582,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- //  404
+ // 404
     json(res, 404, { error: 'not found' });
   } catch (e) {
     json(res, 500, { error: e.message });
   }
 });
 
-// §P8 安全：请求体大小限制（1MB），超限断开防止内存耗尽
+// 安全：请求体大小限制（1MB），超限断开防止内存耗尽
 const MAX_BODY_BYTES = 1024 * 1024;
 function readBody(req) {
   return new Promise((resolve) => {
@@ -1717,7 +1717,7 @@ async function autoResumeWaitingTasks() {
       const registry = createRegistry();
       await resumeTask({
         session, task, registry,
-          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
+          // maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
           config: {
             maxSteps: config.maxSteps || 20,
             temperature: config.temperature ?? 0,
@@ -1725,7 +1725,7 @@ async function autoResumeWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
-            // 【§NRF-WO-032 §8 GUI 记忆接线】自动恢复路径同样传 dataDir
+            // 自动恢复路径同样传 dataDir
             dataDir: DATA_DIR,
             persona: config.persona || '',
           },
@@ -1745,7 +1745,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  model: ${config.model} @ ${config.baseURL}`);
   console.log(`  workspace: ${WORKSPACE}`);
   if (WORKSPACE_IS_PRODUCT_ROOT) {
-    // 【WO-058 P08】显式指定的工作区仍允许是产品根（高级用法），但必须让用户看见风险。
+    // 显式指定的工作区仍允许是产品根（高级用法），但必须让用户看见风险。
     console.log('  ⚠ WARNING: workspace 指向产品源码根目录 —— Agent 的写入会直接修改灵羽自身源码。');
     console.log('            推荐用 --workspace <目录> 或 FEATHER_WORKSPACE 指定一个独立工作目录。');
   }
@@ -1787,7 +1787,7 @@ async function startupRecoverWaitingTasks() {
         const registry = createRegistry();
         await resumeTask({
           session, task, registry,
-          // NRF-WO-021：maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
+          // maxSteps 读全局配置（默认 20）、temperature 读活动模型配置
           config: {
             maxSteps: config.maxSteps || 20,
             temperature: config.temperature ?? 0,
@@ -1795,7 +1795,7 @@ async function startupRecoverWaitingTasks() {
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
             workspace: createWorkspaceGuard(WORKSPACE),
-            // 【§NRF-WO-032 §8 GUI 记忆接线】启动恢复路径同样传 dataDir
+            // 启动恢复路径同样传 dataDir
             dataDir: DATA_DIR,
             persona: config.persona || '',
           },

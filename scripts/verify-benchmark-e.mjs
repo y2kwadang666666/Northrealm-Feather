@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P3.4 + §P10.5 按需分层（模式 E）对照基准。
+ * 【做什么】 + 按需分层（模式 E）对照基准。
  *
  * 【为什么存在】 不接受"默认全开（D）"作为最终方案： 基准显示全开在简单任务上
  * 多花 ~7–13% token 而无成功率收益。本轮实现"按需分层"（delegation=auto）：任务启动时按
  * 目标文本做一次确定性判定，简单任务不注册 delegate_task（省常驻 schema token），复杂任务
- * 才注册（保留分层能力）。本脚本用真实模型对比 A（基线）与 E（按需），回答 P3.4 的六个问题：
+ * 才注册（保留分层能力）。本脚本用真实模型对比 A（基线）与 E（按需），回答 的六个问题：
  * 1. 简单任务是否接近基础模式成本？（E-S vs A-S）
  * 2. 复杂任务是否保留增强能力？（E-L 是否触发 delegate_task 且完成）
  * 3. 激活成本是多少？（E 相对 A 的 token 差）
@@ -13,7 +13,7 @@
  * 5. 任务成功率是否下降？（E vs A 成功率）
  * 6. 总执行时间是否改善？（durations 对比）
  *
- * 【对照设计（§P10.5）】A 与 E **各重复 3 次**（不是只对增强模式重复）：相同模型、相同初始
+ * 【对照设计】A 与 E **各重复 3 次**（不是只对增强模式重复）：相同模型、相同初始
  * 文件、相同任务、相同窗口、相同采样（temperature=0 默认）、相同资源条件。记录全部结果、
  * 中位数、波动范围、成功率、总 Token、总耗时、缓存数据、实际机制触发情况。
  *
@@ -51,7 +51,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // §3.1 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
+ // 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -193,7 +193,7 @@ async function main() {
     }
   }
 
- //  汇总：A vs E，中位数 + 波动 + 成功率 + 缓存
+ // 汇总：A vs E，中位数 + 波动 + 成功率 + 缓存
   log('\n──────── A 基线 vs E 按需（中位数 token / 请求 / 成功率 / 缓存）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {

@@ -1,6 +1,6 @@
 /**
  * 【做什么】任务状态机：创建 Task 并执行受控状态迁移，每次迁移写入事件。
- * 【为什么存在】V1.0 §6.3 / WO P3.2：任务状态必须来自真实事件，模型说"完成"不算完成；禁止用布尔值表示生命周期。
+ * 【为什么存在】V1.0 / WO ：任务状态必须来自真实事件，模型说"完成"不算完成；禁止用布尔值表示生命周期。
  * 【如何实现】迁移前用 contracts.assertTransition 校验；迁移时更新 updatedAt 并 append 'task.state' 事件。
  * 【与谁关联】core/loop 持有 Task；storage/session 负责持久化；CLI 展示状态。
  * 【不可破坏的约定】
@@ -9,7 +9,7 @@
  * - stopReason 只有失败/中断/预算耗尽时才写，正常完成写 'completed'。
  */
 
-import { TaskState, assertTransition, isTerminal, FeatherError, ErrorCode } from './contracts.mjs';
+import { TaskState, assertTransition, FeatherError, ErrorCode } from './contracts.mjs';
 
 let counter = 0;
 function newId(prefix) {
@@ -63,11 +63,6 @@ export function transitionTask(task, to, opt = {}) {
   });
 
   return task;
-}
-
-/** 是否已结束（终态） */
-export function isTaskDone(task) {
-  return isTerminal(task.state);
 }
 
 export { newId };

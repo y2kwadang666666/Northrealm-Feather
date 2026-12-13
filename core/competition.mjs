@@ -158,7 +158,7 @@ export function applyVerdict({
   const cap = comp.initialStars * 2;
   const before = { dev: comp.dev.stars, rev: comp.rev.stars };
   // 边界收敛：任一方触底/触顶时按可转移量截断，保证 0 <= stars <= cap 且总量守恒
-  // 【WO-057 P05】末尾 `|| 0` 归一化负零：触底时 -Math.min(1, 0) 会得到 -0，
+  // 末尾 `|| 0` 归一化负零：触底时 -Math.min(1, 0) 会得到 -0，
   // 而 Object.is(-0, 0) === false，会让下游 `delta === 0` 的严格比较误判为"有转移"。
   let dDev = rule.dev;
   let dRev = rule.rev;
@@ -214,10 +214,6 @@ export function correctVerdict({
     reason, source, taskId,
     corrects: originalVerdictId,
   });
-}
-
-export function starsOf(comp) {
-  return { dev: comp.dev.stars, rev: comp.rev.stars };
 }
 
 /**

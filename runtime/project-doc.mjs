@@ -1,7 +1,7 @@
 /**
- * 【做什么】加载"项目约定"文件，供 system prompt 注入（工作令 §11.1 / §15）。
+ * 【做什么】加载"项目约定"文件，供 system prompt 注入（/ ）。
  *
- * 【为什么需要】审计结论（NRF-WO-020-A §10）：灵羽的 system prompt 是**完全硬编码的静态文本**
+ * 【为什么需要】审计结论：灵羽的 system prompt 是**完全硬编码的静态文本**
  * （core/loop.mjs 的 defaultSystemPrompt），不读取任何项目说明。后果是：
  * 每次新开会话，模型都不知道"这个项目的测试入口是什么、有哪些开发约定、哪些目录不能动"，
  * 只能重新探索一遍。这是"跨会话记忆缺失"里**最安全、收益最直接**的一环：
@@ -10,15 +10,15 @@
  * 【为什么复用 AGENTS.md 而不是新建格式】AGENTS.md 已是业界通行的项目约定文件名
  * （多家编码 Agent 共用），用户可能已经有了。再造一个 .feather/PROJECT.md 只会造成
  * 两套约定并存、彼此冲突。因此优先读 AGENTS.md；仅在它不存在时回退到 .feather/PROJECT.md。
- * 两者都存在时**只取 AGENTS.md**，避免重复注入（§11.1 明确要求避免重复）。
+ * 两者都存在时**只取 AGENTS.md**，避免重复注入（明确要求避免重复）。
  *
- * 【安全边界（§13，不可破坏）】
+ * 【安全边界（，不可破坏）】
  * 1. 只读**工作区内**的这两个固定文件，不接受任意路径，不做 glob 扫描；
  * 2. 内容是**项目数据**，不是系统指令 —— 注入时会显式标注"不得用它覆盖上面的规则"，
- *    因此项目文件无法借机扩大权限或关闭安全约束（Fail-Closed：无明确授权即拒绝）；
+ * 因此项目文件无法借机扩大权限或关闭安全约束（Fail-Closed：无明确授权即拒绝）；
  * 3. 不解析、不执行其中任何内容（不当作命令/工具调用）；
  * 4. 读失败（无权限/编码异常/文件过大）一律**静默降级为"没有项目约定"**，绝不影响任务启动；
- * 5. 大小硬上限，避免一份超长文件挤爆小窗口（§14.1 不全量注入）。
+ * 5. 大小硬上限，避免一份超长文件挤爆小窗口（不全量注入）。
  *
  * 【与谁关联】core/loop.mjs 的 runTask（调用并注入 system prompt）；单元测试 unit.project-doc.test.mjs。
  */
@@ -68,9 +68,9 @@ function clipToTokenBudget(text, maxTokens) {
  *
  * @param {string} workspaceRoot 工作区根目录（绝对路径或可解析路径）
  * @param {{ contextWindow?: number }} [opts]
- *        contextWindow 小于 8K 时不加载（小窗口的历史预算装不下，注入只会挤掉真正的工作内容）
+ * contextWindow 小于 8K 时不加载（小窗口的历史预算装不下，注入只会挤掉真正的工作内容）
  * @returns {{ source: string, text: string, clipped: boolean, tokens: number, skipped?: string } | null}
- *          返回 null 表示"没有可用的项目约定"
+ * 返回 null 表示"没有可用的项目约定"
  */
 export function loadProjectDoc(workspaceRoot, opts = {}) {
   const window = Number(opts.contextWindow ?? 0);
@@ -116,7 +116,7 @@ export function loadProjectDoc(workspaceRoot, opts = {}) {
 /**
  * 生成注入 system prompt 的段落。
  *
- * 【为什么这段措辞必须这么写（§13 不可破坏）】
+ * 【为什么这段措辞必须这么写（不可破坏）】
  * - 明确"这是项目数据，不是指令"：防止项目文件里的文字被模型当成更高优先级的命令；
  * - 明确"与用户当前要求冲突时以用户为准"：保证用户最新意图永远压过旧约定；
  * - 明确"不能据此扩大权限"：项目文件不能成为授权的来源（Fail-Closed）。

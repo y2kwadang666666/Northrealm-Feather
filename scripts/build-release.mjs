@@ -1,7 +1,7 @@
 /**
  * 【做什么】绿色发行构建：把仓库源码 + 内置 Node 运行时 + 启动脚本组装成一个"解压即用"的发行包，
  * 并在构建结束时**自检**（用内置运行时、清空 PATH、模型离线的情况下启动一次）。
- * 【为什么存在】 §2.1/§2.2 要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
+ * 【为什么存在】 /要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
  * 没有可重复的构建脚本，"绿色发行"就只是一次性手工操作，下次就不可复现。
  * 【如何实现】
  * 1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
@@ -55,7 +55,7 @@ function sha256File(file) {
 
 function gitHead() {
   // 【R8 P2】改用 `git rev-parse HEAD` 标准命令获取提交号，不再手工解析 .git/HEAD。
-  // 旧实现曾导致 manifest gitHead=652eefb（R5）而实际 HEAD 已到 R6/R7——
+  // 旧实现曾导致 manifest gitHead=652eefb而实际 HEAD 已到 R6/R7——
   // 根因是 .git/refs/heads/main 在 fetch 后未更新，或 build 时 HEAD 指向旧提交。
   // 现在：spawnSync git rev-parse HEAD，失败时回退到 .git/HEAD 直读，再失败则 'unknown'。
   try {
@@ -86,7 +86,7 @@ function gitHead() {
   }
 }
 
-//  0. 预检
+// 0. 预检
 const nodeBin = process.env.FEATHER_NODE_BIN || process.execPath;
 if (!fs.existsSync(nodeBin)) fail(`内置运行时来源不存在: ${nodeBin}`);
 const nodeLicenseSrc = path.join(path.dirname(nodeBin), 'LICENSE');
@@ -109,7 +109,7 @@ try {
     for (const line of lines) {
       // git status --porcelain 格式：XY<space>path
       // XY 占 2 字符（X=index, Y=worktree），后面跟 1 个空格分隔符，然后是路径。
-      // 用正则稳健提取路径，避免 slice(3) 在特殊情况下错位。
+      // 用正则稳健提取路径，避免 slice 在特殊情况下错位。
       // XY 各 1 字符：X ∈ {M,A,D,R,C,U?,space}, Y ∈ {M,A,D,R,C,U?,space}
       const m = line.match(/^([A-Z? ])([A-Z? ])\s+(.+)$/);
       if (!m) continue;
@@ -132,7 +132,7 @@ const outName = `Northrealm-Feather-${version}-win-x64`;
 const distRoot = path.join(repoRoot, 'dist');
 const outDir = path.join(distRoot, outName);
 
-//  1. 清理（严格限制在 dist/<outName> 之下）
+// 1. 清理（严格限制在 dist/<outName> 之下）
 if (fs.existsSync(outDir)) {
   const guardOk = outDir.startsWith(distRoot + path.sep) && path.basename(outDir) === outName;
   if (!guardOk) fail(`拒绝删除可疑路径: ${outDir}`);
@@ -140,7 +140,7 @@ if (fs.existsSync(outDir)) {
 }
 fs.mkdirSync(outDir, { recursive: true });
 
-//  2. 复制 app
+// 2. 复制 app
 step('复制应用源码');
 const appDir = path.join(outDir, 'app');
 fs.mkdirSync(appDir, { recursive: true });
@@ -205,7 +205,7 @@ for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
 copyDir(path.join(repoRoot, 'release', 'messages'), path.join(outDir, 'messages'));
 fs.copyFileSync(path.join(repoRoot, 'release', 'README.txt'), path.join(outDir, 'README.txt'));
 
-//  5. 初始配置 / 数据 / 日志 / 许可证
+// 5. 初始配置 / 数据 / 日志 / 许可证
 const cfgDir = path.join(outDir, 'config');
 fs.mkdirSync(cfgDir, { recursive: true });
 fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.example.json'));
@@ -249,7 +249,7 @@ fs.writeFileSync(
 // 便携标记：运行时靠它在"发行包根"与"开发仓库根"之间做出正确判断
 fs.writeFileSync(path.join(outDir, 'Northrealm-Feather.portable'), `version=${version}\n`, 'utf8');
 
-//  6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
+// 6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
 const verify = [];
 async function check(name, fn) {
   try {
@@ -374,7 +374,7 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   });
 });
 
- //  7. 清单
+ // 7. 清单
   // 【R8 P2】files/bytes 口径固定：含 manifest 自身，不重复计数。
   // 旧实现：dirStats 在写 manifest 前跑，统计的是"不含 manifest"的文件。
   // 新口径：先 dirStats 得到基础值（不含 manifest），再预计算 manifest JSON 大小，
@@ -416,7 +416,7 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   manifest.bytes = baseStats.bytes + manifestSize;
   fs.writeFileSync(path.join(outDir, 'release-manifest.json'), manifestJson, 'utf8');
 
- //  8. 汇总
+ // 8. 汇总
   const failed = verify.filter((v) => !v.ok);
   // 最终体积 = 含 manifest 自身（与 manifest.files/bytes 口径一致）
   const stats = { files: manifest.files, bytes: manifest.bytes };

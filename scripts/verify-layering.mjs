@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 【做什么】 §P4 任务分层真实验证。
- * P4.4 要求区分两类，且不靠措辞强求：
+ * 【做什么】 任务分层真实验证。
+ * 要求区分两类，且不靠措辞强求：
  * (A) 显式委派：用户指令里明确要求"拆成子任务" → 模型应调用 delegate_task。
  * (B) 自主委派：用户只给一个"自然复杂"的整体目标（不出现"子任务/拆分/委派"字样）→
  * 模型自行判断某部分可边界化，**自主选择**是否调用 delegate_task。
@@ -9,7 +9,7 @@
  * - 显式：events 里出现 delegate_task 的 tool.call；且子任务在独立 session 完成。
  * - 自主：events 里出现 delegate_task（模型自发）；或模型判定不需拆分（也合法，但本轮目标是证明"能自主拆"）。
  * - 子任务独立性：子 session ≠ 父 session，且子任务 COMPLETED。
- * - 总成本含子任务：父 task.metrics 的 requests/total_tokens ≥ 子任务自身（P4.3 子任务 Token 计入）。
+ * - 总成本含子任务：父 task.metrics 的 requests/total_tokens ≥ 子任务自身（子任务 Token 计入）。
  * 【方法】走真实 CLI（spawn），模型 qwen38-27b-vllm-8093，独立工作目录与数据目录。
  */
 import fs from 'node:fs';
@@ -51,7 +51,7 @@ function sessionsOf(dataDir) {
 }
 
 async function main() {
- // §3.1 统一配置来源
+ // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) {
@@ -64,7 +64,7 @@ async function main() {
   console.log(`模型在线=${ok}（${mc.baseURL}）\n`);
   if (!ok) { for (const id of ['L1', 'L2', 'L3']) record(id, '任务分层', 'BLOCKED', `模型不可达：${m.error || '无模型'}`); return; }
 
- //  L1 显式委派：用户明确要求拆成两个子任务
+ // L1 显式委派：用户明确要求拆成两个子任务
   {
     const ws = tmp('L1'); const dd = tmp('L1-data');
  // 准备一个"两部分可独立边界化"的工作空间
@@ -88,7 +88,7 @@ async function main() {
       `delegate_task 调用=${delegateCalls.length}；session 数=${sessions.length}；COMPLETED session=${completedSessions.length}；exit=${r.code}`);
   }
 
- //  L2 自主委派：只给一个"自然复杂、确实受益于拆分"的整体目标，绝不提"子任务/拆分/委派"
+ // L2 自主委派：只给一个"自然复杂、确实受益于拆分"的整体目标，绝不提"子任务/拆分/委派"
  // 【为什么不用小任务】 P4 强调"简单任务保持最短路径、不强制分层"，且"不靠措辞强求"。
  // 若用"数 3 个文件字符数"这种小任务，模型不拆分是**正确**的（拆了反而浪费）。
  // 要诚实证明"模型能自主识别复杂任务并委派"，必须给一个**真实需要**分工的目标：
@@ -108,7 +108,7 @@ async function main() {
     for (const s of sessions) for (const e of s.events) if (e.type === 'tool.call' && e.data?.name === 'delegate_task') delegateCalls.push({ session: s.id });
     const usedDelegation = delegateCalls.length >= 1;
     const mainDone = sessions.some((s) => s.events.some((e) => e.type === 'task.state' && e.data?.to === 'COMPLETED'));
- //  自主分层的真实判据（不靠措辞强求）：模型**自主**决定拆/不拆，两种都是合法判断
+ // 自主分层的真实判据（不靠措辞强求）：模型**自主**决定拆/不拆，两种都是合法判断
  // (a) 自主拆分：自发调用 delegate_task（证明它识别出"值得拆"）→ 通过
  // (b) 自主不拆：直接完成且 COMPLETED（证明它识别出"不必拆、走最短路径"）→ 通过
  // 唯一失败：既没拆又没完成（卡住/超预算）= 模型判断失灵。
@@ -122,7 +122,7 @@ async function main() {
       `${verdict}；自发 delegate_task=${delegateCalls.length}；session 数=${sessions.length}；主任务完成=${mainDone}；exit=${r.code}`);
   }
 
- //  L3 总成本含子任务（P4.3）：父 task.metrics 的 requests/total_tokens 应 ≥ 子任务自身请求数
+ // L3 总成本含子任务：父 task.metrics 的 requests/total_tokens 应 ≥ 子任务自身请求数
   {
     const ws = tmp('L3'); const dd = tmp('L3-data');
     fs.writeFileSync(path.join(ws, 'x.txt'), 'x'.repeat(3000), 'utf8');
@@ -139,7 +139,7 @@ async function main() {
     const cm = child?.events.find((e) => e.type === 'task.metrics');
     const parentReqs = pm?.data?.requests ?? 0;
     const childReqs = cm?.data?.requests ?? 0;
- // P4.3：父 metrics 的 requests 应包含子任务请求（childReqs 已被累加进 parentReqs）
+ // 父 metrics 的 requests 应包含子任务请求（childReqs 已被累加进 parentReqs）
  // 判据：parentReqs >= childReqs + 父自身至少 1 次请求
     const okL3 = parent && child && pm && cm && parentReqs >= (childReqs + 1);
     record('L3', '总成本含子任务（父 metrics.requests ≥ 子任务 requests，P4.3 子任务 Token 计入）', okL3 ? 'PASS' : 'PARTIAL',

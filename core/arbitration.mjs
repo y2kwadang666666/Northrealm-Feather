@@ -1,17 +1,17 @@
 /**
  * 【做什么】调度 AI 独立裁决：当 Developer 不认可 Reviewer 的意见时，由一次性的
  * 独立推理给出工程判断（developer 正确 / reviewer 正确 / 双方均有问题 / 证据不足）。
- * 【为什么存在】工作令 P2：争议不能由任何一方自判，也不能只靠关键词猜。
+ * 【为什么存在】P2：争议不能由任何一方自判，也不能只靠关键词猜。
  * 需要一个既不参与开发、也不参与审核、也不参与星星竞争的第三方判断。
  * 【如何实现】
  * - 复用现有 runTask + 独立 Session + 只读工具（不新建 Agent 框架、不建常驻第三 Agent）。
  * - 只给裁决所需的工程材料：用户原始需求、Reviewer 原始意见、Developer 反驳、
- *   相关源码、测试证据。**不给双方星数**，避免比赛排名影响工程判断。
+ * 相关源码、测试证据。**不给双方星数**，避免比赛排名影响工程判断。
  * - 不继承 Developer 的完整施工历史（避免被施工过程说服）。
  * - 输出必须包含结构化结论行；Harness 做结构校验，无效则保持"待裁决"。
  * - 本模块**不修改账本**：只返回结论，由用户确认后调用 competition.applyVerdict。
  * 【与谁关联】core/loop.mjs runTask、tools/*（只读）、core/competition.mjs（结算）、
- *   gui/server.mjs /api/champion/arbitrate。
+ * gui/server.mjs /api/champion/arbitrate。
  * 【不可破坏的约定】
  * - 不传星数、不传比赛排名。
  * - 不自动结算；用户保留最终决定权，可更正调度 AI 的结论。

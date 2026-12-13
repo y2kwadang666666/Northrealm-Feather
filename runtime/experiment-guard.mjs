@@ -1,24 +1,23 @@
 /**
- * 实验工作区守卫（NRF-WO-059 P01）
+ * 实验工作区守卫（ P01）
  *
  * 【做什么】判定一个目录能否作为"被测 Agent 的施工目录"。
- *   实验/验收脚本必须使用独立工作区，绝不能把正式产品源码目录交给 Agent 去写。
+ * 实验/验收脚本必须使用独立工作区，绝不能把正式产品源码目录交给 Agent 去写。
  * 【为什么存在】上一轮 README 被覆盖成"Web 项目-基础函数库"、`src/` 脚手架落进产品目录，
- *   根因是 GUI 默认工作区指向产品根；同一类风险存在于任何"继承当前目录"的实验入口。
- *   产品入口（CLI/GUI）由用户显式选择目录，属正常研发；实验入口必须确定性地隔离。
+ * 根因是 GUI 默认工作区指向产品根；同一类风险存在于任何"继承当前目录"的实验入口。
+ * 产品入口（CLI/GUI）由用户显式选择目录，属正常研发；实验入口必须确定性地隔离。
  * 【如何实现】
- *   - 解析真实路径：处理 `..`、符号链接、junction（realpath），Windows 下忽略大小写。
- *   - 拒绝：等于产品根；位于产品根之下（会把文件写进产品目录）。
- *   - 路径不存在时，对最近的已存在祖先做 realpath，再拼回剩余部分，避免"路径不存在就绕过检查"。
- * 【与谁关联】tests/acceptance/*、.workbuddy 实验脚本、scripts/bench-*。
+ * - 解析真实路径：处理 `..`、符号链接、junction（realpath），Windows 下忽略大小写。
+ * - 拒绝：等于产品根；位于产品根之下（会把文件写进产品目录）。
+ * - 路径不存在时，对最近的已存在祖先做 realpath，再拼回剩余部分，避免"路径不存在就绕过检查"。
+ * 【与谁关联】tests/acceptance/*.workbuddy 实验脚本、scripts/bench-*。
  * 【不可破坏的约定】
- *   - 只读判定，不创建/不修改目录。
- *   - 无法判定时按不安全处理（Fail-Closed）。
- *   - 不得用于限制用户主动指定的正式产品开发目录（那是产品入口的合法用法）。
+ * - 只读判定，不创建/不修改目录。
+ * - 无法判定时按不安全处理（Fail-Closed）。
+ * - 不得用于限制用户主动指定的正式产品开发目录（那是产品入口的合法用法）。
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 const IS_WIN = process.platform === 'win32';
@@ -32,7 +31,7 @@ function norm(p) {
 /**
  * 取真实路径。路径不存在时，向上找到最近的已存在祖先做 realpath 再拼回。
  * 【为什么】只对存在的路径 realpath 会抛错；而"路径还不存在"恰恰是实验脚本的常见状态，
- *   不能因此跳过符号链接检查。
+ * 不能因此跳过符号链接检查。
  */
 export function realPathOf(target) {
   const abs = path.resolve(target);
@@ -94,20 +93,5 @@ export function assertExperimentWorkspace(workspace, opt = {}) {
 export function findProductRoot() {
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
   return path.resolve(here, '..');
-}
-
-/**
- * 断言并自动创建实验工作区（便捷入口）。
- * @param {string} name 实验名（用于生成目录）
- * @param {{baseDir?:string}} [opt] baseDir 默认 os.tmpdir()
- * @returns {string} 实际工作区绝对路径
- */
-export function makeExperimentWorkspace(name, opt = {}) {
-  const base = opt.baseDir ?? os.tmpdir();
-  const safeName = String(name).replace(/[^\w.-]/g, '_').slice(0, 60) || 'exp';
-  const dir = path.join(base, `nrf-exp-${safeName}-${Date.now().toString(36)}`);
-  assertExperimentWorkspace(dir, { label: safeName });
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
 }
 

@@ -5,12 +5,12 @@
  * 【如何实现】解析参数 → 组装 config → 调用 core/loop.runTask（与未来 UI 完全同一套 Core）。
  * 所有面向用户的文字经 core/i18n 取值；语言按 --lang > 配置 language > 系统区域 > zh 判定。
  * 程序根由 runtime/appRoot 推导，配置/数据/日志都跟着程序走，不依赖 cwd。
- * 【与谁关联】core/loop、core/i18n、tools/*、storage/session、models/gateway、runtime/appRoot。
+ * 【与谁关联】core/loop、core/i18n、tools/*storage/session、models/gateway、runtime/appRoot。
  * 【不可破坏的约定】
  * - 绝不打印 apiKey（只显示是否已配置）。
  * - 必须真实反映任务终态（COMPLETED/FAILED/CANCELLED），不得美化。
  * - Ctrl+C 必须触发取消并让任务落入 CANCELLED。
- * - doctor / sessions / log 在没有模型、模型离线时也必须可用（ §2.4）。
+ * - doctor / sessions / log 在没有模型、模型离线时也必须可用。
  * - 语言只影响展示，绝不改变任何控制流。
  */
 
@@ -93,7 +93,7 @@ function loadConfig(cliArgs) {
     }
   }
 
- //  模型配置统一解析
+ // 模型配置统一解析
  // CLI 是产品入口，allowDefault=true：无有效配置时保留通用端点兜底（向后兼容），
  // 与 scripts/* 共用同一解析优先级（cli > env > config）。
   const mc = resolveModelConfig({
@@ -118,13 +118,13 @@ function loadConfig(cliArgs) {
   // 用户个性化指令：从配置文件读取，进入 Agent 系统提示（不覆盖安全规则）
   const persona = String(fileCfg.persona || '');
 
- //  核心能力开关
- // delegation 为三态（ §P3.1 区分"能力存在"与"能力激活"）：
+ // 核心能力开关
+ // delegation 为三态（ 区分"能力存在"与"能力激活"）：
  // off → 从不注册 delegate_task（对照组 A/C）
  // on → 总是注册 delegate_task（对照组 D 全开，向后兼容旧 boolean true）
  // auto → 按需分层（模式 E）：任务启动时按目标文本做一次确定性判定，整会话保持稳定
  // —— 简单任务不注册（省常驻 schema token），复杂任务才注册（保留分层能力）。
- // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存（§P3.2）。
+ // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存。
  // CLI 优先级：--no-delegation → off；--delegation <off|on|auto> 或 --delegation(无值=on) → 用 CLI 值；
  // 否则回退配置文件 delegation；最后默认 on（能力可用）。
   const delegationRaw = cliArgs['no-delegation']
@@ -137,7 +137,7 @@ function loadConfig(cliArgs) {
     : 'on'; // 默认 on（能力可用），可用 auto 省简单任务成本
   const workingSet = cliArgs['no-working-set'] ? false : (fileCfg.workingSet !== false);
   const compaction = cliArgs['no-compaction'] ? false : (fileCfg.compaction !== false);
- //  最小命令授权（§P2.3）：--allow-commands "a,b,c" 用户显式授权的可信命令前缀
+ // 最小命令授权：--allow-commands "a,b,c" 用户显式授权的可信命令前缀
  // 未授权时终端执行受黑名单最小拦截；授权仅在本进程内生效，由程序维护（非模型可自授予）。
   const allowCommands = cliArgs['allow-commands']
     ? String(cliArgs['allow-commands']).split(',').map((s) => s.trim()).filter(Boolean)
@@ -148,7 +148,7 @@ function loadConfig(cliArgs) {
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
     delegation, workingSet, compaction, allowCommands, persona,
-    // 【WO-056-R1 P3】--inspect：检查/分析/确认类任务，跳过施工写入门禁
+    // --inspect：检查/分析/确认类任务，跳过施工写入门禁
     inspect: cliArgs.inspect === true,
   };
 }
@@ -178,15 +178,15 @@ async function bootstrap(cfg) {
   registerDocumentTools(registry);
   registerDocumentCreateTools(registry);
   registerTerminalTools(registry);
-  // §NRF-WO-037 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
+  // 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
   // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
   registry.register(createHttpGetTool({ configObj: cfg }));
-  // §NRF-WO-026 §7.4：注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
+  // 注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
-  // §NRF-WO-050-PROJECT-PLAN P4：注册蓝图检查工具（确定性外部检查，验证蓝图与代码一致性）
+  // P4：注册蓝图检查工具（确定性外部检查，验证蓝图与代码一致性）
   registerBlueprintCheckTools(registry, { workspace });
 
-  // §NRF-WO-036 P1：加载外部工具扩展（开发者自定义工具，不影响内置工具）
+  // P1：加载外部工具扩展（开发者自定义工具，不影响内置工具）
   // 扩展目录默认在 dataDir/extensions/，可通过 FEATHER_EXTENSIONS_DIR 覆盖。
   const extDir = process.env.FEATHER_EXTENSIONS_DIR || path.join(cfg.dataDir, 'extensions');
   const extResult = await loadExtensions(extDir, registry, {
@@ -252,7 +252,7 @@ const stateColor = (state) =>
  * 不是字符串路径 —— 传字符串会让所有文件工具在运行时炸掉。
  */
 function buildRunConfig(cfg, workspace) {
- //  最小命令授权（§P2.3）：把用户显式授权的命令前缀并入 commandPolicy.allow。
+ // 最小命令授权：把用户显式授权的命令前缀并入 commandPolicy.allow。
  // 授权由**程序**在进程内维护（来自 CLI/配置），模型无法自行授予；子任务原样继承。
  // 未授权时仍受黑名单最小拦截；授权 ≠ 操作系统级沙箱（已授权命令仍可访问当前用户有权限的资源）。
   const commandPolicy = {
@@ -266,7 +266,7 @@ function buildRunConfig(cfg, workspace) {
     maxSteps: cfg.maxSteps,
     timeoutMs: cfg.timeoutMs,
     workspace,
-    // 【§NRF-WO-032 §8 CLI 记忆接线】把 dataDir 传入 runTask config，使真实聊天路径触发
+    // 把 dataDir 传入 runTask config，使真实聊天路径触发
     // 运行期记忆能力（drive 内 recordTaskMemoryEnd 的归档/索引、主动召回 recallCandidates
     // 都依赖 config.dataDir）。此前 buildRunConfig 不带 dataDir，导致 CLI 真实运行中
     // 日期归档/月度索引/Harness 主动召回全部不触发（"灵羽必须记得走过的路"在真实路径断裂），
@@ -283,29 +283,29 @@ function buildRunConfig(cfg, workspace) {
     workingSet: cfg.workingSet !== false,
  // compaction：自适应语义压缩（压力触发）
     compaction: cfg.compaction !== false,
-    // 【WO-056-R1 P3】工程意图接线：CLI --inspect 显式声明"检查/分析/确认"类任务，
+    // 工程意图接线：CLI --inspect 显式声明"检查/分析/确认"类任务，
     // 传给 drive 后跳过施工写入门禁。不自动猜测用户意图，不扩张关键词。
     taskIntent: cfg.inspect === true ? 'inspection' : undefined,
   };
 }
 
 /**
- * 按需分层判定（ §P3.2 模式 E）。
+ * 按需分层判定（ 模式 E）。
  *
  * 【设计边界】遵守设计决策全部禁令：
  * - 不调用模型判断是否分层（这里是纯文本启发式，零额外请求成本）。
  * - 不是"大量硬编码关键词规则"——只用**两个确定性信号**：目标长度 + 是否出现
  * "多目标/多对象"结构（中英文并列连接词或项目符号）。
  * - 判定在**任务启动时做一次**，整个会话内保持不变 → 工具集合会话内稳定，
- * 不破坏 KV 前缀缓存（§P3.2"必须考虑动态工具集合对前缀缓存的影响"）。
- * - 能力可发现性（§P3.3）：复杂任务仍注册 delegate_task，模型仍可用分层；
+ * 不破坏 KV 前缀缓存（"必须考虑动态工具集合对前缀缓存的影响"）。
+ * - 能力可发现性：复杂任务仍注册 delegate_task，模型仍可用分层；
  * 简单任务不注册只是省掉常驻 schema，不会"丢失原始目标"（目标照常进入 user 消息）。
  *
  * 【为什么用这两个信号】
  * - 短目标（< 40 字）且无并列结构 → 典型单一任务（"读这个文件"、"写 fizzbuzz"），
  * 拆分层只会徒增 schema 成本而无收益（ 基准：简单任务全开多花 ~13%）。
  * - 长目标（≥ 40 字）或含"并且/和/以及/分别/多个/每个/..."等并列信号 → 任务本身已暗示
- * 多个子目标，分层有真实收益（降低单上下文认知压力，§task.mjs 注释）。
+ * 多个子目标，分层有真实收益（降低单上下文认知压力，task.mjs 注释）。
  *
  * 【不破坏的能力】此判定只影响"delegate_task 是否出现在 tools 里"。即便误判为简单，
  * 模型仍能用全部基础工具（fs/terminal）在单上下文内完成任务，不会失败——
@@ -359,7 +359,7 @@ async function cmdRun(cfg, goal, opts, t) {
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
 
- //  任务分层（ §P3.1）：按三态 delegation 决定是否注册 delegate_task
+ // 任务分层：按三态 delegation 决定是否注册 delegate_task
  // off → 从不注册（对照组 A/C）
  // on → 总是注册（对照组 D）
  // auto → 按需分层（模式 E）：启动时按目标文本判定一次，整会话稳定（不破坏前缀缓存）
@@ -605,7 +605,7 @@ async function cmdDoctor(cfg, t) {
   process.stdout.write(`${t('doctor.workspace', { path: cfg.workspace })}\n`);
   process.stdout.write(`${t('doctor.window', { n: cfg.contextWindow })}\n\n`);
 
- // 模型服务不可用不得让程序本身失败（ §2.4）
+ // 模型服务不可用不得让程序本身失败
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);

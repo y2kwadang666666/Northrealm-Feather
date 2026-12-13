@@ -34,7 +34,7 @@ export const Priority = Object.freeze({
   NORMAL: 0,  // 普通任务
 });
 
-//  规则表（中英文；尽量具体，避免误判正常任务描述）
+// 规则表（中英文；尽量具体，避免误判正常任务描述）
 
 /**
  * 取消：必须**整句就是**取消指令。
@@ -138,7 +138,7 @@ export function findPendingQuestion(messages) {
 
   // 第二步：判断它之后是否**真的被回答**。
   //
-  // 【为什么不能"遇到 assistant 就返回 null"】实测缺陷（NRF-WO-020 V06）：
+  // 【为什么不能"遇到 assistant 就返回 null"】实测缺陷（ V06）：
   // 用户在模型**正在生成**时插话，消息会落在本轮 assistant 消息之前。
   // 旧实现从后往前扫描，先撞到那次 assistant(tool_calls, content:'') 就判定"已答"，
   // 于是问题被永久吞掉——任务照常完成，用户却永远得不到回答（实测 0 次补答、0 秒响应）。

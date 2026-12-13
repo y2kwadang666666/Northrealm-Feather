@@ -1,5 +1,5 @@
 /**
- * 【做什么】可重复的真实验收套件 T01–T14（ §P8.2）。
+ * 【做什么】可重复的真实验收套件 T01–T14。
  * 【为什么存在】上一轮的两次真实任务是手工跑的，跑完就没了，无法复现也无法比较。
  * 验收必须由脚本执行、由**程序独立核验**（文件内容/退出码/进程状态/事件日志），而不是看模型自述。
  * 【如何实现】
@@ -70,7 +70,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 180000, signalAfterMs = null,
 }
 
 async function modelAvailable() {
- // §3.1 统一配置来源
+ // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -79,7 +79,7 @@ async function modelAvailable() {
 }
 
 /**
- * 记录一条验收结果。 §P1.1：每项必须带 type 分类，不得统一称为"真实模型测试"。
+ * 记录一条验收结果。 每项必须带 type 分类，不得统一称为"真实模型测试"。
  * type ∈ REAL_MODEL | MOCK_PROTOCOL | RUNTIME | DISTRIBUTION | MANUAL
  */
 function record(id, name, status, detail, evidence, type = 'REAL_MODEL') {
@@ -181,10 +181,10 @@ async function T05(env) {
 }
 
 /**
- * T06-A 真实任务正确性（ §P1.2）。
+ * T06-A 真实任务正确性。
  * 【验证目标】模型面对一个 60KB 大日志，能否准确找出唯一 ERROR 的 msg。
  * 【允许】模型自主选择工具路径（search_files / read_file / 范围读取 / 其他合理路径）。
- * 【判据】只要答案正确且有实际文件证据即通过——不强迫模型走某条路径（§P1.2 末段）。
+ * 【判据】只要答案正确且有实际文件证据即通过——不强迫模型走某条路径（末段）。
  * 【分类】REAL_MODEL（真实模型 + 真实文件 + 真实工具）。
  */
 async function T06A(env) {
@@ -205,7 +205,7 @@ async function T06A(env) {
 }
 
 /**
- * T06-B 确定性输出治理（ §P1.2）。
+ * T06-B 确定性输出治理。
  * 【验证目标】无论模型选什么路径，系统对"超过输出预算的大型工具结果"必须确定性治理。
  * 【方法】不依赖真实模型，直接调用**真实 fs 工具链**（tools/fs.mjs 的 read_file 经 registry.execute）
  * 读取一个远超 maxOutputChars 的文件，独立核验：
@@ -230,7 +230,7 @@ async function T06B() {
   fs.writeFileSync(path.join(ws, 'huge.log'), lines.join('\n'), 'utf8');
   const size = fs.statSync(path.join(ws, 'huge.log')).size;
 
- // 直接走真实工具链：registry + fs 工具 + 真实工作空间守卫，maxOutputChars 设小（2000）强制超限
+ // 直接走真实工具链：registry + fs 工具 + 真实工作空间守卫，maxOutputChars 设小强制超限
   const { createToolRegistry } = await import('../tools/registry.mjs');
   const { registerFsTools } = await import('../tools/fs.mjs');
   const { createWorkspaceGuard } = await import('../runtime/paths.mjs');
@@ -263,7 +263,7 @@ async function T06B() {
  // 7) 关键错误信息未被无提示丢弃：artifact 完整保留 ERROR 行（或回灌内容里就有）
   const keyErrorPreserved = (artifactSaved && fs.readFileSync(res1.artifact, 'utf8').includes('GOVERNANCE-PROOF-8842'))
     || (typeof res1.content === 'string' && res1.content.includes('GOVERNANCE-PROOF-8842'));
- // 另用 read_tool_output 真实回读一次，验证"回读引用可用"（§P5.4 可恢复性）
+ // 另用 read_tool_output 真实回读一次，验证"回读引用可用"（可恢复性）
   let rereadOk = false;
   if (artifactSaved) {
     const rr = await registry.execute(
@@ -653,7 +653,7 @@ async function main() {
  // 按状态汇总
   const byStatus = results.reduce((a, r) => { a[r.status] = (a[r.status] ?? 0) + 1; return a; }, {});
   for (const [k, v] of Object.entries(byStatus)) log(`  ${k}: ${v}`);
- // 按类型分类汇总（ §P1.1：不得统一称为"真实模型测试"）
+ // 按类型分类汇总（ 不得统一称为"真实模型测试"）
   const byType = results.reduce((a, r) => { a[r.type] = (a[r.type] ?? 0) + 1; return a; }, {});
   log('  ── 按类型 ──');
   for (const [k, v] of Object.entries(byType)) log(`  ${k}: ${v}`);

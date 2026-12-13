@@ -7,13 +7,13 @@
  * 【如何实现】
  * - 复用 acceptance.mjs 的 runCli 模式（spawn 真实 CLI 子进程）。
  * - 每组任务独立临时工作目录 + 独立 data-dir，从事件日志解析真实指标。
- * - 四组对照（§P6.2）：A=分层关+压缩关 / B=分层开+压缩关 / C=分层关+压缩开 / D=全开。
+ * - 四组对照：A=分层关+压缩关 / B=分层开+压缩关 / C=分层关+压缩开 / D=全开。
  * 开关用 --no-delegation / --no-working-set / --no-compaction（内部基准用，不要求暴露为产品配置）。
- * - 32K 连续任务（§P7）：累计处理信息远超单次窗口，验证能持续工作而非只完成短任务。
+ * - 32K 连续任务：累计处理信息远超单次窗口，验证能持续工作而非只完成短任务。
  * - 输出机器可读 JSON（docs/audits/ENCHMARK.json）。
  * 【不可破坏的约定】
  * - 所有指标从事件日志独立解析，不信任模型自述。
- * - 子任务/摘要的 token 全部计入总成本（§P6.4）。
+ * - 子任务/摘要的 token 全部计入总成本。
  * - 任务未达成独立核验条件 → FAIL，不省略失败样本。
  * - 模型离线 → 标记 BLOCKED，不得用模拟冒充。
  */
@@ -48,7 +48,7 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // §3.1 统一配置来源
+ // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -187,7 +187,7 @@ async function main() {
   log(`模型: ${m.base} · ${m.ids.join(',')}`);
   const env = { FEATHER_BASE: m.base, FEATHER_MODEL: m.model || m.ids[0] };
 
- //  C01 任务分层真实运行（显式要求拆分，验证 delegate_task 真实执行链）
+ // C01 任务分层真实运行（显式要求拆分，验证 delegate_task 真实执行链）
  // 【设计】用一个"显式要求把独立子工作拆给子任务"的任务，强制走 delegate_task，
  // 验证：子会话确实创建、子任务走同一 drive、结果回灌主任务、主任务据子结果完成。
   {
@@ -213,7 +213,7 @@ async function main() {
       met, ws);
   }
 
- //  C02 32K 逻辑窗口连续任务（§P7：累计信息远超单次窗口）
+ // C02 32K 逻辑窗口连续任务（累计信息远超单次窗口）
   {
     const ws = tmp('C02'); const dataDir = tmp('C02-data');
  // 造 20 个文件，每个 ~2KB，累计 ~40KB 文本 + 多次工具调用
@@ -232,7 +232,7 @@ async function main() {
       met, ws);
   }
 
- //  C03/C04 四组对照（A=全关 vs D=全开），同一任务
+ // C03/C04 四组对照（A=全关 vs D=全开），同一任务
   {
     const mk = async (tag, opts) => {
       const ws = tmp(`C-${tag}`); const dataDir = tmp(`C-${tag}-data`);

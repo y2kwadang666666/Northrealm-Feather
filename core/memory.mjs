@@ -1,24 +1,24 @@
 /**
  * 【做什么】长期经历记忆：完整对话按日期归档 + 月度索引 + 全局索引 + 按需检索。
- * 【为什么存在】NRF-WO-026 §5/§6/§7：让灵羽记得过去发生过什么（用户需求/决策/经验）。
- *   核心原则——记忆容量与模型上下文容量解耦。长期记忆负责保存"经历"（硬盘），
- *   检索靠 CPU 确定性定位（月度索引→原文），模型只做语义判断（少量候选）。
+ * 【为什么存在】 //让灵羽记得过去发生过什么（用户需求/决策/经验）。
+ * 核心原则——记忆容量与模型上下文容量解耦。长期记忆负责保存"经历"（硬盘），
+ * 检索靠 CPU 确定性定位（月度索引→原文），模型只做语义判断（少量候选）。
  * 【如何实现】
- *   - 权威原始数据 = 复用既有 events.jsonl（append-only，唯一真相，§5.2 不建第二套会话存储）。
- *   - 派生归档 = memory/YYYY/MM/YYYYMMDD.md（从 events 生成的可读 Markdown，可重建）。
- *   - 月度索引 = memory/YYYY/MM/INDEX.md（当月各日对话的高密度定位摘要）。
- *   - 全局索引 = memory/INDEX.md（已存在的月份/主题/项目定位，不重复每日摘要）。
- *   - 增量更新 = 每个会话记录已归档事件 seq，仅处理新增（不重总结整月，§6.3）。
- *   - 检索 = 先读索引定位候选月份/日期 → CPU 关键词搜索引 → 原文回退（搜 events 文本）。
+ * - 权威原始数据 = 复用既有 events.jsonl（append-only，唯一真相，不建第二套会话存储）。
+ * - 派生归档 = memory/YYYY/MM/YYYYMMDD.md（从 events 生成的可读 Markdown，可重建）。
+ * - 月度索引 = memory/YYYY/MM/INDEX.md（当月各日对话的高密度定位摘要）。
+ * - 全局索引 = memory/INDEX.md（已存在的月份/主题/项目定位，不重复每日摘要）。
+ * - 增量更新 = 每个会话记录已归档事件 seq，仅处理新增（不重总结整月，）。
+ * - 检索 = 先读索引定位候选月份/日期 → CPU 关键词搜索引 → 原文回退（搜 events 文本）。
  * 【与谁关联】被 core/loop 任务结束钩子调用（归档）；被 core/context buildContext 注入；
- *   被 CLI/GUI 记忆页读取。依赖 node:fs，零第三方。
+ * 被 CLI/GUI 记忆页读取。依赖 node:fs，零第三方。
  * 【不可破坏的约定】
- *   - 原始对话保存不依赖模型（§12.1）：只读 events 落盘 Markdown，不调模型。
- *   - 摘要索引可延后（模型不可用时只落原始+记录待索引范围，§6.3），不得因摘要失败丢原始。
- *   - 不复制大量工具输出/附件/二进制（§5.3）：长内容截断为引用。
- *   - 重复归档幂等：按 session+seq 去重，重复调用不产生重复记录（M03）。
- *   - 索引损坏可重建：依据 events 权威数据重生成（M05）。
- *   - 不暴露 API Key/凭据到索引（§16.2）。
+ * - 原始对话保存不依赖模型：只读 events 落盘 Markdown，不调模型。
+ * - 摘要索引可延后（模型不可用时只落原始+记录待索引范围，），不得因摘要失败丢原始。
+ * - 不复制大量工具输出/附件/二进制：长内容截断为引用。
+ * - 重复归档幂等：按 session+seq 去重，重复调用不产生重复记录（M03）。
+ * - 索引损坏可重建：依据 events 权威数据重生成（M05）。
+ * - 不暴露 API Key/凭据到索引。
  */
 
 import fs from 'node:fs';
@@ -42,7 +42,7 @@ export function splitDate(isoTs) {
   };
 }
 
-/** 原子写文件：先写 .tmp 再 rename，避免半截文件（§16.1 数据可靠性） */
+/** 原子写文件：先写 .tmp 再 rename，避免半截文件（数据可靠性） */
 function atomicWrite(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.tmp';
@@ -61,7 +61,7 @@ function safeRead(file) {
 }
 
 // ─────────────────────────────────────────────
-// 会话事件读取（复用权威原始数据，§5.2）
+// 会话事件读取（复用权威原始数据，）
 // ─────────────────────────────────────────────
 
 /**
@@ -85,31 +85,20 @@ export function extractConversation(sessionDir) {
     if (ev.type !== 'message') continue;
     const msg = ev.data && ev.data.message;
     if (!msg) continue;
-    // 只归档对话（user/assistant），不归档 tool 轮次原文（避免复制大量工具输出，§5.3）
+    // 只归档对话（user/assistant），不归档 tool 轮次原文（避免复制大量工具输出，）
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
     // content 可能是字符串或 null（空回答）
     const content = typeof msg.content === 'string' ? msg.content : (msg.content == null ? '' : JSON.stringify(msg.content));
     if (!content.trim()) continue; // 跳过空消息（无信息量）
-    // 截断超长内容（工具结果已单独存 events，这里只留对话引用，§5.3）
+    // 截断超长内容（工具结果已单独存 events，这里只留对话引用，）
     const clipped = content.length > 4000 ? content.slice(0, 4000) + '\n…[原文已截断，完整内容见会话事件日志]' : content;
     out.push({ seq: ev.seq, ts: ev.ts, role: msg.role, content: clipped, taskId: msg.taskId || null });
   }
   return out;
 }
 
-/** 从会话目录读 meta（workspace/model 等），不存在返回 {} */
-export function readSessionMeta(sessionDir) {
-  const txt = safeRead(path.join(sessionDir, 'meta.json'));
-  if (!txt) return {};
-  try {
-    return JSON.parse(txt);
-  } catch {
-    return {};
-  }
-}
-
 // ─────────────────────────────────────────────
-// 记忆存储（目录布局，§5）
+// 记忆存储（目录布局）
 // ─────────────────────────────────────────────
 
 /**
@@ -153,14 +142,14 @@ export function createMemoryStore(dataDir) {
 
   /**
    * 归档一个会话到当日文档（幂等增量）。
-   * §5.2/§6.3：只保留一个权威原始来源（events），Markdown 为派生；
+   * /只保留一个权威原始来源（events），Markdown 为派生；
    * 同一会话重复归档只处理新增 seq（不产生重复，M03）；模型不可用时仍落原始。
    * @returns {boolean} 是否产生了新内容
    */
   function archiveSession(sessionDir, meta = {}) {
     const conv = extractConversation(sessionDir);
     if (conv.length === 0) return false;
-    // 归档日期 = 会话最后一条消息的日期（跨日会话归到最后活动日，§6.3 跨日自动进入对应日期）
+    // 归档日期 = 会话最后一条消息的日期（跨日会话归到最后活动日，跨日自动进入对应日期）
     const last = conv[conv.length - 1];
     const { y, m, d, yyyyMMdd } = splitDate(last.ts);
     const sessionId = meta.id || path.basename(sessionDir);
@@ -192,7 +181,7 @@ export function createMemoryStore(dataDir) {
     progress[sessionId] = newMsgs[newMsgs.length - 1].seq;
     atomicWrite(progressFile(y, m, yyyyMMdd), JSON.stringify(progress, null, 2));
 
-    // 更新月度索引（追加该会话条目，增量不重总结整月，§6.3）
+    // 更新月度索引（追加该会话条目，增量不重总结整月，）
     upsertMonthIndexEntry(y, m, {
       date: `${y}-${m}-${d}`,
       session: sessionId,
@@ -203,7 +192,7 @@ export function createMemoryStore(dataDir) {
       source: `${yyyyMMdd}.md#session-${sessionId}`,
     });
 
-    // 更新全局索引（登记该月份存在，§7）
+    // 更新全局索引（登记该月份存在，）
     upsertGlobalIndex(y, m);
     return true;
   }
@@ -219,7 +208,7 @@ export function createMemoryStore(dataDir) {
     return [...kw].slice(0, 8);
   }
 
-  /** 月度索引：登记/更新某会话条目（增量 upsert，§6.3） */
+  /** 月度索引：登记/更新某会话条目（增量 upsert，） */
   function upsertMonthIndexEntry(y, m, entry) {
     const file = monthIndexFile(y, m);
     let idx = safeRead(file);
@@ -241,7 +230,7 @@ export function createMemoryStore(dataDir) {
     atomicWrite(file, idx);
   }
 
-  /** 全局索引：登记某月份存在 + 主要主题（§7 只定位不重复每日摘要） */
+  /** 全局索引：登记某月份存在 + 主要主题（只定位不重复每日摘要） */
   function upsertGlobalIndex(y, m) {
     let g = safeRead(globalIndexFile);
     if (g == null) {
@@ -277,13 +266,13 @@ export function createMemoryStore(dataDir) {
   }
 
   /**
-   * 检索（§7.1 流程）：
-   * 1) 读全局索引定位候选月份  2) 关键词搜月度索引  3) 原文回退（搜 events 文本）
+   * 检索（流程）：
+   * 1) 读全局索引定位候选月份 2) 关键词搜月度索引 3) 原文回退（搜 events 文本）
    * @param {string} query 关键词/主题
    * @param {object} [opts] { months: [YYYY-MM], limit: N, workspace: 过滤 }
    * @returns {Array<{date, session, snippet, source, month}>}
    */
-  // §NRF-WO-027 §5.4 多关键词检索：把 query 拆成有效 token 集合（OR 命中），
+  // 多关键词检索：把 query 拆成有效 token 集合（OR 命中），
   // 过滤中文语气词/停用词（"今天/如何/什么/一下/吗"等），避免"OAuth2 登录"这类
   // 词序不同的查询因整串不匹配而完全落空。不引入 Embedding，纯 CPU 字符串检索。
   const STOPWORDS = new Set([
@@ -314,7 +303,7 @@ export function createMemoryStore(dataDir) {
     const results = [];
     if (!q) return results;
     const qlc = q.toLowerCase();
-    // §5.4 多关键词：整串 OR 拆词，命中任一有效 token 即候选，按命中 token 数排序
+    // 多关键词：整串 OR 拆词，命中任一有效 token 即候选，按命中 token 数排序
     const qTokens = tokenize(q);
     const tokenHit = (text) => (qTokens.length > 0 ? countHits(text, qTokens) : (qlc ? (String(text).toLowerCase().includes(qlc) ? 1 : 0) : 0));
 
@@ -325,7 +314,7 @@ export function createMemoryStore(dataDir) {
     }
     for (const ym of months) {
       const [y, m] = ym.split('-');
-      // 搜月度索引（命中后回查对应日期文件作为 source，§7.1 第五步按定位读原文）
+      // 搜月度索引（命中后回查对应日期文件作为 source，第五步按定位读原文）
       const idx = safeRead(monthIndexFile(y, m));
       if (idx) {
         const lines = idx.split('\n');
@@ -334,7 +323,7 @@ export function createMemoryStore(dataDir) {
           const dateMatch = lines[i].match(/^## (\d{4}-\d{2}-\d{2})/);
           if (dateMatch) curDate = dateMatch[1];
           const lineLc = lines[i].toLowerCase();
-          // §5.4 多关键词：本行 OR 相邻标签行任一命中有效 token 即候选
+          // 多关键词：本行 OR 相邻标签行任一命中有效 token 即候选
           const hit = tokenHit(lineLc) > 0
             || tokenHit(lines[i + 2] || '') > 0;
           if (hit) {
@@ -360,7 +349,7 @@ export function createMemoryStore(dataDir) {
         const txt = safeRead(path.join(dir, f));
         if (!txt) continue;
         const tlc = txt.toLowerCase();
-        // §5.4 多关键词回退：先试整串，整串无命中则逐 token 回退（OR），命中任一有效词即可定位
+        // 多关键词回退：先试整串，整串无命中则逐 token 回退（OR），命中任一有效词即可定位
         const probe = qlc && tlc.includes(qlc) ? [qlc] : qTokens;
         for (const p of probe) {
           if (!p) continue;
@@ -381,7 +370,7 @@ export function createMemoryStore(dataDir) {
         }
       }
     }
-    // §5.4 按命中 token 数排序（多词命中靠前），再截断
+    // 按命中 token 数排序（多词命中靠前），再截断
     results.sort((a, b) => (b._score || 0) - (a._score || 0));
     return results.slice(0, limit);
   }
@@ -402,13 +391,13 @@ export function createMemoryStore(dataDir) {
     return months;
   }
 
-  /** 读取某日归档原文（§7.1 第五步：按定位读相关对话片段） */
+  /** 读取某日归档原文（第五步：按定位读相关对话片段） */
   function readDay(y, m, yyyyMMdd) {
     return safeRead(dayFile(y, m, yyyyMMdd));
   }
 
   // ─────────────────────────────────────────────
-  // §NRF-WO-027 §5 历史回忆完整链路：精确定位 + 原文读取
+  // 历史回忆完整链路：精确定位 + 原文读取
   // 不能只返回日期文件名，应能定位到具体对话并读取原文片段。
   // 复用现有数据：会话段以 "## 会话 <id>" 标记，消息行以 "**角色** [HH:MM:SS]:" 标记。
   // ─────────────────────────────────────────────
@@ -471,12 +460,12 @@ export function createMemoryStore(dataDir) {
   }
 
   /**
-   * 主动记忆辅助（§4 核心）：确定性召回，不依赖模型主动调工具。
+   * 主动记忆辅助（核心）：确定性召回，不依赖模型主动调工具。
    * 【设计】
-   *  - 优先用确定性锚点定位候选月份（用户指定日期/项目名/已知主题），再做关键词检索。
-   *  - 候选受 budgetTokens 约束（用 estimateText 的保守估算），不默认加载整月 INDEX。
-   *  - 无有效匹配时返回空（调用方不注入，§4.3 算力让给用户）。
-   *  - 不针对特定测试问题/项目名/日期硬编码规则（§4.4）。
+   * - 优先用确定性锚点定位候选月份（用户指定日期/项目名/已知主题），再做关键词检索。
+   * - 候选受 budgetTokens 约束（用 estimateText 的保守估算），不默认加载整月 INDEX。
+   * - 无有效匹配时返回空（调用方不注入，算力让给用户）。
+   * - 不针对特定测试问题/项目名/日期硬编码规则。
    * @param {object} o { query, project?, month?, budgetTokens, limit }
    * @returns {{text, tokens, hits: number, found: boolean}}
    */
@@ -521,7 +510,7 @@ export function createMemoryStore(dataDir) {
     return safeRead(globalIndexFile) || '';
   }
 
-  /** 统计（GUI 记忆页用，§17） */
+  /** 统计（GUI 记忆页用，） */
   function stats() {
     const months = listMonths();
     let days = 0;

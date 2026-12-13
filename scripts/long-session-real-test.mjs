@@ -1,16 +1,16 @@
 /**
- * §NRF-WO-025 §11/§12 修复版长会话真实模型验证（同 session 递增任务）
+ * /修复版长会话真实模型验证（同 session 递增任务）
  *
  * 验证长会话上下文治理（activeTaskId 修复）在真实 Ollama 下生效：
  * 同一 Agent 进程 + 同一 session，连续执行 N 个**内容真实不同**的任务
  * （创建不同文件/不同计算/不同统计），验证：
- *   1. 不再出现 L02 的 253 次 CONTEXT_OVERFLOW（旧任务 user 可换出）
- *   2. 任务持续成功（业务成功率）
- *   3. RSS 增长受控
- *   4. 无失控循环/悬挂
+ * 1. 不再出现 L02 的 253 次 CONTEXT_OVERFLOW（旧任务 user 可换出）
+ * 2. 任务持续成功（业务成功率）
+ * 3. RSS 增长受控
+ * 4. 无失控循环/悬挂
  *
  * 【与原始 L02 区别】任务内容有真实变化（f1..fN 不同文件/不同值），
- *   避免原 L02 重复相同模板导致的 no_progress（§11 L02-R1）。
+ * 避免原 L02 重复相同模板导致的 no_progress（L02-R1）。
  *
  * 使用：node scripts/long-session-real-test.mjs --model qwen3.5:9b --tasks 30
  */
@@ -57,7 +57,7 @@ const log = [];
 const record = (l) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${l}`);
 
 async function main() {
-  record(`NRF-WO-025 长会话真实验证 model=${MODEL} N=${N} 同session ${tmpWs}`);
+  record(`长会话真实验证 model=${MODEL} N=${N} 同session ${tmpWs}`);
   const t0 = Date.now();
   rss.push(process.memoryUsage().rss);
   for (let i = 0; i < N; i++) {

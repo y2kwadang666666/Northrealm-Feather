@@ -1,16 +1,16 @@
 /**
- * 【做什么】NRF-WO-023 第四阶段：资源生命周期审计 + 20 任务连续运行。
- * 【为什么存在】工作令 §10/§11：
- *   上一轮 10 任务 67.6s 不能替代长期运行。
- *   RSS 增长 12.8MB 需查明来源（泄漏 vs 正常日志积累）。
- *   本轮：20 任务连续 + 资源采样（RSS/heapUsed/heapTotal/external/arrayBuffers）+ 空闲后对比。
+ * 【做什么】 第四阶段：资源生命周期审计 + 20 任务连续运行。
+ * 【为什么存在】/
+ * 上一轮 10 任务 67.6s 不能替代长期运行。
+ * RSS 增长 12.8MB 需查明来源（泄漏 vs 正常日志积累）。
+ * 本轮：20 任务连续 + 资源采样（RSS/heapUsed/heapTotal/external/arrayBuffers）+ 空闲后对比。
  * 【测什么】
- *   L01: 20 任务连续运行（9B），每任务独立验收
- *   资源采样: 基线 → 每 5 任务 → 20 任务后 → 空闲 30s 后
+ * L01: 20 任务连续运行（9B），每任务独立验收
+ * 资源采样: 基线 → 每 5 任务 → 20 任务后 → 空闲 30s 后
  * 【判断】
- *   RSS 线性增长 + 空闲后不回落 → 可能泄漏
- *   RSS 增长 + 空闲后回落 → 正常 GC
- *   RSS 稳定 → 无增长
+ * RSS 线性增长 + 空闲后不回落 → 可能泄漏
+ * RSS 增长 + 空闲后回落 → 正常 GC
+ * RSS 稳定 → 无增长
  */
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
