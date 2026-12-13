@@ -386,7 +386,6 @@ async function init() {
   initModelPresets();
   initDocViewToggle(); // HTML 源码/预览切换
   initChampion();      // 最强AI：状态条 + 裁决面板 + 模式开关
-  initInspect();       // 仅分析模式开关（WO-057 P03，--inspect 的 GUI 消费者）
   setupDropZone(); // 附件拖放 + 粘贴
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
@@ -1956,8 +1955,6 @@ async function runChatTask(message, attachmentIds) {
   try {
     const payload = { sessionId: currentSessionId, message: message || '' };
     if (attachmentIds && attachmentIds.length) payload.attachmentIds = attachmentIds;
-    // 【WO-057 P03】仅分析模式：显式声明检查/分析类任务，服务端跳过施工写入门禁。
-    if (inspectMode.enabled) payload.inspect = true;
     const r = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3089,33 +3086,6 @@ const champion = {
   verdicts: [],
 };
 
-/**
- * 仅分析模式（WO-057 P03）
- * 【做什么】显式声明"检查/分析/确认"类任务，服务端据此跳过施工写入门禁。
- * 【为什么】reqImpl 依赖 goal 关键词，天然存在误判：讨论被当施工（误伤）、
- *   改写类指令不含关键词（假完成）。规则无法穷举，必须给用户一个显式声明入口。
- *   这也是 CLI --inspect 在 GUI 侧的第一个真实消费者。
- * 【如何实现】开关状态存 localStorage，随 /api/chat 请求体带 inspect:true。
- * 【与谁关联】gui/server.mjs（taskIntent: 'inspection'）→ core/loop.mjs（isInspection）。
- */
-const inspectMode = { enabled: localStorage.getItem('feather.inspectMode') === '1' };
-
-function syncInspectButton() {
-  const btn = document.getElementById('btn-inspect');
-  if (btn) btn.classList.toggle('on', inspectMode.enabled);
-}
-
-function toggleInspect() {
-  inspectMode.enabled = !inspectMode.enabled;
-  localStorage.setItem('feather.inspectMode', inspectMode.enabled ? '1' : '0');
-  syncInspectButton();
-}
-
-function initInspect() {
-  const btn = document.getElementById('btn-inspect');
-  if (btn) btn.addEventListener('click', toggleInspect);
-  syncInspectButton();
-}
 
 function champEl(id) { return document.getElementById(id); }
 

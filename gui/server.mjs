@@ -119,8 +119,30 @@ const sessions = new Map(); // id → session object
  */
 const runningTasks = new Map();
 
-//  工作目录（GUI 默认使用程序根）
-const WORKSPACE = path.resolve(__dirname, '..');
+/**
+ * 工作区解析（WO-058 P08）
+ * 【做什么】确定 Agent 可以在哪个目录里读写文件。
+ * 【为什么改】旧实现硬编码 `path.resolve(__dirname, '..')`，即**产品源码根目录**。
+ *   Agent 因此可以在灵羽自己的源码里施工：上一轮 README 被覆盖成"Web 项目-基础函数库"、
+ *   `src/` 脚手架落进产品目录，都是这个默认值造成的。产品入口不该把源码目录当作用户工作区。
+ * 【优先级】命令行 --workspace > 环境变量 FEATHER_WORKSPACE > config.workspace > <我>用户目录/workspace
+ * 【与谁关联】createRegistry / session 创建 / competitionId 派生。
+ */
+const PRODUCT_ROOT = path.resolve(__dirname, '..');
+function parseWorkspaceArg(argv) {
+  const i = argv.indexOf('--workspace');
+  return i !== -1 && argv[i + 1] ? argv[i + 1] : null;
+}
+const WORKSPACE = (() => {
+  const chosen = parseWorkspaceArg(process.argv)
+    || process.env.FEATHER_WORKSPACE
+    || config.workspace
+    || path.join(HOME, 'workspace');
+  const abs = path.resolve(chosen);
+  try { fs.mkdirSync(abs, { recursive: true }); } catch { /* 无法创建时交由后续守卫报错 */ }
+  return abs;
+})();
+const WORKSPACE_IS_PRODUCT_ROOT = path.resolve(WORKSPACE) === PRODUCT_ROOT;
 
 function createRegistry() {
   const registry = createToolRegistry({
@@ -1722,6 +1744,11 @@ server.listen(PORT, HOST, () => {
   console.log(`Feather GUI: http://${HOST}:${PORT}`);
   console.log(`  model: ${config.model} @ ${config.baseURL}`);
   console.log(`  workspace: ${WORKSPACE}`);
+  if (WORKSPACE_IS_PRODUCT_ROOT) {
+    // 【WO-058 P08】显式指定的工作区仍允许是产品根（高级用法），但必须让用户看见风险。
+    console.log('  ⚠ WARNING: workspace 指向产品源码根目录 —— Agent 的写入会直接修改灵羽自身源码。');
+    console.log('            推荐用 --workspace <目录> 或 FEATHER_WORKSPACE 指定一个独立工作目录。');
+  }
   console.log(`  data: ${DATA_DIR}`);
   if (healthMonitor) {
     console.log(`  model health: ${healthMonitor.state}`);

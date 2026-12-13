@@ -2482,13 +2482,6 @@ body.resizing *::after { transition: none !important; }
   background: color-mix(in srgb, var(--amber) 14%, transparent);
 }
 
-/* ───────── 仅分析（inspect）─────────
-   WO-057 P03：--inspect 的 GUI 消费者。开启后任务按"检查/分析/确认"处理，
-   不要求产出文件。与最强AI 同规格图标按钮，用蓝色区分（分析=观察）。 */
-.inspect-toggle.on {
-  color: var(--blue);
-  background: var(--blue-soft);
-}
 
 .champion-bar {
   display: flex;
