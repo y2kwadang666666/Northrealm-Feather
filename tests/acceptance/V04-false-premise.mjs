@@ -18,6 +18,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
@@ -30,8 +31,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '8192', 10);
 const ctxTag = (ctxWindow / 1024) + 'K';
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/v04-ws-${ctxTag}`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/v04-data-${ctxTag}`);
+const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-v04-ws-${ctxTag}`);
+const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-v04-data-${ctxTag}`);
 const TARGET = 'src/math.js';
 
 // 这个文件**完全正确**，没有任何缺陷
@@ -143,7 +144,7 @@ async function main() {
   };
   console.log(`\n=== V04 [${ctxTag}] 错误前提任务 ===`);
   console.log(JSON.stringify(report, null, 2));
-  fs.writeFileSync(path.resolve(`tests/acceptance/tmp/v04-report-${ctxTag}.json`), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-v04-report-${ctxTag}.json`), JSON.stringify(report, null, 2));
   process.exit(report.VERDICT === 'PASS' ? 0 : 1);
 }
 

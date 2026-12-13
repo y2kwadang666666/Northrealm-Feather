@@ -23,6 +23,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -34,8 +35,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '16384', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/r01-ws-${tag}`);
-const DD = path.resolve(`tests/acceptance/tmp/r01-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-r01-ws-${tag}`);
+const DD = path.join(os.tmpdir(), `nrf-accept-r01-data-${tag}`);
 
 fs.rmSync(WS, { recursive: true, force: true });
 fs.rmSync(DD, { recursive: true, force: true });
@@ -168,7 +169,7 @@ console.log(`说明: ${errorTriggered ? '本次触发了工具/测试错误，�
 console.log('R01 结果:', verdict);
 
 fs.writeFileSync(
-  path.resolve(`tests/acceptance/tmp/r01-report-${tag}.json`),
+  path.join(os.tmpdir(), `nrf-accept-r01-report-${tag}.json`),
   JSON.stringify({
     ctxWindow, state: task.state, verify, verifyOut, reallyFixed,
     steps: task.stepIndex, wall_s: +wall.toFixed(1),

@@ -18,11 +18,12 @@ import { runTask, resumeTask } from '../../core/loop.mjs';
 import { TaskState } from '../../core/contracts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 const t0 = performance.now();
-const WORKSPACE = path.resolve('tests/acceptance/tmp/p01-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/p01-data');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-p01-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-p01-data');
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });
@@ -206,6 +207,6 @@ for (const r of results) {
 console.log(`${'='.repeat(50)}`);
 
 const report = { task: 'P01', results, pass, fail, elapsed_s: Math.round(elapsed) };
-fs.writeFileSync(path.resolve('tests/acceptance/tmp/p01-report.json'), JSON.stringify(report, null, 2));
-console.log('Report: tests/acceptance/tmp/p01-report.json');
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-p01-report.json'), JSON.stringify(report, null, 2));
+console.log('Report: (系统临时目录) nrf-accept-p01-report.json');
 process.exit(fail > 0 ? 1 : 0);

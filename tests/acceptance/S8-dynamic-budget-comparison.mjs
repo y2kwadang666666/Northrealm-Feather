@@ -14,12 +14,13 @@ import { runTask } from '../../core/loop.mjs';
 import { TaskState } from '../../core/contracts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 
 const ctxWindow = 32768;
-const DATA_DIR = path.resolve('tests/acceptance/tmp/s8-data');
-const REPORT = path.resolve('tests/acceptance/tmp/s8-report.json');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-s8-data');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-s8-report.json');
 const RUNS = 3;
 
 const TASKS = [

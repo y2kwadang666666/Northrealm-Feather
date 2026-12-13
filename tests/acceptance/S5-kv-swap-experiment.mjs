@@ -16,6 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 
 const cfg = {
@@ -176,5 +177,5 @@ console.log(`last_event: ${cc?.last_event}, last_tokens: ${cc?.last_tokens}`);
 console.log(`disk_on: ${cc?.disk_on}`);
 
 // 保存完整结果
-fs.writeFileSync('tests/acceptance/tmp/s5-kv-report.json', JSON.stringify({ results, finalCache: cc, hardware: finalMetrics.hardware }, null, 2));
-console.log('\nReport: tests/acceptance/tmp/s5-kv-report.json');
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-s5-kv-report.json'), JSON.stringify({ results, finalCache: cc, hardware: finalMetrics.hardware }, null, 2));
+console.log('\nReport: (系统临时目录) nrf-accept-s5-kv-report.json');

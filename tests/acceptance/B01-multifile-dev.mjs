@@ -13,6 +13,7 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 function createRegistry() {
   const registry = createToolRegistry({ artifactDir: path.join(DATA_DIR, 'artifacts') });
@@ -20,8 +21,8 @@ function createRegistry() {
 }
 
 const ctxWindow = Number(process.argv[2] || 32768);
-const WORKSPACE = path.resolve('tests/acceptance/tmp/b01-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/b01-data');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-b01-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-b01-data');
 
 // 清理并重建
 fs.rmSync(WORKSPACE, { recursive: true, force: true });

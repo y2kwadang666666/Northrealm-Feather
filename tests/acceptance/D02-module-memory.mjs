@@ -16,6 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -30,8 +31,8 @@ const { createWorkspaceGuard } = await import(pathToFileURL(path.join(root, 'run
 const { runTask } = await import(pathToFileURL(path.join(root, 'core/loop.mjs')));
 
 const PORT = 8798;
-const WS = path.resolve(root, 'tests/acceptance/tmp/d02-ws');
-const DATA = path.resolve(root, 'tests/acceptance/tmp/d02-data');
+const WS = path.join(os.tmpdir(), 'nrf-accept-d02-ws');
+const DATA = path.join(os.tmpdir(), 'nrf-accept-d02-data');
 const AUTH_SPEC = 'AUTH-规范：登录必须使用 OAuth2，禁止明文密码';
 const BILLING_SPEC = 'BILLING-规范：计费接口必须支持幂等，禁止重复扣费';
 const OVERALL = '总体规范：所有模块必须遵循统一错误码规范';
@@ -136,6 +137,6 @@ const allPass = aPass && bPass && cPass;
 console.log('A任务(只加载auth,不billing,含总体):', aPass ? 'PASS' : 'FAIL');
 console.log('B任务(只加载billing,不auth,含总体):', bPass ? 'PASS' : 'FAIL');
 console.log('模块文件修改后反映最新:', cPass ? 'PASS' : 'FAIL');
-fs.writeFileSync(path.resolve(root, 'tests/acceptance/tmp/d02-report.json'), JSON.stringify({ ...results, aPass, bPass, cPass, VERDICT: allPass ? 'PASS' : 'FAIL' }, null, 2));
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-d02-report.json'), JSON.stringify({ ...results, aPass, bPass, cPass, VERDICT: allPass ? 'PASS' : 'FAIL' }, null, 2));
 server.close();
 process.exit(allPass ? 0 : 1);

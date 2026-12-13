@@ -17,13 +17,14 @@ import { runTask } from '../../core/loop.mjs';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const ctxWindow = Number(process.argv[2] || 32768);
-const WORKSPACE = path.resolve('tests/acceptance/tmp/l3-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/l3-data');
-const REPORT = path.resolve('tests/acceptance/tmp/l3-report.json');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-l3-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-l3-data');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-l3-report.json');
 
 // ── 清理 ──
 fs.rmSync(WORKSPACE, { recursive: true, force: true });

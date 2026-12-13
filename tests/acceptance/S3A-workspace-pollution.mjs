@@ -13,6 +13,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -28,12 +29,12 @@ const cfg = resolveModelConfig({});
 const ctxWindow = 32768;
 const MAX_STEPS = 8;
 
-const BASE_WS = path.resolve('tests/acceptance/tmp/s3a-base');
-const A_WS = path.resolve('tests/acceptance/tmp/s3a-shared');
-const B_DIR = path.resolve('tests/acceptance/tmp/s3a-isolated');
-const DATA_A = path.resolve('tests/acceptance/tmp/s3a-data-a');
-const DATA_B = path.resolve('tests/acceptance/tmp/s3a-data-b');
-const REPORT = path.resolve('tests/acceptance/tmp/s3a-report.json');
+const BASE_WS = path.join(os.tmpdir(), 'nrf-accept-s3a-base');
+const A_WS = path.join(os.tmpdir(), 'nrf-accept-s3a-shared');
+const B_DIR = path.join(os.tmpdir(), 'nrf-accept-s3a-isolated');
+const DATA_A = path.join(os.tmpdir(), 'nrf-accept-s3a-data-a');
+const DATA_B = path.join(os.tmpdir(), 'nrf-accept-s3a-data-b');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-s3a-report.json');
 
 // 初始工作区内容（与 B04 T1 完成后的状态一致）
 function setupBaseWorkspace(dir) {

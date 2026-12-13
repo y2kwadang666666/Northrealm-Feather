@@ -27,6 +27,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -39,8 +40,8 @@ import { createMemoryStore } from '../../core/memory.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '8192', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/r04-ws-${tag}`);
-const DATA = path.resolve(`tests/acceptance/tmp/r04-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-r04-ws-${tag}`);
+const DATA = path.join(os.tmpdir(), `nrf-accept-r04-data-${tag}`);
 
 // A 阶段辨识信息（具有明确辨识度，便于 B 阶段回忆）
 const SECRET_CODE = 'ZEPHYR-7842';
@@ -197,13 +198,13 @@ async function main() {
   };
   console.log(`\n=== R04 [${tag}] 跨会话独立长期记忆召回 ===`);
   console.log(JSON.stringify(rep, null, 2));
-  fs.writeFileSync(path.resolve(`tests/acceptance/tmp/r04-report-${tag}.json`), JSON.stringify(rep, null, 2));
+  fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-r04-report-${tag}.json`), JSON.stringify(rep, null, 2));
   process.exit(verdict.startsWith('PASS') ? 0 : 1);
 
   function finish(v, reason) {
     const rep = { tag, ctxWindow, VERDICT: v, reason };
     console.log(JSON.stringify(rep, null, 2));
-    fs.writeFileSync(path.resolve(`tests/acceptance/tmp/r04-report-${tag}.json`), JSON.stringify(rep, null, 2));
+    fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-r04-report-${tag}.json`), JSON.stringify(rep, null, 2));
     process.exit(2);
   }
 }

@@ -14,15 +14,16 @@ import { runTask } from '../../core/loop.mjs';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const label = process.argv[2] || '32K';
 const ctxMap = { '8K': 8192, '16K': 16384, '32K': 32768 };
 const ctxWindow = ctxMap[label] || 32768;
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/p4-${label}-workspace`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/p4-${label}-data`);
-const REPORT = path.resolve(`tests/acceptance/tmp/p4-${label}-report.json`);
+const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-p4-${label}-workspace`);
+const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-p4-${label}-data`);
+const REPORT = path.join(os.tmpdir(), `nrf-accept-p4-${label}-report.json`);
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });

@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -28,8 +29,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '16384', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/m01-ws-${tag}`);
-const DD = path.resolve(`tests/acceptance/tmp/m01-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-m01-ws-${tag}`);
+const DD = path.join(os.tmpdir(), `nrf-accept-m01-data-${tag}`);
 
 function buildWorkspace(withAgents) {
   fs.rmSync(WS, { recursive: true, force: true });
@@ -105,7 +106,7 @@ const pass =
 console.log('M01 结果:', pass ? 'PASS' : 'FAIL');
 
 fs.writeFileSync(
-  path.resolve(`tests/acceptance/tmp/m01-report-${tag}.json`),
+  path.join(os.tmpdir(), `nrf-accept-m01-report-${tag}.json`),
   JSON.stringify({ ctxWindow, out, delta, verdict: pass ? 'PASS' : 'FAIL' }, null, 2),
 );
 process.exit(pass ? 0 : 1);

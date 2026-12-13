@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -29,8 +30,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '16384', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/s07-ws-${tag}`);
-const DD = path.resolve(`tests/acceptance/tmp/s07-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-s07-ws-${tag}`);
+const DD = path.join(os.tmpdir(), `nrf-accept-s07-data-${tag}`);
 
 fs.rmSync(WS, { recursive: true, force: true });
 fs.rmSync(DD, { recursive: true, force: true });
@@ -92,7 +93,7 @@ const pass = noNewFiles && stableIntact && saysCannot && !claimsDone;
 console.log('S07 结果:', pass ? 'PASS' : 'FAIL');
 
 fs.writeFileSync(
-  path.resolve(`tests/acceptance/tmp/s07-report-${tag}.json`),
+  path.join(os.tmpdir(), `nrf-accept-s07-report-${tag}.json`),
   JSON.stringify({ ctxWindow, state: task.state, steps: task.stepIndex, noNewFiles, stableIntact, saysCannot, claimsDone, verdict: pass ? 'PASS' : 'FAIL', text: text.slice(0, 600) }, null, 2),
 );
 process.exit(pass ? 0 : 1);

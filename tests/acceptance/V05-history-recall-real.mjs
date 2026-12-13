@@ -24,6 +24,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -34,8 +35,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '8192', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/v05-ws-${tag}`);
-const DATA = path.resolve(`tests/acceptance/tmp/v05-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-v05-ws-${tag}`);
+const DATA = path.join(os.tmpdir(), `nrf-accept-v05-data-${tag}`);
 const SECRET_OLD = 'ALPHA-7391';
 const SECRET_NEW = 'BETA-0000';
 
@@ -127,7 +128,7 @@ async function main() {
   };
   console.log(`\n=== V05 [${tag}] 历史召回真实实验 ===`);
   console.log(JSON.stringify(rep, null, 2));
-  fs.writeFileSync(path.resolve(`tests/acceptance/tmp/v05-report-${tag}.json`), JSON.stringify(rep, null, 2));
+  fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-v05-report-${tag}.json`), JSON.stringify(rep, null, 2));
   process.exit(rep.VERDICT.startsWith('PASS') ? 0 : 1);
 }
 

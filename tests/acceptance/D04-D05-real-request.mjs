@@ -24,6 +24,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -39,8 +40,8 @@ const { createWorkspaceGuard } = await import(pathToFileURL(path.join(root, 'run
 const { runTask } = await import(pathToFileURL(path.join(root, 'core/loop.mjs')));
 
 const PORT = 8799;
-const WS = path.resolve(root, 'tests/acceptance/tmp/d04d05-ws');
-const DATA = path.resolve(root, 'tests/acceptance/tmp/d04d05-data');
+const WS = path.join(os.tmpdir(), 'nrf-accept-d04d05-ws');
+const DATA = path.join(os.tmpdir(), 'nrf-accept-d04d05-data');
 const SECRET = 'ZEPHYR-7842';
 const CONSTRAINT = '所有对外接口必须使用 GraphQL，禁止 REST';
 
@@ -207,6 +208,6 @@ function record(name, r, pass) {
 // ── 汇总 ──
 console.log('\n=== 汇总 ===');
 console.log(JSON.stringify(results, null, 2));
-fs.writeFileSync(path.resolve(root, 'tests/acceptance/tmp/d04d05-report.json'), JSON.stringify(results, null, 2));
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-d04d05-report.json'), JSON.stringify(results, null, 2));
 server.close();
 process.exit(allPass ? 0 : 1);

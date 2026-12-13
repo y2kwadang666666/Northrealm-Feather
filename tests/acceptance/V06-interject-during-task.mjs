@@ -21,6 +21,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
@@ -36,8 +37,8 @@ const ctxTag = (ctxWindow / 1024) + 'K';
 // 【R1-A P2.5】每次实验独立 runId，不删除历史目录（成功/失败/超时样本都保留）。
 const RUN_ID = (process.argv[5] || (new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6)));
 const RUN_TAG = `${ctxTag}-${RUN_ID}`;
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/v06-ws-${RUN_TAG}`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/v06-data-${RUN_TAG}`);
+const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-v06-ws-${RUN_TAG}`);
+const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-v06-data-${RUN_TAG}`);
 const INTERJECT_AFTER_MS = parseInt(process.argv[3] || '6000', 10);
 const INTERJECT2_AFTER_MS = parseInt(process.argv[4] || '0', 10); // >0 时在此时刻再插一次（验证多次插话）
 const QUESTION2 = '第二个问题：这几个文件的对外接口有没有变化？一句话回答。';
@@ -322,7 +323,7 @@ let acceptHash = null;
 try { acceptHash = crypto.createHash('sha256').update(fs.readFileSync(acceptPath)).digest('hex'); } catch {}
 
 fs.writeFileSync(
-  path.resolve(`tests/acceptance/tmp/v06-report-${RUN_TAG}.json`),
+  path.join(os.tmpdir(), `nrf-accept-v06-report-${RUN_TAG}.json`),
   JSON.stringify({
     runId: RUN_ID, ctxWindow, state: task.state,
     verify, verifyExitCode, verifyAssertCount, verifyOut,

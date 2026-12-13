@@ -13,11 +13,12 @@ import { runTask, resumeTask } from '../../core/loop.mjs';
 import { TaskState } from '../../core/contracts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 const cfg = resolveModelConfig({});
 const ctxWindow = 32768;
-const DATA_DIR = path.resolve('tests/acceptance/tmp/s13-data');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-s13-data');
 fs.rmSync(DATA_DIR, { recursive: true, force: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -355,5 +356,5 @@ console.log(`\n${'='.repeat(50)}`);
 console.log(`S13 SUMMARY: ${pass}/${results.length} pass, ${fail} fail`);
 for (const r of results) console.log(`  ${r.pass ? '✓' : '✗'} ${r.name}: ${r.detail}`);
 console.log(`${'='.repeat(50)}`);
-fs.writeFileSync(path.resolve('tests/acceptance/tmp/s13-report.json'), JSON.stringify({ results, pass, fail }, null, 2));
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-s13-report.json'), JSON.stringify({ results, pass, fail }, null, 2));
 process.exit(fail > 0 ? 1 : 0);

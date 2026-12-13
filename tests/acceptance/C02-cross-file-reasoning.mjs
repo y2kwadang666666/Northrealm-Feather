@@ -14,11 +14,12 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 const ctxWindow = Number(process.argv[2] || 32768);
-const WORKSPACE = path.resolve('tests/acceptance/tmp/c02-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/c02-data');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-c02-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-c02-data');
 const t0 = performance.now();
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
@@ -306,6 +307,6 @@ const report = {
   total_tokens: metrics?.data?.total_tokens,
   agent_answer: agentAnswer,
 };
-fs.writeFileSync(path.resolve('tests/acceptance/tmp/c02-report.json'), JSON.stringify(report, null, 2));
-console.log('Report: tests/acceptance/tmp/c02-report.json');
+fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-c02-report.json'), JSON.stringify(report, null, 2));
+console.log('Report: (系统临时目录) nrf-accept-c02-report.json');
 process.exit(smoke === 'PASS' ? 0 : 1);

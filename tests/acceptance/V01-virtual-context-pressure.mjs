@@ -21,6 +21,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -32,8 +33,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '4096', 10);
 const ctxTag = (ctxWindow / 1024) + 'K';
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/v01-ws-${ctxTag}`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/v01-data-${ctxTag}`);
+const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-v01-ws-${ctxTag}`);
+const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-v01-data-${ctxTag}`);
 
 // ───────────────────────────────────────────────────────────
 // 任务工作区：6 模块工程，其中 3 个模块有边界 bug
@@ -383,7 +384,7 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
   console.log(`\n验收输出尾部: ${report.verifyTail}`);
 
-  const outDir = path.resolve('tests/acceptance/tmp');
+  const outDir = path.join(os.tmpdir(), 'nrf-accept');
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, `v01-report-${ctxTag}.json`), JSON.stringify({ ...report, events: undefined }, null, 2));
 

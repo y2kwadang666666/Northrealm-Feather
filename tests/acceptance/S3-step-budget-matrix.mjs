@@ -19,12 +19,13 @@ import { runTask } from '../../core/loop.mjs';
 import { TaskState } from '../../core/contracts.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 
 const ctxWindow = 32768;
-const DATA_DIR = path.resolve('tests/acceptance/tmp/s3-data');
-const REPORT = path.resolve('tests/acceptance/tmp/s3-report.json');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-s3-data');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-s3-report.json');
 const BUDGETS = [8, 16, 24, 32, 64];
 const RUNS_PER_BUDGET = 3; // T2/T4 每组 3 次
 const REGRESSION_TASKS = ['T1', 'T3', 'T5']; // 每组 1 次

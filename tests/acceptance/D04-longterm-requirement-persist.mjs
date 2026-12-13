@@ -24,6 +24,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -36,8 +37,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '8192', 10);
 const tag = (ctxWindow / 1024) + 'K';
-const WS = path.resolve(`tests/acceptance/tmp/d04-ws-${tag}`);
-const DATA = path.resolve(`tests/acceptance/tmp/d04-data-${tag}`);
+const WS = path.join(os.tmpdir(), `nrf-accept-d04-ws-${tag}`);
+const DATA = path.join(os.tmpdir(), `nrf-accept-d04-data-${tag}`);
 
 // 长期强约束
 const REQUIREMENT = '所有 API 响应必须使用 JSON 格式';
@@ -174,13 +175,13 @@ async function main() {
   };
   console.log(`\n=== D04 [${tag}] 长期要求保持真实验收 ===`);
   console.log(JSON.stringify(rep, null, 2));
-  fs.writeFileSync(path.resolve(`tests/acceptance/tmp/d04-report-${tag}.json`), JSON.stringify(rep, null, 2));
+  fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-d04-report-${tag}.json`), JSON.stringify(rep, null, 2));
   process.exit(verdict === 'PASS' ? 0 : 1);
 
   function finish(v, reason) {
     const rep = { tag, ctxWindow, VERDICT: v, reason };
     console.log(JSON.stringify(rep, null, 2));
-    fs.writeFileSync(path.resolve(`tests/acceptance/tmp/d04-report-${tag}.json`), JSON.stringify(rep, null, 2));
+    fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-d04-report-${tag}.json`), JSON.stringify(rep, null, 2));
     process.exit(2);
   }
 }

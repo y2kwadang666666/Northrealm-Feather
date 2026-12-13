@@ -12,10 +12,11 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 const ctxWindow = Number(process.argv[2] || 32768);
-const WORKSPACE = path.resolve('tests/acceptance/tmp/b03-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/b03-data');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-b03-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-b03-data');
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });

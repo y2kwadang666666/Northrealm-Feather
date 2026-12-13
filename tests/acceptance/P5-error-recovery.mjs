@@ -16,13 +16,14 @@ import { runTask } from '../../core/loop.mjs';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const ctxWindow = 32768;
-const WORKSPACE = path.resolve('tests/acceptance/tmp/p5-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/p5-data');
-const REPORT = path.resolve('tests/acceptance/tmp/p5-report.json');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-p5-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-p5-data');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-p5-report.json');
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });

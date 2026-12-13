@@ -12,13 +12,14 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 const minutes = Number(process.argv[2] || 1);
 const ctxWindow = 32768;
-const WORKSPACE = path.resolve('tests/acceptance/tmp/b04r-workspace');
-const DATA_DIR = path.resolve('tests/acceptance/tmp/b04r-data');
-const REPORT = path.resolve('tests/acceptance/tmp/b04r-report.json');
+const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-b04r-workspace');
+const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-b04r-data');
+const REPORT = path.join(os.tmpdir(), 'nrf-accept-b04r-report.json');
 
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });

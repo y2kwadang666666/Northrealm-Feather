@@ -14,6 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -25,8 +26,8 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '4096', 10);
 const ctxTag = (ctxWindow / 1024) + 'K';
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/v02-ws-${ctxTag}`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/v02-data-${ctxTag}`);
+const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-v02-ws-${ctxTag}`);
+const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-v02-data-${ctxTag}`);
 
 function buildWorkspace() {
   fs.rmSync(WORKSPACE, { recursive: true, force: true });
@@ -123,7 +124,7 @@ async function main() {
   };
   console.log(`\n=== V02 [${ctxTag}] 单文件任务 ===`);
   console.log(JSON.stringify(report, null, 2));
-  fs.writeFileSync(path.resolve(`tests/acceptance/tmp/v02-report-${ctxTag}.json`), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(os.tmpdir(), `nrf-accept-v02-report-${ctxTag}.json`), JSON.stringify(report, null, 2));
   process.exit(verify === 'PASS' ? 0 : 1);
 }
 
