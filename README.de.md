@@ -67,7 +67,7 @@ Heim-PC in Sekunden echte Ingenieursarbeit erledigt — nicht in Minuten.
 
 - **Start in ~250 ms.** Keine Installation, kein Build — ein Ordner, Doppelklick, fertig.
 - **Läuft auf einer Heim-GPU.** Ausgelegt auf 6–8 GB VRAM, quantisierte Modelle und einen kleinen Arbeitskontext.
-- **Null Abhängigkeiten.** Eine mitgelieferte Node.js-Laufzeit und reines JavaScript, ohne Framework oder Datenbank.
+- **Keine Installation nötig.** Eine mitgelieferte Node.js-Laufzeit und reines JavaScript, ohne Framework oder Datenbank. Die drei Pakete für die Dokumenterzeugung (docx, exceljs, pptxgenjs) liegen dem Release bei.
 - **Gedächtnis über Sitzungen.** Datierte Historie und Projektnotizen liegen auf der Festplatte, unabhängig von der Kontextgröße.
 - **Mit jedem Modell nutzbar.** Jeder OpenAI-kompatible Endpoint, lokal oder in der Cloud, ohne Herstellerbindung.
 
@@ -139,7 +139,7 @@ Bearbeite `config/feather.json`. Du kannst mehrere Modell-Endpoints definieren u
 
 ## Architektur
 
-Feather ist ein einzelner Node.js-22+/-ESM-Prozess mit null dritten Abhängigkeiten.
+Feather ist ein einzelner Node.js-22+/-ESM-Prozess ohne externen Dienst, Framework oder Datenbank.
 
 ```
 cli/main.mjs                 Einstiegspunkt: run / resume / chat / sessions / log / doctor

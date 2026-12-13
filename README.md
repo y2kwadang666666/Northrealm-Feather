@@ -70,7 +70,7 @@ seconds — not minutes.
 - **Built for low-precision models and small KV.** Quantized weights (Q4/Q5/Q8) and a 4K–8K working context are the primary design target — not a fallback. The harness squeezes maximum throughput out of what a small model can actually deliver.
 - **Starts in ~250 ms.** No dependency install, no build step — one folder, double-click to run.
 - **Runs on a home GPU.** 6–8 GB VRAM is the design point. The harness is tuned to that envelope, not to a datacenter.
-- **Zero dependencies.** One bundled Node.js runtime, plain JavaScript, no framework or database.
+- **No install step.** One bundled Node.js runtime, plain JavaScript, no framework or database. The three packages bundled for document generation (docx, exceljs, pptxgenjs) ship inside the release folder — there is nothing to `npm install`.
 - **Remembers across sessions.** Dated history and project notes live on disk, independent of context size.
 - **Works with any model.** Any OpenAI-compatible endpoint, local or cloud; no vendor lock-in.
 - **Protects your model service.** Feather treats the model backend as an external capability it must never take down. It detects each backend's profile (Ollama / llama.cpp / vLLM / cloud / unknown) and adapts request intensity to it; it refuses to start, stop, restart, kill, or reconfigure a model service — that decision belongs to the user. A command policy rejects model-service lifecycle operations before they run, while ordinary inference and model queries pass through.

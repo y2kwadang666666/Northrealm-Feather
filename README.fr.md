@@ -68,7 +68,7 @@ en secondes — pas en minutes.
 
 - **Démarrage en ~250 ms.** Aucune installation ni compilation : un dossier, un double-clic.
 - **Fonctionne sur un GPU domestique.** Conçu pour 6–8 Go de VRAM, des modèles quantifiés et un contexte de travail réduit.
-- **Zéro dépendance.** Un runtime Node.js intégré et du JavaScript simple, sans framework ni base de données.
+- **Aucune installation.** Un runtime Node.js intégré et du JavaScript simple, sans framework ni base de données. Les trois paquets utilisés pour générer des documents (docx, exceljs, pptxgenjs) sont fournis dans le dossier de release — rien à installer.
 - **Mémoire entre les sessions.** L'historique daté et les notes de projet résident sur disque, indépendamment de la taille du contexte.
 - **Compatible avec tout modèle.** Tout endpoint compatible OpenAI, local ou cloud, sans dépendance à un fournisseur.
 
