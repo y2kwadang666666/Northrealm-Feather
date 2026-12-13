@@ -256,3 +256,41 @@ test('E12: 整改阶段有证据反驳 → 正常结束且源码保持原样', a
   assert.match(appSrc(ctx), /NOT_IMPLEMENTED/);
   assert.match(String(task.result), /反驳/);
 });
+
+// ── 13. 失败命令的文件变化不得与后续只读命令组合为工程证据 ──
+
+test('E13: 失败命令改变文件 + 后续只读命令成功 → 不得判完成', async () => {
+  const ctx = setup();
+  // 第一条命令：真实修改文件（写入内容）后返回非零退出码 → 文件确实变了，但命令失败
+  // 使用 writeCmd 确保文件内容真实改变，末尾 exit 1 使命令失败
+  const failAndModify = process.platform === 'win32'
+    ? `echo FAILMARK > src\\app.js & exit 1`
+    : `sh -c 'echo FAILMARK > src/app.js; exit 1'`;
+  // 第二条命令：只读查询，退出码 0（成功）
+  const { task, events } = await run([
+    { toolCalls: [{ name: 'execute_command', arguments: { command: failAndModify } }] },
+    { toolCalls: [{ name: 'execute_command', arguments: { command: 'echo ok', shell: SHELL } }] },
+    { text: '已实现完毕。' }, { text: 'done' }, { text: 'done' },
+  ], { ctx });
+  // 确认第一条命令确实改变了文件
+  assert.match(appSrc(ctx), /FAILMARK/, '失败命令应真实改变了文件内容');
+  // 确认命令归因事件标记了 failedWithChanges
+  const failedEvents = events.filter(e => e.type === 'command.attribution' && e.data?.failedWithChanges);
+  assert.ok(failedEvents.length >= 1, '失败命令的文件变化应被标记为 failedWithChanges');
+  assert.equal(task.state, 'FAILED',
+    '失败命令产生的文件变化不得与后续只读命令的成功组合为工程完成证据');
+});
+
+// ── 14. 成功命令改变文件 → 正常判完成（正例对照） ──
+
+test('E14: 成功命令真实改变工作区 → 判完成（P03.2 正例）', async () => {
+  const ctx = setup();
+  const { task, events } = await run([
+    { toolCalls: [{ name: 'execute_command', arguments: { command: writeCmd('export const p03 = 1;') } }] },
+    { text: '已通过脚本生成实现。' }, { text: 'done' },
+  ], { ctx });
+  const prodEvents = events.filter(e => e.type === 'command.attribution' && e.data?.productive);
+  assert.ok(prodEvents.length >= 1, '成功命令改变工作区应标记 productive=true');
+  assert.equal(task.state, 'COMPLETED', '成功命令的真实文件变化应作为工程完成证据');
+  assert.match(appSrc(ctx), /p03 = 1/);
+});

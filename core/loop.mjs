@@ -1776,15 +1776,19 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           usageTotal.subtaskRequests = (usageTotal.subtaskRequests ?? 0) + (s.requests ?? 0);
         }
 
-        // 命令归因结果：只有本命令自己改变了工作区，才计入"可归因产物"
+        // 命令归因结果：只有"本命令成功 且 本命令自己改变了工作区"，才计入可归因产物。
+        // 失败命令产生的文件变化（如编译失败留下临时产物）不得与后续只读命令的成功
+        // 组合为工程完成证据——成功状态与观察到的文件变化必须属于同一次操作。
         if (fpBeforeCommand !== null) {
           const fpAfterCommand = snapshotWorkspace(config.workspace?.root ?? config.workspace);
           const changed = fpAfterCommand !== fpBeforeCommand;
-          if (changed) commandChangedWorkspace = true;
+          const isCmdSuccess = result.outcome === ToolOutcome.COMPLETED;
+          if (changed && isCmdSuccess) commandChangedWorkspace = true;
           emit('command.attribution', {
             taskId: task.id, step, id: result.toolCallId,
             changedWorkspace: changed,
-            productive: result.outcome === ToolOutcome.COMPLETED && changed,
+            productive: isCmdSuccess && changed,
+            failedWithChanges: !isCmdSuccess && changed,
           });
         }
         if (result.__artifact?.contentChanged === true) sawArtifactChange = true;
