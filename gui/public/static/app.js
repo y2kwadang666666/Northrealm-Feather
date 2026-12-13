@@ -3,7 +3,7 @@
  * SSE 流式对话 + 模型状态与健康监测展示 + 模型 CRUD + 中英双语 + 深浅主题。
  * 【为什么存在】 Premium Glass UI：把 GUI 做成可长期使用的 Agent 工作台，
  * 不重写 Agent 核心，不改后端契约。
- * 【如何实现】纯原生 JavaScript，零第三方依赖。所有数据来自 /api/*。
+ * 【如何实现】纯原生 JavaScript，零第三方依赖。所有数据来自 /api/*
  * 右侧状态面板每 2.5s 轮询 GET /api/sessions/:id/status，只渲染后端返回的真实字段；
  * 字段为 null 时显示占位符，绝不编造数值。
  * 【与谁关联】gui/server.mjs（HTTP/SSE）、storage/session.mjs（statusOf/list）、
@@ -15,7 +15,7 @@
  * - 状态面板不推断、不伪造任何指标。
  */
 
-//  State
+// State
 let currentSessionId = null;
 let isRunning = false;
 let lang = 'zh';
@@ -25,7 +25,7 @@ let currentAbort = null;
 let modelsCache = [];
 let previewOpen = null; // 右侧预览栏开合：null = 跟随视口默认（宽屏常驻 / 窄屏收起）
 
-//  I18N
+// I18N
 const I18N = {
   zh: {
     newChat: '新建对话', search: '搜索会话…', settings: '设置', theme: '切换主题',
@@ -90,7 +90,7 @@ const I18N = {
     kindPause: '暂停',
     tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '收起预览栏',
     attach: '附件（即将推出）',
- // ── 设置中心（NRF-WO-021）──
+ // ── 设置中心──
     settings: '设置',
     sc: { general: '常规', model: '模型', personal: '个性化', agent: 'Agent 工作', memory: '记忆', security: '安全', data: '数据', about: '关于' },
     general: { workspace: '当前工作区', sessRestore: '会话恢复策略', restoreAuto: '自动恢复等待中任务', restoreManual: '仅手动恢复', port: '服务端口', savePort: '保存', portHint: '改动需重启服务生效（停止后重新启动）' },
@@ -181,7 +181,7 @@ const I18N = {
     kindPause: 'Pause',
     tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Collapse preview',
     attach: 'Attach (coming soon)',
- // ── Settings Center (NRF-WO-021) ──
+ // ── Settings Center ──
     settings: 'Settings',
     sc: { general: 'General', model: 'Models', personal: 'Personal', agent: 'Agent', memory: 'Memory', security: 'Security', data: 'Data', about: 'About' },
     general: { workspace: 'Current workspace', sessRestore: 'Session recovery', restoreAuto: 'Auto-resume waiting tasks', restoreManual: 'Manual recovery only', port: 'Service port', savePort: 'Save', portHint: 'Takes effect after restarting the service (stop then start again).' },
@@ -211,7 +211,7 @@ const I18N = {
   },
 };
 
-//  DOM
+// DOM
 const $ = (sel) => document.querySelector(sel);
 const sessionList = $('#session-list');
 const chatMessages = $('#chat-messages');
@@ -232,7 +232,7 @@ const previewPanel = $('#preview-panel');
 const statusBar = $('#status-bar');
 const statusPopover = $('#status-popover');
 
-//  i18n
+// i18n
 // 支持点路径 key（如 'sc.general' / 'pref.theme'）；缺失回退 zh 再回退 key 本身
 function t(key) {
   const dict = I18N[lang] || {};
@@ -256,7 +256,7 @@ function applyI18n() {
   btnSend.title = t('send');
   btnStop.title = t('stop');
   chatInput.placeholder = t('typeMsg');
-  // 设置中心标题（NRF-WO-021 由 #model-settings-title 改为 #sc-nav-title）
+  // 设置中心标题（ 由 #model-settings-title 改为 #sc-nav-title）
   const scTitle = $('#sc-nav-title'); if (scTitle) scTitle.textContent = t('settings');
   const amLabel = $('#active-model-label'); if (amLabel) amLabel.textContent = t('activeModel');
   const tConn = $('#btn-test-conn'); if (tConn) tConn.textContent = t('testConn');
@@ -271,7 +271,7 @@ function applyI18n() {
  // 品牌名（中文=北境灵羽，英文=NORTHREALM FEATHER）
   const bn = $('#brand-name'); if (bn) bn.textContent = t('brandName');
   const bs = $('#brand-sub'); if (bs) bs.textContent = t('brandSub');
- // 设置中心（NRF-WO-021）：翻译所有 [data-i18n] 文本与 [data-i18n-ph] 占位符
+ // 设置中心：翻译所有 [data-i18n] 文本与 [data-i18n-ph] 占位符
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const v = t(el.dataset.i18n);
     if (typeof v === 'string') el.textContent = v;
@@ -360,7 +360,7 @@ function applyI18n() {
   loadSessions();
 }
 
-//  Init
+// Init
 async function init() {
  // Restore theme from URL param (debug/verification) or localStorage
   const urlTheme = new URLSearchParams(location.search).get('theme');
@@ -390,13 +390,18 @@ async function init() {
   updateModelStatus();
   modelStatusTimer = setInterval(updateModelStatus, 15000);
 
- // Create first session, or restore one from `?session=<id>` (shareable link / verification)
+ // Create first session, or restore one from `?session=<id>` (shareable link / verification),
+ // otherwise fall back to the session opened last time so a reload keeps the conversation.
   const urlSession = new URLSearchParams(location.search).get('session');
   if (urlSession) {
     await selectSession(urlSession);
     await loadSessions();
   } else {
-    await newSession();
+    let last = null;
+    try { last = localStorage.getItem('feather-last-session'); } catch (_) { /* 隐私模式忽略 */ }
+    const restored = last ? await selectSession(last) : false;
+    if (!restored) await newSession();
+    else await loadSessions();
   }
 
  // Verification helper: `?open=settings` opens the settings drawer.
@@ -589,7 +594,7 @@ function initResizeHandles() {
   startDrag(right, 'preview');
 }
 
-//  Config
+// Config
 async function loadConfig() {
   try {
     const r = await fetch('/api/config');
@@ -713,7 +718,7 @@ function renderModelPicker(data) {
 }
 
 // 预设模板：点击自动填充模型编辑表单
-// name/hint 使用 i18n key（'model.presetXxx' / 'model.hintXxx'），运行时通过 t() 解析为当前语言
+// name/hint 使用 i18n key（'model.presetXxx' / 'model.hintXxx'），运行时通过 t 解析为当前语言
 const MODEL_PRESETS = {
   deepseek:   { nameKey: 'model.presetDeepseek',   baseURL: 'https://api.deepseek.com/v1', modelId: 'deepseek-chat', hintKey: 'model.hintDeepseek' },
   zhipu:      { nameKey: 'model.presetZhipu',      baseURL: 'https://open.bigmodel.cn/api/paas/v4', modelId: 'glm-4-flash', hintKey: 'model.hintZhipu' },
@@ -737,7 +742,7 @@ function initModelPresets() {
       const key = btn.dataset.preset;
       const p = MODEL_PRESETS[key];
       if (!p) return;
-      // 打开编辑弹窗并预填（name/hint 经 t() 解析为当前语言）
+      // 打开编辑弹窗并预填（name/hint 经 t 解析为当前语言）
       openModelEdit(-1);
       setTimeout(() => {
         const n = $('#me-name'); if (n && p.nameKey) n.value = t(p.nameKey);
@@ -812,7 +817,7 @@ function renderModelCards(data) {
   });
 }
 
-//  Sessions
+// Sessions
 async function loadSessions() {
   try {
     const r = await fetch('/api/sessions');
@@ -820,7 +825,7 @@ async function loadSessions() {
     const search = ($('#session-search')?.value || '').toLowerCase();
     sessionList.innerHTML = '';
     (data.sessions || []).forEach((s) => {
- // ：优先用后端提供的第一条用户消息标题（有辨识度）。
+ // 优先用后端提供的第一条用户消息标题（有辨识度）。
  // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
       const time = formatSessionLabel(s);
       const title = s.title || time;
@@ -869,11 +874,17 @@ async function newSession() {
     showEmptyState(true);
     sessionTitle.textContent = t('newChat');
     highlightSession(data.id);
+    rememberSession(data.id);
     loadSessions();
     chatInput.focus();
   } catch (e) {
     console.error('newSession:', e);
   }
+}
+
+// 记住最近打开的会话，刷新页面后回到原处（历史仍由后端提供）。
+function rememberSession(id) {
+  try { localStorage.setItem('feather-last-session', id); } catch (_) { /* 隐私模式忽略 */ }
 }
 
 async function selectSession(id) {
@@ -884,7 +895,7 @@ async function selectSession(id) {
   sessionTitle.textContent = formatSessionLabel({ id });
   try {
     const r = await fetch('/api/sessions/' + id);
-    if (!r.ok) return;
+    if (!r.ok) return false;
     const data = await r.json();
     showEmptyState(data.messages.length === 0);
     for (const m of data.messages) {
@@ -896,10 +907,13 @@ async function selectSession(id) {
       else if (s === 'WAITING') setTaskStatus(t('waitingState'), 'waiting');
       else if (s === 'COMPLETED') setTaskStatus(t('completed'), 'done');
     }
- // ：切换会话后立即刷新状态面板（不等 2.5s 轮询）
+    rememberSession(id);
+ // 切换会话后立即刷新状态面板（不等 2.5s 轮询）
     refreshStatusPanel();
+    return true;
   } catch (e) {
     console.error('loadHistory:', e);
+    return false;
   }
 }
 
@@ -911,6 +925,7 @@ async function deleteSession(id) {
       currentSessionId = null;
       chatMessages.innerHTML = '';
       showEmptyState(true);
+      try { localStorage.removeItem('feather-last-session'); } catch (_) { /* ignore */ }
     }
     loadSessions();
   } catch (e) {
@@ -968,8 +983,8 @@ function showEmptyState(show) {
   el.style.display = show ? 'flex' : 'none';
 }
 
-//  Model Status
-// ：conn-status 结构改为 .led + .conn-text，统一走 setConnState
+// Model Status
+// conn-status 结构改为 .led + .conn-text，统一走 setConnState
 // 写状态，避免旧的 textContent 赋值把 LED 节点一并删掉。
 function updateModelStatus() {
   fetch('/api/model-status')
@@ -1098,14 +1113,14 @@ async function refreshStatusPanel() {
 }
 
 function renderStatusPanel(s) {
- //  更新时刻
+ // 更新时刻
   const upd = $('#panel-updated');
   if (upd) upd.textContent = s.updatedAt ? fmtAgo(s.updatedAt) : '';
 
- //  模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口）
+ // 模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口）
  // st-model / st-window 的静态值在 loadConfig 里设置
 
- //  任务区
+ // 任务区
   const task = s.task;
   setStat('#st-task-state', task?.state ?? null,
     task?.state === 'COMPLETED' ? 'ok'
@@ -1135,7 +1150,7 @@ function renderStatusPanel(s) {
   const goalEl = $('#st-goal');
   if (goalEl) goalEl.textContent = task?.goal || (lang === 'zh' ? '暂无任务' : 'No task');
 
- //  上下文区
+ // 上下文区
   const ctx = s.context;
   const used = ctx?.estimatedTokens;
   const windowSize = ctx?.budget?.window;
@@ -1153,7 +1168,7 @@ function renderStatusPanel(s) {
       : ctx?.trimmed === false ? t('notTruncated') : null,
     ctx?.trimmed === true ? 'warn' : ctx?.trimmed === false ? 'ok' : 'muted');
 
- //  运行时区
+ // 运行时区
   const rt = s.runtime;
   setStat('#st-req', rt?.lastRequestAt ? fmtAgo(rt.lastRequestAt) : null);
   setStat('#st-ttft', typeof rt?.ttftMs === 'number' ? fmtMs(rt.ttftMs) : null);
@@ -1161,7 +1176,7 @@ function renderStatusPanel(s) {
   setStat('#st-tokens', typeof rt?.totalTokens === 'number' ? fmtTokens(rt.totalTokens) : null);
   setStat('#st-reqs', typeof rt?.requests === 'number' ? fmtNum(rt.requests) : null);
 
- //  底部状态条（与详情浮层同源，压缩成一行）
+ // 底部状态条（与详情浮层同源，压缩成一行）
   renderStatusBar(s);
 }
 
@@ -1169,9 +1184,9 @@ function renderStatusPanel(s) {
  * 底部状态条渲染。
  * 【做什么】把同一份 status 快照压成一行：KV 占用（含量条）、步骤、耗时、累计 token、状态灯。
  * 【为什么存在】原右栏 300px 承担这些数字；右栏改为内容预览后，这些关键数字仍需常驻可见，
- *           但不该再占用可观的宽度。
+ * 但不该再占用可观的宽度。
  * 【如何实现】数据源与详情浮层完全相同（GET /api/sessions/:id/status 快照），
- *           缺失一律 "—"，不推算不伪造（沿用详情面板同一约束）。
+ * 缺失一律 "—"，不推算不伪造（沿用详情面板同一约束）。
  */
 function renderStatusBar(s) {
   const task = s.task;
@@ -1250,7 +1265,7 @@ const openFiles = new Map();
  * 在右侧预览栏打开文件（可同时开多个，用标签切换）。
  * 【做什么】把文件内容显示在 #preview-panel，对话永远留在中央区。
  * 【为什么存在】旧实现把文件开成中央区标签页，会顶掉对话视图——任务执行中想看
- *           文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
+ * 文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
  * 【如何实现】写入 openFiles 标签集合 → 渲染标签条 → 挤压展开右栏 → 读取渲染。
  * @param {string} filePath - workspace 相对路径（如 'README.md'）
  * @param {string} [displayName] - 备用显示名（默认取 basename）
@@ -1340,9 +1355,9 @@ function previewFeedback(msg) {
 /**
  * 预览操作条：复制路径 / 复制内容 / 下载。
  * 【为什么存在】用户要求右栏具备和同类工具一致的文件操作；
- *   只显示内容而不能带走内容，等于只读不能取。
+ * 只显示内容而不能带走内容，等于只读不能取。
  * 【如何实现】复制走 navigator.clipboard（127.0.0.1 属安全上下文）；
- *   下载走 /api/file?download=1，由服务端设 Content-Disposition，前端不拼绝对路径。
+ * 下载走 /api/file?download=1，由服务端设 Content-Disposition，前端不拼绝对路径。
  */
 async function handlePreviewAction(e) {
   const btn = e.target.closest('.pv-act');
@@ -1377,12 +1392,12 @@ async function handlePreviewAction(e) {
 /** 图片扩展名：走二进制流（/api/file?raw=1）渲染为 <img>，不当文本解码 */
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 
-//  ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
+// ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
 // 【做什么】让 .html 文件在右侧预览栏可切换「源码」与「网页渲染」两种视图。
 // 【为什么】此前所有非 Markdown 文件都按纯文本展示，HTML 只能看到代码，无法当网页打开。
 // 【如何实现】预览模式用 sandbox iframe 的 srcdoc 注入源码渲染；切换按钮仅对 .html 显示。
 // 【安全】iframe 加 sandbox="allow-scripts"（不给 allow-same-origin），
-//         脚本可运行但 origin 为不透明源，读不到宿主 localStorage / 调不到 /api。
+// 脚本可运行但 origin 为不透明源，读不到宿主 localStorage / 调不到 /api。
 function setDocViewToggle(show) {
   const toggle = $('#doc-view-toggle');
   if (toggle) toggle.hidden = !show;
@@ -1480,7 +1495,7 @@ async function loadDocContent(filePath) {
   }
 }
 
-//  原生 Markdown 渲染器（零依赖，安全：全部 HTML 转义）
+// 原生 Markdown 渲染器（零依赖，安全：全部 HTML 转义）
 
 /**
  * 将 Markdown 文本渲染为安全 HTML。
@@ -1668,7 +1683,7 @@ function refreshCurrentDoc() {
   }
 }
 
-//  工具气泡文件路径检测
+// 工具气泡文件路径检测
 
 /**
  * 从工具调用/结果中提取文件路径，用于"打开文件"按钮。
@@ -1810,7 +1825,7 @@ function renderActiveFiles() {
 }
 
 /** 左栏工作区区块的悬停展开 / 复原（方案 A）。
- *  mouseenter 展开（移除 .collapsed），mouseleave 若无运行中任务则复原折叠。 */
+ * mouseenter 展开（移除 .collapsed），mouseleave 若无运行中任务则复原折叠。 */
 function wireActiveFilesHover() {
   const block = $('#active-files');
   if (!block) return;
@@ -1826,7 +1841,7 @@ function wireActiveFilesHover() {
 
 // ── End of File Workspace ──
 
-//  Task Status
+// Task Status
 function setTaskStatus(text, cls) {
   if (!taskStatus) return;
   taskStatus.textContent = text || '';
@@ -1847,7 +1862,7 @@ function flashTaskStatus(text) {
   }, 1800);
 }
 
-//  Chat
+// Chat
 async function sendMessage() {
   const msg = chatInput.value.trim();
   const hasAtts = attachments.length > 0;
@@ -1943,7 +1958,7 @@ async function runChatTask(message, attachmentIds) {
   if (champion.enabled) {
     return runChampionTask(message);
   }
- // ：运行期间不再禁用发送按钮。
+ // 运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
  // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
   btnStop.disabled = false;
@@ -2156,7 +2171,7 @@ async function stopTask() {
   refreshStatusPanel();
 }
 
-/** §NRF-WO-010-B 暂停：请求服务端在安全边界暂停任务 */
+/** 暂停：请求服务端在安全边界暂停任务 */
 async function pauseTask() {
   const sid = currentSessionId;
   if (!sid) return;
@@ -2172,7 +2187,7 @@ async function pauseTask() {
   }
 }
 
-/** §NRF-WO-010-B 恢复：继续已暂停的任务 */
+/** 恢复：继续已暂停的任务 */
 async function resumeTask() {
   const sid = currentSessionId;
   if (!sid) return;
@@ -2198,7 +2213,7 @@ async function resumeTask() {
   }
 }
 
-//  Messages
+// Messages
 function addMessage(role, text, intent, toolInfo) {
   const div = document.createElement('div');
   div.className = `msg ${role}`;
@@ -2218,7 +2233,7 @@ function addMessage(role, text, intent, toolInfo) {
  // 追加消息的意图徽章（问题/约束/改目标/任务）；历史回放同样显示
   if (intent && intent.kind) attachIntentBadge(div, intent.kind);
 
- // Tool bubbles are collapsible ( §P3.2: 工具调用应能够折叠展开)
+ // Tool bubbles are collapsible ( 工具调用应能够折叠展开)
   if (role === 'tool') {
     div.title = lang === 'zh' ? '点击展开/收起' : 'Click to expand/collapse';
     div.addEventListener('click', (e) => {
@@ -2227,7 +2242,7 @@ function addMessage(role, text, intent, toolInfo) {
       div.classList.toggle('expanded');
     });
 
- // ：文件相关工具 → 显示"打开文件"按钮
+ // 文件相关工具 → 显示"打开文件"按钮
     if (toolInfo && toolInfo.filePath) {
       const btn = document.createElement('button');
       btn.className = 'file-open-btn';
@@ -2251,7 +2266,7 @@ function addMessage(role, text, intent, toolInfo) {
  * 【做什么】在 .content 之前插入一个可折叠区域，实时显示模型思考链。
  * 【为什么】qwen3.5 等思考模型先输出大量 reasoning，正文延迟；不展示会像"卡死"。
  * 【如何实现】button 切换 collapsed 类；.thinking-body 承载 reasoning 文本；
- *             live 类表示"仍在思考"（显示脉冲点）。
+ * live 类表示"仍在思考"（显示脉冲点）。
  * 【与谁关联】sendMessage 的 SSE 循环（model.delta/reasoning、delta、done）。
  */
 function ensureThinkingBlock(msgDiv) {
@@ -2309,17 +2324,17 @@ function addSystemMessage(text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-//  Auto-resize textarea
+// Auto-resize textarea
 function autoResize() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight, 200) + 'px';
 }
 
-//  Settings Panel
-// ── 设置中心（NRF-WO-021）：左导航 + 右内容，8 分类 ──
+// Settings Panel
+// ── 设置中心：左导航 + 右内容，8 分类 ──
 // 做什么：统一设置入口。导航切换分类，各分类加载/保存真实配置。
 // 关联：/api/config(GET/PUT)、/api/config/save-model、/api/config/delete-model、
-//       /api/config/test、/api/sessions、/api/session-doc、/api/env。
+// /api/config/test、/api/sessions、/api/session-doc、/api/env。
 // 不变约定：模型离线/无会话/左右栏收起时仍可打开；不改正在运行任务的模型绑定。
 let scActiveCat = 'general';
 function openSettings() {
@@ -2552,7 +2567,7 @@ function resetLayout() {
   location.reload();
 }
 
-//  Model Edit Modal
+// Model Edit Modal
 function openModelEdit(idx) {
   const overlay = $('#model-edit-overlay');
   overlay.classList.remove('hidden');
@@ -2632,7 +2647,7 @@ async function saveModel() {
 // 有什么用：让用户在对话中附带文档和图片，支持视觉模型理解图片。
 // 如何实现：FileReader 读 base64 → fetch 上传 → 附件卡片 UI → 发送时传 IDs。
 // 关联：index.html 的 #attachment-cards 容器、#btn-attach 按钮、
-//       gui/server.mjs 的 POST /api/attachment 和 GET /api/sessions/attachments。
+// gui/server.mjs 的 POST /api/attachment 和 GET /api/sessions/attachments。
 const attachments = []; // 当前消息的附件 [{id, filename, mime, size, isImage, thumbnail}]
 const fileInput = document.createElement('input');
 fileInput.type = 'file';
@@ -2800,7 +2815,7 @@ function setupDropZone() {
              #chat-input / sendMessage()。 */
 
 /** 判断字符串是否是 workspace 相对路径（活跃文件拖入用，防误伤普通文件 drop）。
- *  判据：无盘符（如 J:\）、无绝对路径开头（/ 或 C:\），且不含 ..（防穿越）。 */
+ * 判据：无盘符（如 J:\）、无绝对路径开头（/ 或 C:\），且不含 ..（防穿越）。 */
 function isWorkspacePath(s) {
   if (!s) return false;
   if (s.includes('..')) return false;                       // 防路径穿越
@@ -2823,7 +2838,7 @@ function prefillReviewMessage(p) {
 }
 
 /** 给活跃文件项的拖拽起点加视觉反馈：拖起时整个活跃文件区轻微高亮，
- *  提示"正在拖一个文件"。实际落点高亮由 #input-wrap 的 .drag-over 负责。 */
+ * 提示"正在拖一个文件"。实际落点高亮由 #input-wrap 的 .drag-over 负责。 */
 function wireActiveFilesDrop() {
   const block = $('#active-files');
   if (!block) return;
@@ -2833,10 +2848,10 @@ function wireActiveFilesDrop() {
   window.addEventListener('dragend', () => block.classList.remove('af-dragging'));
 }
 
-//  原"一次一层目录浏览"loadFileBrowse 已移除：左栏改为活跃文件面板
+// 原"一次一层目录浏览"loadFileBrowse 已移除：左栏改为活跃文件面板
 // （见文件上方 Active Files Panel 模块），不再静态列举工作区目录。
 
-//  Event Wiring
+// Event Wiring
 function setupEvents() {
  // Send / Stop / Pause
   btnSend.onclick = sendMessage;
@@ -3057,7 +3072,7 @@ function setupEvents() {
   });
 }
 
-//  Utility
+// Utility
 function esc(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
@@ -3068,7 +3083,7 @@ function esc(s) {
    【做什么】比赛状态条（双方模型 + 星数）+ 裁决面板 + 最强AI 模式开关。
    【为什么】后端 API 不够，必须给用户真实操作入口；否则只是接口而非产品功能。
    【如何实现】星数一律以后端 /api/champion 返回为准；前端只渲染，不计算、不持久化，
-     避免出现第二套账（工作令明确禁止前端维护独立积分）。
+     避免出现第二套账：积分只由后端账本维护。
    【与谁关联】gui/server.mjs 的 /api/champion*、/api/dual-agent；core/competition.mjs 账本。
    【不可破坏的约定】点星星只打开面板，不直接扣分；必须显式选择并确认才结算。
 */
