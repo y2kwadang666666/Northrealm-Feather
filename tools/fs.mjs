@@ -1,6 +1,6 @@
 /**
  * 【做什么】文件系统工具：list_directory / read_file / write_file / edit_file / search_files / read_tool_output。
- * 【为什么存在】P4.2 要求的最小开发闭环。没有这些，Agent 无法真的改代码。
+ * 【为什么存在】要求的最小开发闭环。没有这些，Agent 无法真的改代码。
  * 【如何实现】全部经 workspace.resolve 做边界校验；读取必须支持行范围，禁止默认全文灌入上下文。
  * 【与谁关联】注册进 tools/registry；依赖 runtime/paths 的守卫。
  * 【不可破坏的约定】
@@ -21,7 +21,7 @@ const DEFAULT_READ_LINES = 200;
 const MAX_SEARCH_RESULTS = 60;
 
 /**
- * §NRF-WO-014 预算感知读取（从源头解决"读了就被裁掉"）。
+ * 预算感知读取（从源头解决"读了就被裁掉"）。
  *
  * 【问题】旧 readFile 默认返回 200 行（实测约 5,600 tokens）。在 4K 逻辑窗口下，
  * 历史预算只有约 1,170 tokens，于是"读进来的内容必然在下一次请求前被全部裁掉"——
@@ -39,7 +39,7 @@ const MAX_SEARCH_RESULTS = 60;
 const MIN_BUDGET_LINES = 4;
 
 /**
- * §NRF-WO-014 文件骨架：在极小预算下用"结构行"代替"连续片段"，提高信息密度。
+ * 文件骨架：在极小预算下用"结构行"代替"连续片段"，提高信息密度。
  *
  * 【为什么】实测 4K：连续返回 4 行（约 150 tokens）只够看到文件开头几行，模型既看不到
  * 缺陷位置也看不到函数边界，只能反复重读。同样 150 tokens 若用来放"函数声明 + throw +
@@ -111,7 +111,7 @@ export function readFile(args, ctx) {
   const start = Math.max(1, Number.isInteger(args.start_line) ? args.start_line : 1);
   const relPath0 = ctx.workspace.relative(target);
 
- // §NRF-WO-015 引用摘要模式（真实读过、只不展开内容）
+ // 引用摘要模式（真实读过、只不展开内容）
  // 【为什么】一批读 7 个文件时预算只够"完整展开"1~2 个。把其余文件的**全文塞成碎片**既读不懂
  // 也占预算；直接返回"未执行"又会诱导模型重发同一批（实测新循环）。折中是：文件真实读取，
  // 但只回一行"路径+行数+字节"，并说明如何展开。模型知道"文件存在、多大"，需要时按 start_line 精确进入。
@@ -124,13 +124,13 @@ export function readFile(args, ctx) {
     return { content: `${relPath0} [${all.length}行,未展开]` };
   }
 
- // §NRF-WO-014：模型显式指定 max_lines → 尊重；否则若上下文有预算信息 → 按预算决定视图；
+ // 模型显式指定 max_lines → 尊重；否则若上下文有预算信息 → 按预算决定视图；
  // 都没有 → 退回旧默认 200 行（大窗口/无预算信息时行为与旧版一致）。
   const explicit = Number.isInteger(args.max_lines);
   const budgetTokens = Number.isInteger(ctx.tokenBudget) && ctx.tokenBudget > 0 ? ctx.tokenBudget : 0;
 
  // 【骨架视图判定】只在"这个文件的全文确实装不进本次预算"时才启用骨架。
- // 【为什么不用固定阈值】WO-014 实测：固定阈值(400/200)会让 8K 也走骨架，导致模型看到
+ // 【为什么不用固定阈值】 实测：固定阈值会让 8K 也走骨架，导致模型看到
  // 结构却读不到实现，反而多跑几轮（8K 从 5-6 步退化到 10 步/40.6K）。正确判据是
  // "文件全文 token > 本次预算"——够读全文就给全文（最快），只有真装不下才降级为结构行。
   const fileTokens = estimateText(raw).tokens;
@@ -146,7 +146,7 @@ export function readFile(args, ctx) {
   } else if (budgetTokens > 0) {
  // 【关键】先把"整个文件装不进预算"作为限行前提：
  // 若全文 token ≤ 预算，就**给全文**——碎片化（能装下却只给 30/34 行）会让模型看不到文件末尾，
- // 只能重读，反而把 8K 从 5-6 步退化到 23-28 步（WO-014 实测教训）。
+ // 只能重读，反而把 8K 从 5-6 步退化到 23-28 步（ 实测教训）。
     if (fileTokens <= budgetTokens * 1.1 && start === 1) {
       maxLines = all.length;
     } else {
@@ -188,7 +188,7 @@ export function readFile(args, ctx) {
         : `\n…（共 ${all.length} 行，已显示 ${start}-${end}；继续读请用 start_line=${end + 1}${explicit ? '' : ' 或指定 max_lines'}）`)
     : `\n（文件结束，共 ${all.length} 行）`;
 
- // §NRF-WO-014 容错提示：当因预算被动缩短时，明确告诉模型"为什么少"以及"该怎么办"。
+ // 容错提示：当因预算被动缩短时，明确告诉模型"为什么少"以及"该怎么办"。
  // 低精度/小窗口模型不具备稳定推断能力，Harness 必须把边界显式说清，而不是让模型困惑重试。
  // 【必须极短】实测：6 行结果里若提示占 120 tokens（40%），7 个文件合计就会超 4K 预算。
  // 辅助信息不得挤占主体内容——只保留"原因+建议"两个要点。
@@ -227,7 +227,7 @@ export function listDirectory(args, ctx) {
 export function writeFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   const existed = fs.existsSync(target);
-  // 【WO-057 P02.2】产物变化必须由执行层给出客观事实，不能让上层从目录扫描或文本推测。
+  // 产物变化必须由执行层给出客观事实，不能让上层从目录扫描或文本推测。
   // 覆盖前读取原文用于比较：写入相同内容（幂等、假修复）时 contentChanged=false。
   let prev = null;
   let before = 0;
@@ -275,7 +275,7 @@ export function editFile(args, ctx) {
   const changed = occurrences === 1 || args.all === true ? occurrences : 1;
   return {
     content: `已修改 ${ctx.workspace.relative(target)}\n替换 ${changed} 处（匹配 ${occurrences} 处）  ${original.length}B → ${next.length}B`,
-    // 【WO-057 P02.2】替换文本与查找文本相同时文件实际未变，不得当作真实产物变化。
+    // 替换文本与查找文本相同时文件实际未变，不得当作真实产物变化。
     __artifact: {
       path: ctx.workspace.relative(target),
       existed: true,
@@ -335,7 +335,7 @@ export function searchFiles(args, ctx) {
 
 /** 回读被截断的工具完整输出（只允许读 artifacts 目录内） */
 /**
- * §NRF-WO-016 历史工具结果精确召回（按调用ID从事件日志读**原始输出**）。
+ * 历史工具结果精确召回（按调用ID从事件日志读**原始输出**）。
  *
  * 【解决什么真实缺口】此前"召回"只有两条路：①artifact（仅覆盖 >8000 字符的大输出）；
  * ②重新 read_file 该路径——但那得到的是**当前**文件内容，文件一旦被改过，
@@ -346,7 +346,7 @@ export function searchFiles(args, ctx) {
  * 只要按 tool_call_id 倒序扫描找到那条 message 事件即可还原当时的原始输出。
  *
  * 【明确语义】返回内容首行标注"[历史工具结果 · 非当前文件/当前状态]"，
- * 让模型能区分"历史版本"与"当前真实状态"（§5.3/§5.5-H）。
+ * 让模型能区分"历史版本"与"当前真实状态"（/-H）。
  *
  * 【安全边界】①只读本会话的事件日志（路径由 ctx.sessionDir 提供，不接受任意路径）；
  * ②只读 message 事件里的 tool 结果，不返回 assistant 推理或其它会话数据；
@@ -371,7 +371,7 @@ function readHistoricalToolResult(args, ctx) {
   }
   const lines = raw.split('\n');
 
- // §NRF-WO-017 支持"完整 call_id"或"短ID(末 12 位)"两种写法：
+ // 支持"完整 call_id"或"短ID(末 12 位)"两种写法：
  // 换出清单里为了省 token 只写末 12 位（见 core/context.mjs 的 shortId），
  // 召回端必须能认。匹配规则：完全相同 或 以给定后缀结尾（且后缀 ≥8 位，避免过短误匹配）。
   const matches = (id) => {
@@ -413,7 +413,7 @@ function readHistoricalToolResult(args, ctx) {
   return {
     content:
       `[历史工具结果 · 第${hit.idx + 1}条事件 · 非当前文件/当前状态；文件此后可能已修改]\n` +
- // §NRF-WO-017 §3.4 诚实标注保存范围：这里返回的是**事件日志里当时保存的那份**内容。
+ // 诚实标注保存范围：这里返回的是**事件日志里当时保存的那份**内容。
  // 若当时工具输出被截断（大输出只落了 head + artifact 引用），这里同样是截断版——
  // 不能把它描述成"原始完整文件"。完整版要按内容里的 artifact 标记另行读取。
       `[保存范围] 这是当时那次调用写入事件日志的内容；如当时被截断，此处也是截断版（完整版见其 artifact 标记）。\n` +
@@ -425,7 +425,7 @@ function readHistoricalToolResult(args, ctx) {
 }
 
 export function readToolOutput(args, ctx) {
- // §NRF-WO-016：优先支持按调用ID召回真实历史结果（不得重置为"重读当前文件"）
+ // 优先支持按调用ID召回真实历史结果（不得重置为"重读当前文件"）
   if (args.call_id) return readHistoricalToolResult(args, ctx);
 
   const artifactDir = ctx.artifactDir;
@@ -462,7 +462,7 @@ export function readToolOutput(args, ctx) {
  * 【如何实现】
  * - 入参：attachment_id（UUID）、session_id（会话 ID）、offset/limit（可选，分块读取）
  * - 校验：session_id 必须真实存在（meta.json）；attachment_id 必须在该 session 的
- *   attachment.add 事件中登记且 sessionId 匹配
+ * attachment.add 事件中登记且 sessionId 匹配
  * - 读取：从 data/sessions/<session_id>/attachments/<storedName> 读取
  * - 安全：realpath 校验防符号链接逃逸；storedName 必须是普通文件名（无路径分隔符）
  * - 返回：附件文件名、MIME、大小、本次读取范围、正文（默认 8000 字符，上限 50000）
@@ -489,7 +489,7 @@ export function readAttachment(args, ctx) {
     return { outcome: ToolOutcome.FAILED, error: 'session not found', content: `会话不存在：${sessionId}` };
   }
   // 从事件日志找 attachment.add（必须属于本 session）
-  // §NRF-WO-010-B 修复：跨会话隔离。
+  // 修复：跨会话隔离。
   // attachment.add 事件的 sessionId 必须与请求的 sessionId 严格相等，
   // 防止同一 attachment_id 在不同会话中被误读。
   const eventsFile = path.join(sessDir, 'events.jsonl');
@@ -670,7 +670,7 @@ export function registerFsTools(registry) {
     handler: readAttachment,
   });
 
-  // ── §NRF-WO-038 回收站工具 ──
+  // ── 回收站工具 ──
   // 【设计】灵羽删除文件 = 移动到 .feather-trash/，不永久删除。
   // delete_file 是唯一的删除入口，所有删除操作都走回收站。
   // list_trash 查看回收站内容，restore_file 恢复文件。
@@ -708,6 +708,9 @@ export function registerFsTools(registry) {
           content: `✅ ${result.message}\n` +
             `回收站路径：.feather-trash/projects/default/${result.operationId}/\n` +
             `如需恢复，调用 restore_file 并传入 operation_id="${result.operationId}"`,
+          // 删除是真实的产物变化：文件从工作区消失。报告结构化事实，
+          // 让完成判定不必退化为整目录快照对比。
+          __artifact: { path: args.path, contentChanged: true, deleted: true },
         };
       }
       return {

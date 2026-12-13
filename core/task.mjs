@@ -1,7 +1,7 @@
 /**
  * 【做什么】任务分层（Task Delegation）：让有限能力模型把复杂任务拆成有明确目标的子任务，
  * 每个子任务在**干净的独立上下文**里执行，结果回传主任务。
- * 【为什么存在】 §P3：任务分层的真正目的不是"多 Agent 团队"，而是**降低单次认知负担**——
+ * 【为什么存在】 任务分层的真正目的不是"多 Agent 团队"，而是**降低单次认知负担**——
  * 主任务不必在同一上下文里同时装下全部项目结构/全部源码/全部日志/全部计划/全部测试结果。
  * 把"定位故障 / 实施修复 / 独立验证"各交给一个上下文干净的子任务，模型每次只需专注一件事。
  * 【如何实现】
@@ -9,13 +9,13 @@
  * - 子任务**复用同一个 drive** 执行循环（绝不另写一套子 Agent 循环，见 loop.mjs drive）。
  * - 子任务运行在自己的 Session 里（独立事件日志/独立 artifact 目录），只接收：
  * 子任务目标 + 必要约束 + 工作空间 + 权限上限 + 步数预算 + 必要的上下文提示。
- * **不继承**主任务的完整对话历史（上下文隔离，§P3.5）。
+ * **不继承**主任务的完整对话历史（上下文隔离，）。
  * - 继承自父任务：取消信号(signal)、权限边界(commandPolicy)、模型配置、工作空间、总步数预算。
- * 子任务**不能**自行扩大权限或绕过全局停止条件（§P3.6）。
- * - 子任务的模型请求与 token 消耗计入整个任务的总成本（drive 返回 usage，主任务累计，§P3.8/G25）。
- * - 有限深度：depth 参数控制，默认 0（子任务不能再拆子任务），防止无限递归（§P3.7）。
+ * 子任务**不能**自行扩大权限或绕过全局停止条件。
+ * - 子任务的模型请求与 token 消耗计入整个任务的总成本（drive 返回 usage，主任务累计，/G25）。
+ * - 有限深度：depth 参数控制，默认 0（子任务不能再拆子任务），防止无限递归。
  * - 子任务失败/取消**不会**让主任务无限等待：drive 总是返回终态 task，delegate_task 把它作为
- * 普通工具结果（COMPLETED 或 FAILED）回灌主任务上下文（§P3.8-7）。
+ * 普通工具结果（COMPLETED 或 FAILED）回灌主任务上下文（-7）。
  * 【与谁关联】
  * - 被 cli/main.mjs 通过 registerDelegationTool 注册（仅当 depth 允许时）。
  * - 依赖 core/loop 的 runTask（它内部就是 drive）、storage/session 建子会话、core/i18n 文案。
@@ -52,12 +52,12 @@ import { workspaceFingerprint } from '../runtime/workspace-fingerprint.mjs';
  * @param {object} o.workspace 主任务 workspace 守卫（原样继承给子任务）
  * @param {string} o.dataDir 会话存储根目录（子会话建在这里）
  * @param {number} [o.depth=0] 当前深度：0=顶层（可拆子任务）；>0=已是子任务（默认不再拆）
- * @param {number} [o.maxSubtasks=1] 最多允许的子任务数（防止无限拆，§P3.7）
+ * @param {number} [o.maxSubtasks=1] 最多允许的子任务数（防止无限拆，）
  */
 export function registerDelegationTool(registry, {
   session, config, model, workspace, dataDir, depth = 0, maxSubtasks = 1,
 }) {
- // 只有顶层（depth=0）才注册委派能力；子任务默认不能再拆（有限深度，§P3.7）
+ // 只有顶层（depth=0）才注册委派能力；子任务默认不能再拆（有限深度，）
   if (depth > 0) return;
 
   let subtaskCount = 0;
@@ -82,8 +82,8 @@ export function registerDelegationTool(registry, {
       return { content: '子任务未启动：主任务已被取消。', cancelled: true };
     }
 
- //  子任务在自己的 Session 里执行（独立事件日志 + 独立 artifact 目录）
- // 关键：不继承父 session.messages —— 上下文隔离（§P3.5）。
+ // 子任务在自己的 Session 里执行（独立事件日志 + 独立 artifact 目录）
+ // 关键：不继承父 session.messages —— 上下文隔离。
     const childStore = createSessionStore(dataDir);
     const childSession = childStore.create({
       workspace: config.workspace ? config.workspace.root : (workspace.root ?? '.'),
@@ -102,7 +102,7 @@ export function registerDelegationTool(registry, {
     registerTerminalTools(childRegistry);
  // 不注册 delegate_task → 子任务无法再拆（有限深度）
 
- // 子任务 config：继承权限边界 / 模型 / 工作空间 / 预算；步数预算受限（§P3.6 不能扩大）
+ // 子任务 config：继承权限边界 / 模型 / 工作空间 / 预算；步数预算受限（不能扩大）
     const childConfig = {
       contextWindow: config.contextWindow,
       maxOutputTokens: config.maxOutputTokens,
@@ -124,8 +124,8 @@ export function registerDelegationTool(registry, {
     );
     const childGoal = childGoalParts.join('\n');
 
- //  复用同一 drive（经 runTask）：绝不另写子 Agent 循环（§P3.4）
- // signal 原样传入 → 父取消会立刻传到子（§P3.6/P3.8-8）
+ // 复用同一 drive（经 runTask）：绝不另写子 Agent 循环
+ // signal 原样传入 → 父取消会立刻传到子（/-8）
     const childTask = await runTask({
       session: childSession,
       goal: childGoal,
@@ -138,7 +138,7 @@ export function registerDelegationTool(registry, {
       },
     });
 
- //  结果回传（§P3.5/P3.8-5）：只回传结果摘要 + 文件引用，不回传子任务完整历史
+ // 结果回传（/-5）：只回传结果摘要 + 文件引用，不回传子任务完整历史
     const state = childTask.state;
     const ok = state === TaskState.COMPLETED;
     const resultText = childTask.result ?? '';
@@ -153,7 +153,7 @@ export function registerDelegationTool(registry, {
     ].join('\n');
 
  // 子任务失败/取消按 FAILED 回灌（不是 COMPLETED），让主任务知道"没完成"，
- // 但主任务不会无限等待——这是普通工具结果，主循环据此决定下一步（§P3.8-7）。
+ // 但主任务不会无限等待——这是普通工具结果，主循环据此决定下一步（-7）。
     const outcome = ok ? ToolOutcome.COMPLETED : ToolOutcome.FAILED;
  //
  // childTask.usage 由 drive 挂上（引用绑定），含子任务自己的模型请求/Token。
@@ -175,7 +175,7 @@ export function registerDelegationTool(registry, {
 
   registry.register({
     name: 'delegate_task',
- // 【 §P3.2 精简】工具描述直接影响每次请求的 schema token（约 +300–500 token/请求 ×
+ // 【 精简】工具描述直接影响每次请求的 schema token（约 +300–500 token/请求 ×
  // 每任务多请求）。原描述约 200 字，压缩为一句英文 + 3 个参数，显著降低常驻 schema 成本，
  // 同时保留"何时用/何时不用"的边界语义，避免模型对简单任务也乱拆。能力不变，只是更省。
     description:
@@ -212,20 +212,20 @@ function _rt(x) {
 }
 
 /**
- * parseStructuredVerdict — Reviewer 结构化裁决的**唯一可信入口**（WO-055-R1 §3）
+ * parseStructuredVerdict — Reviewer 结构化裁决的**唯一可信入口**
  * 【做什么】从 reviewer 报告中提取并严格校验 JSON 裁决对象。
- * 【为什么】R1 §3.3 明确：禁止"结构化解析失败 → 回退正文关键词 → 自动 PASS"。
- *   本函数是新版生产流程中唯一决定流程走向的裁决来源；返回 null = 裁决无效，
- *   由调用方走"格式补全 → 仍无效则 INCONCLUSIVE"，绝不进入自动 PASS。
- * 【确定性校验清单】（R1 §3.2，全部必须满足）
- *   1. verdict 合法（PASS / FINDINGS / INCONCLUSIVE）
- *   2. findings 必须是数组
- *   3. Finding ID 唯一
- *   4. 必要字段存在（id；FINDINGS 时还要求 reason/evidence 至少其一）
- *   5. PASS 不得与非空 findings 冲突
- *   6. FINDINGS 不得缺少具体问题（findings 非空）
- *   7. JSON 完整（能 parse）
- *   8. 不得存在多个相互冲突的 verdict（报告里出现多个裁决块）
+ * 【为什么】R1 明确：禁止"结构化解析失败 → 回退正文关键词 → 自动 PASS"。
+ * 本函数是新版生产流程中唯一决定流程走向的裁决来源；返回 null = 裁决无效，
+ * 由调用方走"格式补全 → 仍无效则 INCONCLUSIVE"，绝不进入自动 PASS。
+ * 【确定性校验清单】（R1 ，全部必须满足）
+ * 1. verdict 合法（PASS / FINDINGS / INCONCLUSIVE）
+ * 2. findings 必须是数组
+ * 3. Finding ID 唯一
+ * 4. 必要字段存在（id；FINDINGS 时还要求 reason/evidence 至少其一）
+ * 5. PASS 不得与非空 findings 冲突
+ * 6. FINDINGS 不得缺少具体问题（findings 非空）
+ * 7. JSON 完整（能 parse）
+ * 8. 不得存在多个相互冲突的 verdict（报告里出现多个裁决块）
  * 【与谁关联】runDualAgent 在 revResult0 / recheck 之后调用；返回 null 时流程不放行。
  * @param {string} revText Reviewer 报告全文
  * @param {string} taskState Reviewer 任务的最终状态（FAILED 时即便有 PASS 也不采信）
@@ -233,7 +233,7 @@ function _rt(x) {
  */
 export function parseStructuredVerdict(revText, taskState = null) {
   if (!revText || !revText.trim()) return null;
-  // R1 §3.2-8：任务 FAILED 但输出过 PASS → 不采信
+  // R1 -8：任务 FAILED 但输出过 PASS → 不采信
   if (taskState && String(taskState).toUpperCase() === 'FAILED') return null;
 
   // 【多裁决冲突检测】用正则找出所有含 "verdict" 的 JSON 对象候选，
@@ -306,23 +306,23 @@ export function parseStructuredVerdict(revText, taskState = null) {
 }
 
 /**
- * runDualAgent — 双 Agent 协作编排入口（§3.31）
+ * runDualAgent — 双 Agent 协作编排入口
  * 【职责】Deliverer 第一次施工 → Reviewer 独立审核 → Developer 第二次施工修复 →
- *   Harness 合并三部分联合交付报告。全程确定性代码编排，零常驻调度器。
+ * Harness 合并三部分联合交付报告。全程确定性代码编排，零常驻调度器。
  * 【实现（确定性）】
- *   ① Dev 第一次子任务（runTask，独立 session / 独立 model，工具：fs + terminal）
- *   ② Rev 独立子任务（独立 sessionId，只读调查 prompt，不继承 Appliction history）
- *   ③ Dev 第二次子任务（devFirst.result 作为反馈源，对比 Rev 报告修复）
- *   ④ 合并三部分联合交付报告（P1 Dev final / P2 Dev diff / P3 Rev 原文）
+ * ① Dev 第一次子任务（runTask，独立 session / 独立 model，工具：fs + terminal）
+ * ② Rev 独立子任务（独立 sessionId，只读调查 prompt，不继承 Appliction history）
+ * ③ Dev 第二次子任务（devFirst.result 作为反馈源，对比 Rev 报告修复）
+ * ④ 合并三部分联合交付报告（P1 Dev final / P2 Dev diff / P3 Rev 原文）
  * 【鉴权/隔离】复用 AsyncLocalStorage（parent set，registerDelegationTool 读出），
- *   子任务在独立会话，禁止 _load state 污染父上下文。
+ * 子任务在独立会话，禁止 _load state 污染父上下文。
  * 【用法】runDualAgent({ devGoal, devCtx, revCtx, devConfig, revConfig, signal, onEvent,
- *            devReasoningEffort, revReasoningEffort })
- *   → { devSess, revSess, devFirst, revResult, finalReport, revDelta }
+ * devReasoningEffort, revReasoningEffort })
+ * → { devSess, revSess, devFirst, revResult, finalReport, revDelta }
  * 【可选参数】
- *   devReasoningEffort: Developer 推理强度（low/medium/high/xhigh），透传给 runTask。
- *   revReasoningEffort: Reviewer 推理强度（low/medium/high/xhigh），透传给 runTask。
- *   两者均可为 undefined（默认行为不变，由模型/网关自行决定）。
+ * devReasoningEffort: Developer 推理强度（low/medium/high/xhigh），透传给 runTask。
+ * revReasoningEffort: Reviewer 推理强度（low/medium/high/xhigh），透传给 runTask。
+ * 两者均可为 undefined（默认行为不变，由模型/网关自行决定）。
  */
 export async function runDualAgent({
   devGoal,
@@ -337,15 +337,15 @@ export async function runDualAgent({
   revOverride,  // 可选：可控 Reviewer 报告文本。给定则跳过真实 Rev 推理，仅用于可控实验
   devReasoningEffort,  // 可选：Developer 推理强度（low/medium/high/xhigh），透传给 runTask
   revReasoningEffort,  // 可选：Reviewer 推理强度（low/medium/high/xhigh），透传给 runTask
-  enableRecheck = false,  // 【R1 §1】复审默认关闭：默认只审核一次。显式 true 才启用第二轮复审。
-  verdictCompletion = true, // 【R1 §3.3】裁决无效时是否允许一次格式补全（不重新审核）
-  devReuseSession = false, // 【R1 §8】A/B 对照用：true=Dev 第二轮复用首轮 Session（施工连续性），默认 false=独立 Session
-  reviewAllowScripts = false, // 【WO-056 P8】是否给 Reviewer 开放 run_test（执行任意脚本）。默认 false=禁用（无可靠隔离）
+  enableRecheck = false,  // 【R1 】复审默认关闭：默认只审核一次。显式 true 才启用第二轮复审。
+  verdictCompletion = true, // 【R1 】裁决无效时是否允许一次格式补全（不重新审核）
+  devReuseSession = false, // 【R1 】A/B 对照用：true=Dev 第二轮复用首轮 Session（施工连续性），默认 false=独立 Session
+  reviewAllowScripts = false, // 是否给 Reviewer 开放 run_test（执行任意脚本）。默认 false=禁用（无可靠隔离）
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
 
-  // 【P0.2】任务开始前的源码指纹：用于区分"首轮就改好了"与"审核后才改好"
+  // 任务开始前的源码指纹：用于区分"首轮就改好了"与"审核后才改好"
   const fpStart = fingerprintWorkspace(devConfig?.workspace);
 
   /**
@@ -364,16 +364,16 @@ export async function runDualAgent({
    * fingerprintWorkspace — workspace 源码指纹（用于判定"审核后是否真的改过代码"）
    * 【做什么】对 workspace 内受管源码文件做内容哈希，返回稳定摘要。
    * 【为什么】`allowPriorWrites` 让第二轮"首轮有写入"就算完成，这无法区分
-   *   "Developer 真的修了 Reviewer 指出的问题" 与 "只输出了一份完成总结"。
-   *   工作令 P0.2 明确：上一轮施工证据不得自动成为下一轮修复成功证据。
-   *   本函数提供客观事实（文件内容变了 / 没变），由报告与 GUI 如实呈现，
-   *   Harness 不替 Developer 判断"审核意见是否成立"。
+   * "Developer 真的修了 Reviewer 指出的问题" 与 "只输出了一份完成总结"。
+   * 明确：上一轮施工证据不得自动成为下一轮修复成功证据。
+   * 本函数提供客观事实（文件内容变了 / 没变），由报告与 GUI 如实呈现，
+   * Harness 不替 Developer 判断"审核意见是否成立"。
    * 【边界】只扫描受管源码，限制深度与文件数（不做重量级文件监控）：
-   *   跳过 node_modules / .git / data / .workbuddy / dist / logs / sessions。
+   * 跳过 node_modules / .git / data / .workbuddy / dist / logs / sessions。
    * 【与谁关联】runDualAgent 的两轮之间调用；结果进入 _diag.repair 与 finalReport。
    */
   function fingerprintWorkspace(ws) {
-    // 【WO-057 P02.3】统一到 runtime/workspace-fingerprint.mjs。
+    // 统一到 runtime/workspace-fingerprint.mjs。
     // 此前是内嵌实现：注释声称跳过 data/.workbuddy/dist/logs/sessions，实际只跳了
     // node_modules/.git，session json 等运行时数据被计入指纹；且目录表与扩展名表与
     // core/loop.mjs 的 snapshotWorkspace 不一致，同一任务可能在两处得出相反结论。
@@ -382,19 +382,19 @@ export async function runDualAgent({
   }
 
   /**
-   * buildRegistry — 统一构造角色工具注册表（§3.34）
+   * buildRegistry — 统一构造角色工具注册表
    * 【做什么】先在一张临时 registry 里注册全量工具，再按 whiteSet 复制到返回的 registry。
-   * 【为什么必须这样】registry 无 remove() API；且此前 innerDev 直接 createToolRegistry() 后
-   *   不注册任何工具 → Developer 的 registry 为 0 个工具 → 模型无法 write_file → 3 步空转 FAILED。
-   *   这是"不同模型都出现 3 步失败"的 Harness 根因，不是模型能力边界。
+   * 【为什么必须这样】registry 无 remove API；且此前 innerDev 直接 createToolRegistry 后
+   * 不注册任何工具 → Developer 的 registry 为 0 个工具 → 模型无法 write_file → 3 步空转 FAILED。
+   * 这是"不同模型都出现 3 步失败"的 Harness 根因，不是模型能力边界。
    * 【与谁关联】innerDev（Developer，whiteSet=null → 全量）；Reviewer 块（只读白名单）。
    * @param {Set<string>|null} whiteSet null 表示保留全量
-   * @param {boolean} reviewMode true 时禁用通用 execute_command（R1 §2：Reviewer 不注册任意命令执行）
+   * @param {boolean} reviewMode true 时禁用通用 execute_command（R1 Reviewer 不注册任意命令执行）
    */
   function buildRegistry(whiteSet, { maxOutputChars, artifactDir }, reviewMode = false, reviewAllowScripts = false) {
     const full = createToolRegistry({ maxOutputChars, artifactDir });
     registerFsTools(full);
-    // 【R1 §2】Reviewer 模式不注册通用 execute_command（实测可通过 shell 重定向改源码）。
+    // 【R1 】Reviewer 模式不注册通用 execute_command（实测可通过 shell 重定向改源码）。
     if (!reviewMode) registerTerminalTools(full);
     registerDocumentTools(full);
     registerDocumentCreateTools(full);
@@ -408,7 +408,7 @@ export async function runDualAgent({
         timeoutMs: def.timeoutMs, handler: def.handler,
       });
     }
-    // 【R1 §2.2 / WO-056 P8】Reviewer 专用受限验证工具：
+    // 【R1 / P8】Reviewer 专用受限验证工具：
     // 默认只注册 verify_syntax（node --check，不执行代码，安全）。
     // run_test 执行任意脚本，实测可越权，默认禁用；仅 reviewAllowScripts:true 时开放（用户显式授权的可信环境）。
     if (reviewMode) registerReviewTools(out, { allowScriptExecution: reviewAllowScripts === true });
@@ -418,15 +418,15 @@ export async function runDualAgent({
   /**
    * innerDev — Developer 施工（可分两轮，第二轮复用同一 Session 保认知连续）
    * @param {object|null} reuseSession 传入 devFirst 的 session 时，第二轮在此 session 内续作 →
-   *   Developer 能看到自己上一轮的施工历史（P4：Developer 连续，Reviewer 独立）。
+   * Developer 能看到自己上一轮的施工历史（P4：Developer 连续，Reviewer 独立）。
    * @param {string} [reasoningEffort] 推理强度（low/medium/high/xhigh），透传给 runTask。
-   *   为 undefined 时与旧行为一致（由模型/网关自行决定）。
+   * 为 undefined 时与旧行为一致（由模型/网关自行决定）。
    */
   const innerDev = async (goal, ctx, config, reuseSession = null, reasoningEffort = undefined) => {
     const store = createSessionStore(config.dataDir);
     const session = reuseSession
       ?? store.create({ workspace: config.workspace, model: config.model });
-    // 【P0 修复】registry 必须注册真实工具（此前为空是 3 步失败的根因）。
+    // registry 必须注册真实工具（此前为空是 3 步失败的根因）。
     // ctx.tools 存在时才作为白名单；否则全量（Developer 需要写入能力）。
     const whitelist = Array.isArray(ctx?.tools) && ctx.tools.length ? new Set(ctx.tools) : null;
     const reg = buildRegistry(whitelist, {
@@ -440,7 +440,7 @@ export async function runDualAgent({
     });
     // 有效配置取证（T01）：记录真正进入 AgentLoop 的工具集
     out._effectiveTools = reg.list().map((t) => t.name);
-    out._session = session;   // 供第二轮复用（P4）
+    out._session = session;   // 供第二轮复用
     return out;
   };
 
@@ -451,12 +451,12 @@ export async function runDualAgent({
    null,
    devReasoningEffort,
  );
- // 【P0.2 修复】首轮结束时的源码指纹：用于后续判定"审核后是否真的改了代码"
+ // 首轮结束时的源码指纹：用于后续判定"审核后是否真的改了代码"
  const fpBeforeReview = fingerprintWorkspace(devConfig?.workspace);
  // P2-1：构造 Rev 输入（只读）—— Rev 工具集只注册只读调查工具，
  // 不注册写（write_file/edit_file/execute/delete）。Rev 上下文绑定到工件路径。
  const revToolList = revTools ?? revCtx?.tools ?? ['read_file', 'list_directory', 'search_files'];
- // 【WO-056 P7】有效开发报告：正式报告缺失时用 Harness 事实摘要，确保它真正进入 Reviewer 请求。
+ // 有效开发报告：正式报告缺失时用 Harness 事实摘要，确保它真正进入 Reviewer 请求。
  const devFirstReport = effectiveDevReport(devFirst, 'Developer first delivery');
  const revCtxSlim = {
    mode: 'review-only',
@@ -475,7 +475,7 @@ export async function runDualAgent({
  /** Rev 工具集：只读白名单，走统一 buildRegistry 构造（与 Dev 同一路径，避免"某角色空 registry"） */
  // 只保留 registry 中真实存在的只读工具名（旧写法含不存在的 search_content/get_index，
  // 会被 buildRegistry 过滤掉，白名单里留死名容易误导后续维护）
- // 【R1 §2 权限收口】不再给 Reviewer 注册通用 execute_command（实测 shell 重定向可改源码）。
+ // 【R1 权限收口】不再给 Reviewer 注册通用 execute_command（实测 shell 重定向可改源码）。
  // 改用受限的 verify_syntax / run_test（参数化、不经 shell、源码哈希可审计），
  // 由 buildRegistry(reviewMode=true) 在 out 上额外注册。
  const revWhiteSet = new Set([
@@ -486,7 +486,7 @@ export async function runDualAgent({
    maxOutputChars: revConfig.maxOutputChars ?? 8000,
    artifactDir: revSess.artifactDir,
  }, true, reviewAllowScripts === true); // reviewMode=true；run_test 默认禁用
- // 【R1 §2 完整性证据】审核开始前的源码哈希，审核后比对，检测 Reviewer 是否越权改源码
+ // 【R1 完整性证据】审核开始前的源码哈希，审核后比对，检测 Reviewer 是否越权改源码
  const revSrcHashBefore = hashWorkspaceSources(revConfig?.workspace?.root ?? revConfig?.workspace);
  // 【R7 可控实验】revOverride：给定文本时跳过真实 Rev 推理，直接作为 Reviewer 报告。
  // 只用于"正确代码 + 错误审核意见"之类可控机制实验，不代表真实误报率。
@@ -501,15 +501,15 @@ export async function runDualAgent({
        champion?.revFeedback,
      ),
      registry: revReg,
-     // 【P2】role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
-     // 【R1 §6.3】memory:false → 禁用主动历史召回，防止 Reviewer 经共享 dataDir 召回 Developer 内部记录
+     // role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
+     // 【R1 】memory:false → 禁用主动历史召回，防止 Reviewer 经共享 dataDir 召回 Developer 内部记录
      config: { ...revConfig, ...revCtxSlim, role: 'reviewer', memory: false },
      signal,
      onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
      reasoningEffort: revReasoningEffort,
    });
  revResult0._effectiveTools = revReg.list().map((t) => t.name);
- // 【R1 §2.3】Reviewer 审核后源码完整性：若正式源码在审核阶段被修改 → 记录违规。
+ // 【R1 】Reviewer 审核后源码完整性：若正式源码在审核阶段被修改 → 记录违规。
  // 即使 Reviewer 输出 PASS，也不得据此放行（Fail-Closed）。
  const revSrcHashAfter = hashWorkspaceSources(revConfig?.workspace?.root ?? revConfig?.workspace);
  const reviewSourceIntegrityViolation = Boolean(revSrcHashBefore) && revSrcHashBefore !== revSrcHashAfter;
@@ -529,7 +529,7 @@ export async function runDualAgent({
 
  const devSecondGoal = buildDevSecondGoal(devGoal, devFirstReport, revText);
 
- /* ── R1 §3 裁决分流：结构化裁决是唯一可信入口，无文本降级 ──
+ /* ── R1 裁决分流：结构化裁决是唯一可信入口，无文本降级 ──
     1. parseStructuredVerdict(revText, taskState) 严格校验
     2. 无效 → 允许一次"格式补全"请求（同一 reviewer session，只补全裁决，不重新审核）
     3. 仍无效 → INCONCLUSIVE（绝不自动 PASS）
@@ -539,7 +539,7 @@ export async function runDualAgent({
  let verdictSource = structuredVerdict ? 'structured' : null;
  let completionAttempted = false;
 
- // 【R1 §3.3】裁决无效时的一次格式补全：不重新审核、不再次读取源码，
+ // 【R1 】裁决无效时的一次格式补全：不重新审核、不再次读取源码，
  // 只把已有报告交给同一 reviewer session，要求把结论规范化为唯一 JSON 裁决。
  if (!structuredVerdict && verdictCompletion && !(typeof revOverride === 'string' && revOverride.length > 0)) {
    completionAttempted = true;
@@ -578,10 +578,10 @@ export async function runDualAgent({
    isFindings = structuredVerdict.verdict === 'FINDINGS';
    isInconclusive = structuredVerdict.verdict === 'INCONCLUSIVE';
  } else {
-   // 【R1 §3.3】无有效裁决一律 INCONCLUSIVE，绝不回退正文关键词自动 PASS
+   // 【R1 】无有效裁决一律 INCONCLUSIVE，绝不回退正文关键词自动 PASS
    isInconclusive = true;
  }
- // 【R1 §2.3 Fail-Closed】Reviewer 阶段源码完整性被破坏 → 不得放行，强制 INCONCLUSIVE
+ // 【R1 Fail-Closed】Reviewer 阶段源码完整性被破坏 → 不得放行，强制 INCONCLUSIVE
  if (reviewSourceIntegrityViolation) {
    passVerdict = false;
    isFindings = false;
@@ -592,22 +592,22 @@ export async function runDualAgent({
  } else if (isInconclusive) {
    onEvent?.({ type: 'dual-agent:inconclusive', data: { reason: completionAttempted ? 'verdict-invalid-after-completion' : 'reviewer-inconclusive', revText: revText.slice(0, 200) } });
  } else if (isFindings) {
-   // 【WO-054/055】Dev 整改使用**独立 Session**，通过 goal 注入报告 + 审核报告 + 完整源码。
+   // Dev 整改使用**独立 Session**，通过 goal 注入报告 + 审核报告 + 完整源码。
    onEvent?.({ type: 'dual-agent:findings', data: { reason: 'review-findings', findings: structuredVerdict.findings.length, source: verdictSource } });
    devSecond = await innerDev(
      withChampion(devSecondGoal, null, champion?.devFeedback2 ?? null),
      devCtx,
      {
        ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
-       allowPriorWrites: true,
+       revision: true,
      },
-     // 【R1 §8】默认独立 Session；devReuseSession=true 时复用首轮 Session 做施工连续性对照。
+     // 【R1 】默认独立 Session；devReuseSession=true 时复用首轮 Session 做施工连续性对照。
      devReuseSession ? (devFirst?._session ?? null) : null,
      devReasoningEffort,
    );
  }
 
- /* ── R1 §1：复审默认关闭（用户原始设计只审核一次）──
+ /* ── R1 复审默认关闭（用户原始设计只审核一次）──
     仅当调用方显式 enableRecheck=true 且 Dev 整改后代码确有变化时，才启动第二轮 Reviewer。
     "Developer 已修复" 与 "Reviewer 已确认修复" 严格区分：默认不复审，finalReport 如实标注
     "首次审核结论 + Developer 整改结果 + 独立测试结果 + 是否经过再次审核"。 */
@@ -636,7 +636,7 @@ export async function runDualAgent({
    }
  }
 
- /* ── 【P0.2 修复】审核后是否真的改了代码（客观事实，不做语义裁定）──
+ /* ── 审核后是否真的改了代码（客观事实，不做语义裁定）──
     区分四种情况，供联合报告与裁决使用：
       1. code-changed        ：审核后源码发生实际变化（修复有望落地）
       2. no-change-observed  ：审核有报告但源码一字未改 → 审核意见可能未被处理
@@ -674,7 +674,7 @@ export async function runDualAgent({
    };
  })();
 
-  // 【§9 修复】删除"按任务状态直接算星星"的错误计分依据。
+  // 【修复】删除"按任务状态直接算星星"的错误计分依据。
   // 正式星数只能由真实裁决事件（缺陷确认 / 错误指控确认 / 独立验收通过）改变，
   // 由 competition ledger 记账；此处不产生任何积分数值。
   const revDelta = null;
@@ -702,7 +702,7 @@ export async function runDualAgent({
     // 审核后代码是否真的变化（客观事实，供联合报告/裁决使用）
     repair,
   };
-  // 【R1 §3】最终裁决逻辑：全程只用结构化裁决，无文本降级。
+  // 【R1 】最终裁决逻辑：全程只用结构化裁决，无文本降级。
   // 有 recheck → 复审结构化裁决；复审无有效裁决 → DISPUTE（不自动 PASS）
   // 无 recheck → 用首轮分流结果
   const recheckVerdict = recheck ? parseStructuredVerdict(_rt(recheck), recheck.state) : null;
@@ -727,10 +727,10 @@ export async function runDualAgent({
     verdict: finalVerdict,
     structuredVerdict,   // 首轮结构化裁决（可能为 null）
     recheckVerdict,      // 复审结构化裁决（可能为 null）
-    reviewSourceIntegrityViolation, // 【R1 §2】Reviewer 阶段是否越权改了源码
+    reviewSourceIntegrityViolation, // 【R1 】Reviewer 阶段是否越权改了源码
     revSrcHashBefore, revSrcHashAfter,
-    devReuseSession,     // 【R1 §8】第二轮 Session 策略（A/B 对照记录）
-    revDelta,            // 恒为 null：正式积分只由真实裁决事件改变（§9）
+    devReuseSession,     // 【R1 】第二轮 Session 策略（A/B 对照记录）
+    revDelta,            // 恒为 null：正式积分只由真实裁决事件改变
     repair,              // { status, changed, hashBefore/After, filesBefore/After }
     _buildSummary,
     _diag,               // 有效配置取证（T01）
@@ -742,12 +742,12 @@ export async function runDualAgent({
  * isPassReview — 确定性判定 Reviewer 报告是否为 PASS
  * 【做什么】检查 reviewer 文本是否表达"通过"结论。
  * 【判定规则】（全部满足才为 PASS）：
- *   1. 文本中包含 "PASS"（大小写不敏感，作为独立词）
- *   2. 文本中**不包含** "FINDINGS"（大小写不敏感）
- *   3. 文本**不包含** "DEFECT" 或 "BUG" 作为独立词（表明发现了具体问题）
- * 【为什么】WO-054 阶段 B：PASS → 直接交付，不触发 Dev 第二轮。
- *   用确定性文本匹配而非语义理解——Reviewer 的输出格式由 buildReviewerGoal 约束，
- *   PASS/FINDINGS 是明确的结论标记。
+ * 1. 文本中包含 "PASS"（大小写不敏感，作为独立词）
+ * 2. 文本中**不包含** "FINDINGS"（大小写不敏感）
+ * 3. 文本**不包含** "DEFECT" 或 "BUG" 作为独立词（表明发现了具体问题）
+ * 【为什么】 阶段 B：PASS → 直接交付，不触发 Dev 第二轮。
+ * 用确定性文本匹配而非语义理解——Reviewer 的输出格式由 buildReviewerGoal 约束，
+ * PASS/FINDINGS 是明确的结论标记。
  * 【与谁关联】runDualAgent 在 revResult0 之后调用；决定流程走向。
  * @param {string} revText Reviewer 报告文本
  * @returns {boolean} true = PASS（无需整改），false = 有 findings（需整改或分歧）
@@ -764,11 +764,11 @@ function isPassReview(revText) {
 
 /**
  * buildReviewerGoal — Rev 只读调查提示（确定性模板）
- * 【WO-055 增强】要求输出结构化 JSON 裁决对象 + 人类可读报告。
+ * 要求输出结构化 JSON 裁决对象 + 人类可读报告。
  * 【输出格式】报告末尾必须包含一个 JSON 块：
- *   {"verdict":"PASS|FINDINGS|INCONCLUSIVE","findings":[...],"checks":[...],"evidence":[...]}
- * 【为什么】WO-055 §7：不得仅凭正文是否包含 PASS 字样决定通过。
- *   Harness 用 parseStructuredVerdict() 解析并校验结构。
+ * {"verdict":"PASS|FINDINGS|INCONCLUSIVE","findings":[...],"checks":[...],"evidence":[...]}
+ * 【为什么】 不得仅凭正文是否包含 PASS 字样决定通过。
+ * Harness 用 parseStructuredVerdict 解析并校验结构。
  */
 function buildReviewerGoal(devGoal, devReport) {
   const devText = devReport || '(reviewer saw no report from dev)';
@@ -800,9 +800,9 @@ function buildReviewerGoal(devGoal, devReport) {
 
 /**
  * buildDevSecondGoal — Developer 整改目标
- * 【WO-055 增强】要求逐项 ACCEPT/REJECT/PARTIAL + 结构化整改报告。
+ * 要求逐项 ACCEPT/REJECT/PARTIAL + 结构化整改报告。
  * 【做什么】Developer 收到 Reviewer 报告后，必须对每个 finding 给出明确立场：
- *   ACCEPT（认可并修复）/ REJECT（不认可，附技术依据）/ PARTIAL（部分认可）
+ * ACCEPT（认可并修复）/ REJECT（不认可，附技术依据）/ PARTIAL（部分认可）
  * 【约束】不得静默忽略；REJECT 必须附源码或运行证据；不得无关重写整个工程。
  */
 function buildDevSecondGoal(devGoal, devReport, revReport) {
@@ -837,7 +837,7 @@ function buildDevSecondGoal(devGoal, devReport, revReport) {
 }
 
 /**
- * buildRecheckGoal — 复审目标（WO-054 阶段 D / WO-055 结构化增强）
+ * buildRecheckGoal — 复审目标（ 阶段 D / 结构化增强）
  * 【做什么】Reviewer 第二轮审核：检查整改后的完整源码 + 整改报告。
  * 【与首轮的区别】不再传 devReport，改为传 correctionReport；要求同样结构化 JSON 裁决。
  */
@@ -859,22 +859,22 @@ function buildRecheckGoal(devGoal, correctionReport) {
 }
 
 /**
- * buildFinalReport — 联合交付报告（WO-055-R1 §11）
+ * buildFinalReport — 联合交付报告
  * 【做什么】按原始设计整合双方正式报告 + 客观事实，不替任何角色宣布"问题已解决"。
- * 【R1 §11 结构】
- *   PASS        → P1 Developer 报告 + P3 Reviewer 原文 + 裁决
- *   FINDINGS    → P1 + P2(逐项处理) + P3 原文 + 裁决
- *   报告缺失    → 明确标注 Harness 事实摘要来源，不编造实现原理/测试结果
- *   分歧        → 完整附加双方意见 + 待裁决事项
- * 【为什么不用 isPassReview】R1 §3 要求结构化裁决唯一入口；文本匹配不得决定通过。
+ * 【R1 结构】
+ * PASS → P1 Developer 报告 + P3 Reviewer 原文 + 裁决
+ * FINDINGS → P1 + P2(逐项处理) + P3 原文 + 裁决
+ * 报告缺失 → 明确标注 Harness 事实摘要来源，不编造实现原理/测试结果
+ * 分歧 → 完整附加双方意见 + 待裁决事项
+ * 【为什么不用 isPassReview】R1 要求结构化裁决唯一入口；文本匹配不得决定通过。
  * 【与谁关联】runDualAgent 在最终裁决后调用；finalVerdict 由结构化裁决推导。
  */
 /**
- * makeHarnessFactSummary — Harness 客观事实摘要（WO-055-R1 §4.2 / WO-056 P7）
+ * makeHarnessFactSummary — Harness 客观事实摘要（ / P7）
  * 【做什么】Developer 未产出正式文字报告时，用 task 的客观记录生成交接摘要。
  * 【为什么】4B 模型"写了文件但没输出文本"是可预见运行态；Harness 只报告确实观察到的事实，
- *   不编造实现原理/设计依据/测试结果，也不伪造 Developer 正式报告。
- * 【与谁关联】buildFinalReport（最终报告）+ runDualAgent（注入 Reviewer 请求，WO-056 P7 修复）。
+ * 不编造实现原理/设计依据/测试结果，也不伪造 Developer 正式报告。
+ * 【与谁关联】buildFinalReport（最终报告）+ runDualAgent（注入 Reviewer 请求， P7 修复）。
  * @param {object} task Developer task 对象
  * @param {string} label 角色标签
  * @param {object|null} repair 可选的源码变化事实
@@ -903,7 +903,7 @@ function makeHarnessFactSummary(task, label, repair = null) {
 
 /**
  * effectiveDevReport — Developer 的有效交接报告（正式报告优先，缺失则 Harness 事实摘要）
- * 【WO-056 P7】关键修复：事实摘要必须真正进入 Reviewer 请求，不能只出现在最终联合报告。
+ * 关键修复：事实摘要必须真正进入 Reviewer 请求，不能只出现在最终联合报告。
  * 【与谁关联】runDualAgent 在构造 buildReviewerGoal / buildDevSecondGoal 时使用。
  */
 function effectiveDevReport(task, label = 'Developer first delivery', repair = null) {
@@ -916,10 +916,10 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
     if (!x) return '(no report)';
     if (typeof x === 'string') return x;
     if (typeof x.result === 'string' && x.result) return x.result;
-    // 【R1 §4.2】报告缺失 → 客观事实摘要，明确标记来源，不编造实现依据。
+    // 【R1 】报告缺失 → 客观事实摘要，明确标记来源，不编造实现依据。
     return x.state ? makeHarnessFactSummary(x, label, repair) : '(no report)';
   };
-  // 【P0.2】第二部分如实标注"审核后是否观察到代码变更"。
+  // 第二部分如实标注"审核后是否观察到代码变更"。
   // 只陈述客观事实，不替 Reviewer/裁决宣布"缺陷已修复"或"未修复"。
   const repairNote = (() => {
     if (!repair) return '';
