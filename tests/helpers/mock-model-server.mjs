@@ -61,12 +61,19 @@ export function startMockModel(script, { modelId = 'mock-dev' } = {}) {
               }],
             }, done: false });
           }
-          ndjson({ model: modelId, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop',
+          ndjson({ model: modelId, message: { role: 'assistant', content: '' }, done: true,
+            done_reason: s.finishReason ?? 'stop',
             prompt_eval_count: 10, eval_count: 2 });
         } else {
           const text = String(s.text ?? '');
+          // reasoning：只发思考内容、不发正文（与 OpenAI 路径语义一致）
+          if (s.reasoning) {
+            ndjson({ model: modelId, message: { role: 'assistant', content: '', thinking: String(s.reasoning) }, done: false });
+          }
+          // finishReason 必须透传：Ollama 用 done_reason 表达 length/stop，
+          // 硬编码 stop 会让"输出截断"在测试中永远不可复现（Harness 会误判为正常完成）。
           ndjson({ model: modelId, message: { role: 'assistant', content: text }, done: true,
-            done_reason: 'stop', prompt_eval_count: 10, eval_count: Math.max(1, Math.ceil(text.length / 4)) });
+            done_reason: s.finishReason ?? 'stop', prompt_eval_count: 10, eval_count: Math.max(1, Math.ceil(text.length / 4)) });
         }
         res.end();
         return;
@@ -96,6 +103,10 @@ export function startMockModel(script, { modelId = 'mock-dev' } = {}) {
         res.write(frame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }));
       } else {
         const text = String(s.text ?? '');
+        // reasoning：只发思考内容、不发正文（验证"只有推理没有正式回答"不得被当作报告）
+        if (s.reasoning) {
+          res.write(frame({ choices: [{ delta: { reasoning_content: String(s.reasoning) } }] }));
+        }
         const mid = Math.ceil(text.length / 2);
         if (text.slice(0, mid)) res.write(frame({ choices: [{ delta: { content: text.slice(0, mid) } }] }));
         if (text.slice(mid)) res.write(frame({ choices: [{ delta: { content: text.slice(mid) } }] }));
