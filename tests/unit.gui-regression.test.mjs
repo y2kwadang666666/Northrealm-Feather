@@ -15,6 +15,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as httpModule from 'node:http';
 import { spawn } from 'node:child_process';
@@ -179,7 +180,9 @@ describe('GUI P0/P1 Regression', () => {
 
  //  P1: WAITING 任务保持状态（端到端）
   test('P1: WAITING 任务在 open() 后保持 WAITING 状态', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(ROOT, 'tmp', 'gui-test-'));
+    // 【WO-058 P14】测试临时目录必须离开产品源码目录（旧写法在仓库内建 tmp/gui-test-*，
+    // 与目录减负/工作区隔离原则冲突）
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-test-'));
     const store = createSessionStore(tmpDir);
     const session = store.create({
       workspace: '/tmp',
