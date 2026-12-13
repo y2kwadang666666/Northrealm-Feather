@@ -51,11 +51,15 @@ function createFaultProxy() {
         // 断流（不发送 [DONE]）
         res.destroy();
       } else {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-        }));
+        // 【WO-057 P02.6】chatStream 只解析流式响应（产品请求始终带 stream:true）。
+        // 此处原先返回 application/json，被按 SSE 逐行解析后 content 为空，
+        // 导致 R04 长期失败——失败原因是模拟器不符合真实协议，不是 gateway 缺陷。
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'OK' } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
       }
     }
   });

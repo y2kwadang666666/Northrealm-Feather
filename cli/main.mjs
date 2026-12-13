@@ -148,6 +148,8 @@ function loadConfig(cliArgs) {
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
     delegation, workingSet, compaction, allowCommands, persona,
+    // 【WO-056-R1 P3】--inspect：检查/分析/确认类任务，跳过施工写入门禁
+    inspect: cliArgs.inspect === true,
   };
 }
 
@@ -281,6 +283,9 @@ function buildRunConfig(cfg, workspace) {
     workingSet: cfg.workingSet !== false,
  // compaction：自适应语义压缩（压力触发）
     compaction: cfg.compaction !== false,
+    // 【WO-056-R1 P3】工程意图接线：CLI --inspect 显式声明"检查/分析/确认"类任务，
+    // 传给 drive 后跳过施工写入门禁。不自动猜测用户意图，不扩张关键词。
+    taskIntent: cfg.inspect === true ? 'inspection' : undefined,
   };
 }
 

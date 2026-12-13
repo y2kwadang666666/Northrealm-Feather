@@ -34,6 +34,7 @@ import { estimateText, estimateMessages } from './budget.mjs';
 import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/gateway.mjs';
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 import { loadControllerFor, isKnownOllama, detectBackendProfile, loadExperience, experienceKey } from '../runtime/load-control.mjs';
+import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -582,7 +583,10 @@ function recordTaskMemoryEnd(task, reason, env = {}) {
   // 【§10.1 长期记忆自动归档】任务结束即归档当前会话到日期文档 + 更新月度/全局索引。
   // 幂等增量（seq 去重，§10.2），不依赖模型（§10.3 原始保存不依赖模型）。
   // 用户不需要手动"保存记忆"（§10.1）；归档失败不阻断任务（§11.4）。
-  if (config?.dataDir && session?.id) {
+  // 【WO-056-R1 P4】memory:false 的角色（如 Reviewer）不进入共享长期归档：
+  // 原始会话事件仍保留在 sessionDir（当前任务审计需要），但不写入日期归档/月度索引，
+  // 防止 Developer 经 search_memory 取得 Reviewer 内部记录。
+  if (config?.dataDir && session?.id && config.memory !== false) {
     try {
       const mem = createMemoryStore(config.dataDir);
       const sessionDir = path.join(config.dataDir, 'sessions', session.id);
@@ -601,6 +605,13 @@ function recordTaskMemoryEnd(task, reason, env = {}) {
   // 【§9 项目记忆写回】
   // 标记时机：终态置 _memoryRecordedTerminal=true（永久阻止后续重复）；
   // 非终态置 _memoryRecorded=true（允许同一任务后续真实状态变化时更新，§15.1）。
+  // 【WO-056-R1 P4】memory:false 角色禁止项目记忆写回：
+  // Reviewer 的审核意见不能被 project-memory 误识别为"用户永久要求"（P4 明确禁止）。
+  if (config?.memory === false) {
+    if (isTerminal) task._memoryRecordedTerminal = true;
+    else task._memoryRecorded = true;
+    return;
+  }
   if (!task._projectMemory?.pm) {
     if (isTerminal) task._memoryRecordedTerminal = true;
     else task._memoryRecorded = true; // 无项目记忆也标记，避免后续点重复尝试
@@ -652,6 +663,40 @@ function hasHistorySignal(goal) {
 }
 
 /**
+ * snapshotWorkspace — 源码快照（WO-056-R1 P1.2 / WO-057 P02.3 统一实现）
+ * 【做什么】对受管源码目录的文件内容做稳定哈希摘要，用于判断"终端命令是否真的产生了文件变化"。
+ * 【为什么】execute_command 退出码 0 只证明命令成功，不证明工程变化。用户允许通过脚本
+ *   生成代码/删除/重命名，但必须有客观文件变化依据，不能仅凭命令存在（P1.2）。
+ * 【边界】规则统一由 runtime/workspace-fingerprint.mjs 提供（目录表、扩展名表、运行时目录跳过、
+ *   无源码目录时扫根层）。WO-057 P02.3 之前这里是独立轻量实现：只扫 8 个目录、8 种扩展名，
+ *   且在没有约定源码目录的工作区直接返回空串 —— 那类工作区里任何写入都观察不到，
+ *   hasExecOk 恒为 false，与 task.mjs 的指纹得出相反结论。
+ * 【与谁关联】drive 入口取快照，收尾判定 hasExecOk / hasRealWrite 时对比。
+ */
+function snapshotWorkspace(root) {
+  return workspaceFingerprintHash(root);
+}
+
+/**
+ * attachTaskMetrics — 统一挂载 task.metrics（WO-057 P02.5）
+ * 【做什么】把步骤数、token 用量、工具统计、耗时合并写入 task.metrics。
+ * 【为什么】drive 内所有终态路径都要挂 metrics；resumeTask 的"拒绝续作"分支同样是终态，
+ *   但 attachMetrics 是 drive 的局部函数，在 resumeTask 作用域不可见 —— 实测
+ *   "有 tool.call 无 tool.result"时抛出 ReferenceError: attachMetrics is not defined，
+ *   拒绝逻辑本身崩溃，调用方拿不到 task。
+ * 【如何实现】纯函数，全部输入显式传入；未执行的路径由调用方传零值。
+ * 【与谁关联】drive 内的 attachMetrics 薄包装、resumeTask 拒绝分支。
+ */
+function attachTaskMetrics(task, usage, stats, startedAt) {
+  task.metrics = {
+    steps: task.stepIndex,
+    ...usage,
+    ...stats,
+    durationMs: Math.round(performance.now() - startedAt),
+  };
+}
+
+/**
  * 执行驱动核心（runTask 与 resumeTask 共用，禁止各写一套循环）。
  * @param {object} o
  * @param {object} o.task 已存在的 task（状态必须是可运行态）
@@ -659,6 +704,8 @@ function hasHistorySignal(goal) {
  */
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
+  // 【WO-056-R1 P1.2】任务开始时的源码快照：用于判定 execute_command 是否真的改变了工程。
+  const wsSnapshotStart = snapshotWorkspace(config.workspace?.root ?? config.workspace);
   const textAccum = { buf: '' };
   // 【P0.2 逐步取证】记录每步真实结束原因，供"为什么 3 步结束"定位（不猜测）。
   // 只保留最小必要字段：步骤 / finishReason / 文本长度 / 工具数 / token。
@@ -779,6 +826,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   task.usage = usageTotal;
   const toolStats = { calls: 0, failures: 0, unknown: 0, writes: 0 };
   const taskStarted = performance.now();
+  // 【P2 修复】统一 metrics 挂载：所有终态路径（COMPLETED/FAILED/CANCELLED）调用此函数，
+  // 确保 task.metrics 在 runTask 返回时一定存在。此前只有 COMPLETED 路径 emit 了 task.metrics
+  // 事件但未挂到 task 对象 → 调用方 t1.metrics?.writes 始终 undefined。
+  function attachMetrics() {
+    // 【WO-057 P02.5】转发到模块级实现，供 resumeTask 的终态分支共用同一份字段定义。
+    attachTaskMetrics(task, usageTotal, toolStats, taskStarted);
+  }
  // sig → { count, lastResult }：只有"同参数且同结果"才累计无进展
   const progress = new Map();
  //  无进展收口：两个增强（最小实现，不建独立行为分析系统）
@@ -819,7 +873,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   //   implVerified : false  → 实现文件尚未验证
   //                | true   → 文件存在且语法通过
   // }
-  const convergence = { emptyAnswer: false, nudged: 0 };
+  const convergence = { emptyAnswer: false, nudged: 0, truncatedNudged: false };
 
   try {
     while (true) {
@@ -827,6 +881,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         emit('turn.aborted', { taskId: task.id, step: task.stepIndex });
         task.result = '[CANCELLED at step ' + task.stepIndex + ']';
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
+        attachMetrics();
         recordTaskMemoryEnd(task, 'user-cancel', { session, config });
         return task;
       }
@@ -837,6 +892,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         emit('task.paused', { taskId: task.id, step: task.stepIndex, reason: 'user-pause' });
         transitionTask(task, TaskState.PAUSED, { events: session.events, reason: 'user-pause' });
         recordTaskMemoryEnd(task, 'user-pause', { session, config }); // §9.3 暂停：记录当前状态
+        attachMetrics();
         return task;
       }
 
@@ -862,6 +918,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             reason: `step_budget_exhausted(${effectiveMaxSteps})${hasProgress ? ',no_progress_to_extend' : ''}`,
           });
           recordTaskMemoryEnd(task, `step_budget_exhausted(${effectiveMaxSteps})`, { session, config }); // §9.2 失败记录
+          attachMetrics();
           return task;
         }
       }
@@ -927,6 +984,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         if (mustAnswer) {
           task._forceAnswerStep = step;
           task._forceAnswerMsg = pendingQ;
+          // 【WO-056 P9】稳定消息身份：用对象在 session.messages 中的索引（而非截断文本）。
+          // 两次内容相同的问题也能区分。索引随消息对象不变，是稳定唯一标识。
+          task._forceAnswerMsgIndex = session.messages.indexOf(pendingQ);
+          task._forceAnswerMsgId = pendingQ.id ?? `msg-${task._forceAnswerMsgIndex}`;
         }
 
         // 【 §P5】buildContext 现为 async（内部 await 语义压缩器），必须 await。
@@ -958,6 +1019,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       } catch (e) {
         emit('context.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
         transitionTask(task, TaskState.FAILED, { events: session.events, reason: `context:${e.code ?? 'error'}` });
+        attachMetrics();
         return task;
       }
       emit('context.built', {
@@ -1104,6 +1166,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             reason: `model_unavailable:${e.code ?? 'error'}`,
           });
           recordTaskMemoryEnd(task, `model_unavailable:${e.code ?? 'error'}`, { session, config }); // §9.3 等待：记录当前状态
+          attachMetrics();
           return task;
         }
  // 限流（429）：短暂降级，仍可重试（不进入长期等待）
@@ -1118,6 +1181,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           events: session.events,
           reason: `model:${e.code ?? 'error'}`,
         });
+        attachMetrics();
         return task;
       }
 
@@ -1184,6 +1248,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           ? { tool_calls: resp.toolCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })) }
           : {}),
       };
+      assistantMsg.taskId = assistantMsg.taskId ?? task.id;
       session.messages.push(assistantMsg);
       session.events.append('message', { message: assistantMsg });
 
@@ -1203,13 +1268,35 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 仅在预算已耗尽时不 continue（安全边界，防止通过插话绕过硬限制）。
         if (task._forceAnswerStep === step) {
           task._forceAnswerStep = null;
-          task.pendingQuestionAnswered = true;
-          if (task._forceAnswerMsg) task._answeredQuestions.add(task._forceAnswerMsg);
+          // 【WO-056-R1 P6.2 / P12 R08-R09】专门回答轮执行 ≠ 问题已有效回答。
+          // 空回答、length 截断、模型异常都不得标记 question.answered。
+          const answerText = String(resp.content ?? '');
+          const isLengthTruncated = /length|max_tokens/i.test(String(resp.finishReason ?? ''));
+          const answerValid = answerText.trim().length > 0 && !isLengthTruncated;
+          const answeredQuestion = task._forceAnswerMsg
+            ? String(task._forceAnswerMsg.content ?? '').slice(0, 400)
+            : null;
+          const answeredId = task._forceAnswerMsgId ?? null;
+          const answeredIndex = Number.isInteger(task._forceAnswerMsgIndex) ? task._forceAnswerMsgIndex : null;
+          if (answerValid && task._forceAnswerMsg) task._answeredQuestions.add(task._forceAnswerMsg);
+          const answerEvent = answerValid
+            ? { type: 'question.answered', data: {
+                taskId: task.id, step,
+                questionId: answeredId, questionIndex: answeredIndex,
+                question: answeredQuestion,
+                answer: answerText.slice(0, 300),
+              } }
+            : { type: 'question.unanswered', data: {
+                taskId: task.id, step,
+                questionId: answeredId, questionIndex: answeredIndex,
+                question: answeredQuestion,
+                reason: isLengthTruncated ? 'length_truncated' : 'empty_answer',
+              } };
+          emit(answerEvent.type, answerEvent.data);
+          task.pendingQuestionAnswered = answerValid; // 无效回答不置位，下一轮仍会重试补答
           task._forceAnswerMsg = null;
-          emit('question.answered', {
-            taskId: task.id, step,
-            answer: String(resp.content ?? '').slice(0, 300),
-          });
+          task._forceAnswerMsgId = null;
+          task._forceAnswerMsgIndex = null;
           if (task.stepIndex < effectiveMaxSteps) continue;
         }
 
@@ -1229,6 +1316,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             content: pendingQuestionHint() + '\n\n待回答的问题：' + pendingQ.content,
             _source: 'system-priority-question',
           };
+          ask.taskId = ask.taskId ?? task.id;
           session.messages.push(ask);
           session.events.append('message', { message: ask });
           emit('task.question_priority', {
@@ -1244,30 +1332,142 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // F02: 限定检查范围
         // F04: tool_call vs tool_result 区分
         // ── 当前任务范围限定 ──
-        let anchorIdx = session.messages.length - 1;
-        while (anchorIdx > 0) {
-          const m = session.messages[anchorIdx];
-          if (m.role === "user" && m._source?.startsWith("system")) { anchorIdx--; continue; }
-          if (m.role === "user") break;
-          anchorIdx--;
-        }
-        const taskMessages = session.messages.slice(anchorIdx);
-
-        // F04: 收集有 tool_result 的 tool_call_ids（真正完成的写入）
-        const completedTCIds = new Set();
-        const writeTCIds = new Set();
-        for (const m of taskMessages) {
-          if (m.role === "tool" && m.tool_call_id) {
-            completedTCIds.add(m.tool_call_id);
+        // 【WO-057 P02.4】优先用 taskId 精确限定本轮消息。
+        // 旧实现从末尾反向找"第一条真正的 user 消息"，本质上是用消息内容推断任务边界：
+        // 用户通过 GUI 中途插话时，那条 user 消息会把本轮已发生的工具证据切在外面，
+        // 收尾判定看不到写入 → 误判未完成。taskId 由写入侧统一打标，不依赖消息形态。
+        // 历史 session（taskId 为 undefined）不满足筛选，自动回退到原有反向扫描，保持兼容。
+        let taskMessages = session.messages.filter((m) => m.taskId != null && m.taskId === task.id);
+        if (taskMessages.length === 0) {
+          let anchorIdx = session.messages.length - 1;
+          while (anchorIdx > 0) {
+            const m = session.messages[anchorIdx];
+            if (m.role === "user" && m._source?.startsWith("system")) { anchorIdx--; continue; }
+            if (m.role === "user") break;
+            anchorIdx--;
           }
+          taskMessages = session.messages.slice(anchorIdx);
+        }
+
+        // 【WO-056-R1 P1.1-P1.5】统一的工具证据语义（结构化，非文本推测）：
+        //   toolCallsById : id → 工具名（来自 assistant.tool_calls）
+        //   toolOutcomeById: id → Registry 的 ToolOutcome（来自 tool 消息的 _outcome）
+        // 只有 _outcome === COMPLETED 才算"操作成功"。read_file 成功、命令退出码非 0、
+        // 权限拒绝、超时、取消都不得被当成工程成功证据。
+        const toolCallsById = new Map();
+        const toolOutcomeById = new Map();
+        for (const m of taskMessages) {
           if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
             for (const tc of m.tool_calls) {
-              const n = tc?.function?.name ?? tc?.name;
-              if (n === "write_file" || n === "edit_file" || n === "execute_command") {
-                writeTCIds.add(tc.id);
-              }
+              toolCallsById.set(tc.id, tc?.function?.name ?? tc?.name ?? '');
             }
           }
+          if (m.role === "tool" && m.tool_call_id) {
+            // 【WO-057 P02.1】只认结构化 outcome。_outcome 由本文件在每次工具执行后写入
+            // （见下方 toolMsg 构造，唯一写入点），新 session 必然携带。缺失只可能是
+            // 旧版本 session 或写入前异常中断——一律 OUTCOME_UNKNOWN，绝不默认 COMPLETED。
+            // 不得用 content 文本前缀（"[FAILED"）推测：那是模型可见文本，不是工程事实。
+            const outcome = m._outcome ?? 'OUTCOME_UNKNOWN';
+            toolOutcomeById.set(m.tool_call_id, outcome);
+          }
+        }
+        const isSuccess = (id) => toolOutcomeById.get(id) === 'COMPLETED';
+        // 成功的写入工具 id（不含 execute_command——它是否产生文件变化需另凭客观证据）。
+        const successfulWriteIds = [...toolCallsById.entries()]
+          .filter(([, name]) => name === 'write_file' || name === 'edit_file')
+          .filter(([id]) => isSuccess(id))
+          .map(([id]) => id);
+        // 成功的命令执行 id（用于 hasExecOk，退出码非 0 的已在 terminal 层标 FAILED）。
+        const successfulExecIds = [...toolCallsById.entries()]
+          .filter(([, name]) => name === 'execute_command')
+          .filter(([id]) => isSuccess(id))
+          .map(([id]) => id);
+        // 【P2/P3.3】角色与意图（收尾判定与证据语义共用，提前定义）：
+        // Reviewer / inspection 类任务不要求写入证据；普通工程任务按 reqImpl 判定。
+        const isReviewRole = config?.role === 'reviewer' || config?.mode === 'review-only';
+        const isInspection = config?.mode === 'inspection' || config?.taskIntent === 'inspection';
+        // 【WO-057 P03】reqImpl 的两个最小收窄（不扩充关键词表，只收紧匹配精度）：
+        //
+        // ① 英文关键词加词边界。原正则 /develop/ 会命中 "development"、/add/ 会命中
+        //    "addEventListener"，把纯讨论判成施工任务。改为 \b(implement|develop|fix|create|add)\b。
+        //
+        // ② 咨询句式排除。"如何创建 X"、"X 是做什么的"、"What does X mean" 是在问，
+        //    不是要求动手。只识别显著的疑问句式；"能否/能不能/帮我"这类**请求**不排除。
+        //    （中文无词边界，只能靠句式；英文靠疑问词开头。）
+        //
+        // 明确不做的：不试图用关键词穷举"施工意图"。P03 实测存在无法用规则区分的方向——
+        // 「把 README 里的错别字改成正确拼写」不含任何关键词，被判为问答并直接完成（假阴性）。
+        // 这类需要由用户通过 --inspect / GUI「仅分析」开关显式声明，或由 Reviewer 兜底。
+        const isConsultation =
+          /^\s*(如何|怎么|怎样|为什么|为何|是什么|什么是|什么意思|做什么|干什么|有哪些|有何)/.test(goal)
+          || /(是做什么|什么意思|有啥用|有什么用|有什么作用|干什么用)/.test(goal)
+          || /^\s*(how|what|why|when|where|which|who)\b/i.test(goal);
+        const reqImpl = !isReviewRole && !isInspection && !isConsultation
+          && /实现|开发|修复|修改|创建|添加|编写|\b(implement|develop|fix|create|add)\b/.test(goal);
+
+        // 【WO-057 P02.2】区分"写入操作成功"与"产物真的变了"：
+        //   hasWriteOp  : write_file / edit_file 返回 COMPLETED（操作层面成功，文件必然被写过）
+        //   hasRealWrite: 操作成功 且 执行层明确报告产物变化（新建，或覆盖时内容确实不同）
+        // 写入相同内容（幂等覆盖、"假修复"）不得作为工程完成证据。产物事实来自工具返回的
+        // __artifact.contentChanged，不从目录扫描或模型文本推测（七层语义 L4）。
+        // 旧 session 没有 __artifact 时退化为工作区快照对比（次优但仍是客观文件事实）。
+        const artifactById = new Map();
+        for (const m of taskMessages) {
+          if (m.role === 'tool' && m.tool_call_id && m._artifact) {
+            artifactById.set(m.tool_call_id, m._artifact);
+          }
+        }
+        const hasWriteOp = successfulWriteIds.length > 0;
+        const wsChangedDuringTask = snapshotWorkspace(config.workspace?.root ?? config.workspace) !== wsSnapshotStart;
+        const artifactReported = successfulWriteIds.some((id) => artifactById.has(id));
+        const hasRealWrite = hasWriteOp && (
+          successfulWriteIds.some((id) => artifactById.get(id)?.contentChanged === true)
+          || (!artifactReported && wsChangedDuringTask)
+        );
+        // 【WO-056-R1 P1.2】成功命令作为工程证据的语义：
+        //   - 明确实现任务(reqImpl)：命令退出码 0 还不够，必须伴随真实源码变化（脚本生成/删除/重命名代码）。
+        //   - 验证类任务(!reqImpl)：成功命令本身即合法完成证据（无需改代码）。
+        const hasExecOk = successfulExecIds.length > 0 && (!reqImpl || wsChangedDuringTask);
+
+        // 【WO-057 P04】输出截断不得当作正常完成。
+        // finishReason=length / max_tokens 表示本轮文本在中途被 token 上限切断。
+        // 无工具调用时，这段文本就是要交付给用户的最终回答 —— 半句回答不能标 COMPLETED
+        // （修复前实测：maxOutputTokens 截断后 state=COMPLETED、stopReason=completed）。
+        // 处理：先补一次（要求更简洁地重述完整结论），仍截断则 FAILED(length_truncated)。
+        // 同时把被截断的那段从累积文本里移除，避免最终结果出现"半句 + 完整回答"的拼接。
+        const outputTruncated = /length|max_tokens/i.test(String(resp.finishReason ?? ''));
+        if (outputTruncated && resp.toolCalls.length === 0) {
+          const cut = String(resp.content ?? '');
+          textAccum.buf = textAccum.buf.slice(0, Math.max(0, textAccum.buf.length - cut.length));
+          if (!convergence.truncatedNudged) {
+            convergence.truncatedNudged = true;
+            emit('turn.nudge', {
+              taskId: task.id, step,
+              reason: 'output_truncated',
+              finishReason: resp.finishReason,
+              contentChars: cut.length,
+            });
+            const truncMsg = {
+              role: 'user',
+              content: '上一条回答因输出长度上限被截断，内容不完整。请用更简洁的方式重新给出完整结论，不要重复已经说过的前缀。',
+              _source: 'system-output-truncated',
+            };
+            truncMsg.taskId = truncMsg.taskId ?? task.id;
+            session.messages.push(truncMsg);
+            session.events.append('message', { message: truncMsg });
+            continue; // 再跑一轮；步数上限由循环顶部统一保护
+          }
+          // 已补答一次仍被截断 → 明确失败，不静默交付半截结果
+          task.result = cut;
+          emit('step.finished', { taskId: task.id, step, outcome: 'length_truncated' });
+          transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'length_truncated' });
+          recordTaskMemoryEnd(task, 'length_truncated', { session, config });
+          emit('task.failed', {
+            taskId: task.id, reason: 'length_truncated',
+            detail: `输出被截断（finishReason=${resp.finishReason}，${cut.length} 字符），补答后仍未完整`,
+          });
+          attachMetrics();
+          return task;
         }
 
         const emptyText = !String(resp.content ?? "").trim();
@@ -1278,14 +1478,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
         // ① 空回答 → 走 TASK.md 检查 或 补答
         if (emptyText) {
-          // F02: 只检查当前 taskMessages
-          const currentHasTool = taskMessages.some((m) => {
-            if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) return false;
-            return m.tool_calls.some((tc) => {
-              const n = tc?.function?.name ?? tc?.name;
-              return ["write_file", "edit_file", "execute_command"].includes(n);
-            });
-          });
+          // 【WO-057 P02.2】此分支关心的是"是否需要核对交付物"，只要确实写过文件就该查
+          // （即使内容与原文一致，TASK.md 声明的其它文件仍可能缺失），故用 hasWriteOp。
+          const currentHasTool = hasWriteOp || hasExecOk;
           if (currentHasTool) {
             // 有副作用 → R8/TASK.md 检查
             let checkResult = null;
@@ -1331,10 +1526,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "check_unable" });
               recordTaskMemoryEnd(task, "check_unable", { session, config });
               emit("task.failed", { taskId: task.id, reason: "check_unable", detail: "检查无法执行：" + (unableReason || "unknown") });
+              attachMetrics();
               return task;
             } else if (checkResult === "fail" && !convergence.emptyAnswer) {
               convergence.emptyAnswer = true;
               const nudgeMsg = { role: "user", content: "以下交付物存在问题：\n" + (problems||[]).join("\n") + "\n\n请修复。" };
+              nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
               session.messages.push(nudgeMsg);
               session.events.append("message", { message: nudgeMsg });
               emit("turn.nudge", { taskId: task.id, step, reason: "missing_files", problems });
@@ -1345,6 +1542,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer_incomplete" });
               recordTaskMemoryEnd(task, "empty_answer_incomplete", { session, config });
               emit("task.failed", { taskId: task.id, reason: "empty_answer_incomplete", detail: "补救后仍有交付物缺失" });
+              attachMetrics();
               return task;
             }
           } else {
@@ -1356,6 +1554,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 content: "请用简洁的自然语言总结你已完成的工作和结论。",
                 _source: "system-empty-answer-nudge",
               };
+              nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
               session.messages.push(nudgeMsg);
               session.events.append("message", { message: nudgeMsg });
               emit("turn.nudge", { taskId: task.id, step, reason: "empty_answer" });
@@ -1366,6 +1565,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer" });
               recordTaskMemoryEnd(task, "empty_answer", { session, config });
               emit("task.failed", { taskId: task.id, reason: "empty_answer", detail: "模型补答后仍未产生有效文本回答" });
+              attachMetrics();
               return task;
             }
           }
@@ -1373,34 +1573,26 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
         // ② 非空回答 → 检查实现证据 → 收尾
         if (!emptyText) {
-          // 【P2 角色职责】Reviewer 是只读审核角色：有效产出是"审核结论"，不是"文件写入"。
-          // 此前无差别套用工程施工判定，Reviewer 只读 → 被判"未完成" → nudge → FAILED（误判）。
-          // 这里按角色收敛：role==='reviewer' 时不要求写入/执行证据，产出文本即视为完成。
-          const isReviewRole = config?.role === 'reviewer' || config?.mode === 'review-only';
-          const reqImpl = !isReviewRole
-            && /实现|开发|修复|修改|创建|添加|编写|implement|develop|fix|create|add/.test(goal);
-          // F03: 只看有 tool_result 且非失败的
-          const hasWriteSuccess = [...writeTCIds].some((id) => completedTCIds.has(id));
-          const hasExecOk = taskMessages.some(
-            (m) => m.role === "tool" && completedTCIds.has(m.tool_call_id) &&
-                   !String(m.content ?? "").startsWith("[FAILED")
-          );
-          // 实际写入文件才算成功
-          const hasRealWrite = [...writeTCIds].some((id) => completedTCIds.has(id));
-
-          // 【P4 施工连续性】Developer 第二轮复用同一 Session 时，首轮的写入属于
-          // "同一角色同一项目的连续施工成果"，必须计入工程证据。
-          // 否则 anchorIdx 只看当前任务 → 首轮写入不在范围内 → 误判"未完成" → 空转至 FAILED。
-          // 仅当调用方显式声明 allowPriorWrites 时启用（默认关闭，不影响普通单任务判定）。
+          // 【P4 施工连续性 / WO-056-R1 P1.4】历史写入证据：
+          // 用结构化 _outcome===COMPLETED 判定，不再用负面文本推断 startsWith('[FAILED')。
+          // 首轮成功写入只证明"施工连续性"，不证明"整改成功"——后者由 repair.fingerprint 标注。
           let priorWrite = false;
           if (config?.allowPriorWrites && !hasRealWrite) {
-            priorWrite = session.messages.some(
-              (m) => m.role === 'assistant' && Array.isArray(m.tool_calls)
-                && m.tool_calls.some((tc) => {
-                  const n = tc?.function?.name ?? tc?.name;
-                  return n === 'write_file' || n === 'edit_file' || n === 'execute_command';
-                }),
-            );
+            const priorToolCalls = new Map();
+            const priorOutcomes = new Map();
+            for (const m of session.messages) {
+              if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+                for (const tc of m.tool_calls) {
+                  const n = tc?.function?.name ?? tc?.name ?? '';
+                  if (n === 'write_file' || n === 'edit_file') priorToolCalls.set(tc.id, n);
+                }
+              }
+              if (m.role === 'tool' && m.tool_call_id) {
+                // 【WO-057 P02.1】与上方一致：缺失结构化 outcome 一律未知，不默认成功。
+                priorOutcomes.set(m.tool_call_id, m._outcome ?? 'OUTCOME_UNKNOWN');
+              }
+            }
+            priorWrite = [...priorToolCalls.keys()].some((id) => priorOutcomes.get(id) === 'COMPLETED');
           }
 
           // P0 修复：F03 — 先检查客观结果（note: F03 是"纠偏优先判断"的 bug），
@@ -1414,6 +1606,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             task.result = '';
             transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'incomplete_after_nudge' });
             recordTaskMemoryEnd(task, 'incomplete_after_nudge', { session, config });
+            attachMetrics();
             return task;
           } else if (convergence.nudged === 0) {
             // 首次纠偏
@@ -1421,6 +1614,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             const missingHint = "当前工程任务要求实现但尚未产出任何代码文件。" +
               "请直接使用 write_file 或 edit_file 开始实现。";
             const nudgeMsg = { role: "user", content: missingHint, _source: "system-nudge-specific" };
+            nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
             session.messages.push(nudgeMsg);
             session.events.append("message", { message: nudgeMsg });
             emit("turn.nudge", { taskId: task.id, step, reason: "unfinished_implementation", detail: missingHint });
@@ -1430,6 +1624,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             convergence.nudged = 2;
             const secondHint = "仍未产出任何代码文件。请直接用 write_file 创建缺失文件，再编辑。";
             const nudgeMsg = { role: "user", content: secondHint, _source: "system-nudge-specific" };
+            nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
             session.messages.push(nudgeMsg);
             session.events.append("message", { message: nudgeMsg });
             emit("turn.nudge", { taskId: task.id, step, reason: "unfinished_implementation_pre_secd", detail: secondHint });
@@ -1439,15 +1634,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
       transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
       task.result = textAccum.buf || String(resp.content ?? '');
+      attachMetrics();
       emit("task.completed", { taskId: task.id, result: resp.content });
-      emit("task.metrics", {
-        taskId: task.id,
-        durationMs: Math.round(performance.now() - taskStarted),
-        steps: task.stepIndex,
-        ...usageTotal,
-        ...toolStats,
-      });
+      emit("task.metrics", { taskId: task.id, ...task.metrics });
       recordTaskMemoryEnd(task, "completed", { session, config });
+      attachMetrics();
       return task;
     }
 
@@ -1565,7 +1756,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           role: 'tool',
           tool_call_id: result.toolCallId,
           content: result.content || ('[' + result.outcome + ']'),
+          // 【WO-056-R1 P1.5】保留 Registry 的结构化结果状态，避免完成判定从模型可见文本推测。
+          // _outcome 来自 ToolOutcome 五态；_name 用于区分写入/命令/只读工具。
+          _outcome: result.outcome,
+          _name: result.name,
+          _errorCode: result.error?.code ?? null,
+          // 【WO-057 P02.2】保留产物变化事实（写入/编辑工具才有），供收尾判定使用；
+          // 与 _outcome/_name 一样是内部字段，不进入模型可见内容。
+          _artifact: result.__artifact ?? null,
         };
+        toolMsg.taskId = toolMsg.taskId ?? task.id;
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });
 
@@ -1616,6 +1816,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             reason: 'no_progress(correction_had_no_effect:results_unchanged_after_nudge)',
           });
           recordTaskMemoryEnd(task, 'no_progress(correction_no_effect)', { session, config }); // §9.2 失败记录
+          attachMetrics();
           return task;
         }
         nudgeBaseline = null; // 纠偏后确实产生了新结果 → 清除基线，恢复正常判定
@@ -1644,6 +1845,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           '用 edit_file 精确替换（find=要改的那一行原文, replace=改后的行），不要用 write_file 覆盖全文（窗口装不下全文）；' +
           '若确实缺少某处细节，只精读 1 个文件的某个区间（start_line/max_lines），不要整批重读。';
         const nudgeMsg = { role: 'user', content: nudge, _source: 'system-explore-stall' };
+        nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
         session.messages.push(nudgeMsg);
         session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-explore-stall' } });
         emit('turn.nudge', { taskId: task.id, step, reason: 'explore_stall', reads: toolStats.calls, writes: 0 });
@@ -1669,6 +1871,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               '请不要再用只读工具或重复运行测试来反复确认；立即基于已完成的工作给出简短总结（改了什么、验证结果）。' +
               '若你认为任务目标仍有未满足的部分，请明确指出缺什么，而不是反复读取同一批文件或重复跑同一个测试。';
             const msg = { role: 'user', content: nudge, _source: 'system-verification-passed' };
+            msg.taskId = msg.taskId ?? task.id;
             session.messages.push(msg);
             session.events.append('message', { message: msg });
             emit('turn.nudge', { taskId: task.id, step, reason: 'verification_passed', reads: toolStats.calls });
@@ -1696,6 +1899,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               `这种来回切换没有产生新信息。请停止切换，基于已获得的全部结果直接给出结论，` +
               `或换一种与它们不同的推进方式（不要回到已尝试过的调用）。`;
             const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
+            nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
             session.messages.push(nudgeMsg);
             session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-nudge' } });
             emit('turn.nudge', { taskId: task.id, step, reason: 'ab_loop', taskNudges, maxTaskNudges });
@@ -1707,6 +1911,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               reason: `no_progress(ab_loop_after_nudge_budget(${taskNudges}/${maxTaskNudges}))`,
             });
             recordTaskMemoryEnd(task, 'no_progress(ab_loop_budget_exhausted)', { session, config }); // §9.2 失败记录
+            attachMetrics();
             return task;
           }
         } else {
@@ -1728,6 +1933,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 【 §P2.3 来源区分】纠偏提示以 user 角色承载（部分 provider 需要），
  // 但必须在内部记录中保留真实来源（_source='system-nudge'），使其**不被持久化为真实用户指令**。
             const nudgeMsg = { role: 'user', content: nudge, _source: 'system-nudge' };
+            nudgeMsg.taskId = nudgeMsg.taskId ?? task.id;
             session.messages.push(nudgeMsg);
             session.events.append('message', { message: { role: 'user', content: nudge, _source: 'system-nudge' } });
             emit('turn.nudge', {
@@ -1750,6 +1956,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 ? `no_progress(repeated_${entry.count}x_same_result_after_correction)`
                 : `no_progress(task_nudge_budget_exhausted(${taskNudges}/${maxTaskNudges}))`,
             });
+            attachMetrics();
             return task;
           }
         }
@@ -1758,6 +1965,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       if (signal?.aborted) {
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
         recordTaskMemoryEnd(task, 'user-cancel', { session, config }); // §9.4 取消：只确定性记录
+        attachMetrics();
         return task;
       }
 
@@ -1777,6 +1985,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
     } catch {
       task.stopReason = reason;
     }
+    attachMetrics();
     // §NRF-WO-027 §9.2/§9.5 异常退出：保存真实失败位置与已完成步骤（从 task 状态恢复，不编造）
     recordTaskMemoryEnd(task, reason, { session, config });
     return task;
@@ -1817,6 +2026,7 @@ export async function runTask({ session, goal, registry, config, signal, onEvent
   if (Array.isArray(attachments) && attachments.length > 0) {
     userMsg.attachments = attachments;
   }
+  userMsg.taskId = userMsg.taskId ?? task.id;
   session.messages.push(userMsg);
   session.events.append('message', { message: userMsg });
 
@@ -1867,6 +2077,13 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
       tool: first?.name,
       danglingCalls: dangling,
     });
+    // 【WO-057 P02.5】拒绝续作也是终态：必须挂上 metrics（此路径未执行任何步骤，用量为零）。
+    attachTaskMetrics(
+      task,
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' },
+      { calls: 0, failures: 0, unknown: 0, writes: 0 },
+      performance.now(),
+    );
     return task;
   }
 

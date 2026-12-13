@@ -441,7 +441,18 @@ export function executeCommand(args, ctx) {
       if (cancelled) {
         parts.push('\n⚠️ 命令因取消被终止。该命令可能已产生部分副作用，结果未知；请先核验真实状态再决定是否重试。');
       }
-      finish({ content: parts.join('\n') });
+      // 【WO-056-R1 P1.1】退出码是结构化事实：非 0 必须是 FAILED，不能让 registry
+      // 默认判 COMPLETED（实测退出码 3/1/0 曾被全部判成功）。exitCode 一并透传供完成判定复用。
+      // 超时/取消已由 registry 顶层处理（outcome=OUTCOME_UNKNOWN/CANCELLED），这里只判正常结束的退出码。
+      const exitCode = (timedOut || cancelled) ? null : code;
+      const outcome = (exitCode != null && exitCode !== 0) ? 'FAILED'
+        : (cancelled || timedOut) ? 'OUTCOME_UNKNOWN' : 'COMPLETED';
+      finish({
+        content: parts.join('\n'),
+        outcome,
+        exitCode,
+        error: outcome === 'FAILED' ? { code: 'COMMAND_NONZERO', message: `退出码 ${exitCode}` } : undefined,
+      });
     });
   });
 }

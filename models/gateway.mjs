@@ -317,8 +317,19 @@ export async function chatStream({
     });
   }
 
+  // 【WO-057 P02.6】请求始终带 stream:true（见上方 body），因此只解析流式响应。
+  // 此前这里有一个 `const isSSE = ctype.includes('text/event-stream')` 却从未被使用：
+  // 服务端若返回 application/json（忽略 stream、或被中间代理聚合），会被当作 SSE 逐行解析，
+  // 结果是 content 为空字符串——上层会误以为"模型没说话"，而不是"响应不符合协议"。
+  // 这里不再保留误导性的分支判断，改为对非流式响应显式报协议错误（Fail-Closed）。
   const ctype = res.headers.get('content-type') || '';
   const isSSE = ctype.includes('text/event-stream');
+  if (!isSSE && !isOllama) {
+    let rawBody = '';
+    try { rawBody = await res.text(); } catch { /* 读取失败按协议错误处理 */ }
+    throw new FeatherError(ErrorCode.MODEL_BAD_STREAM,
+      `期望流式响应(text/event-stream)，实际 ${ctype || 'unknown'}；响应体前 200 字符：${rawBody.slice(0, 200)}`);
+  }
 
   // Ollama 原生协议路径
   if (isOllama) {

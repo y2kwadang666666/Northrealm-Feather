@@ -227,13 +227,28 @@ export function listDirectory(args, ctx) {
 export function writeFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   const existed = fs.existsSync(target);
-  const before = existed ? fs.statSync(target).size : 0;
+  // 【WO-057 P02.2】产物变化必须由执行层给出客观事实，不能让上层从目录扫描或文本推测。
+  // 覆盖前读取原文用于比较：写入相同内容（幂等、假修复）时 contentChanged=false。
+  let prev = null;
+  let before = 0;
+  if (existed) {
+    try {
+      prev = fs.readFileSync(target, 'utf8');
+      before = Buffer.byteLength(prev, 'utf8');
+    } catch { prev = null; before = fs.statSync(target).size; }
+  }
   const content = String(args.content ?? '');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, content, 'utf8');
   const after = fs.statSync(target).size;
+  // 大文件（>8MB）不做全量文本比对，退化为大小差异判断，避免一次性占用过多内存。
+  const bigFile = prev !== null && prev.length > 8 * 1024 * 1024;
+  const contentChanged = !existed
+    || (bigFile ? before !== after : prev !== content);
+  const rel = ctx.workspace.relative(target);
   return {
-    content: `已写入 ${ctx.workspace.relative(target)}\n状态：${existed ? '覆盖' : '新建'}  ${before}B → ${after}B`,
+    content: `已写入 ${rel}\n状态：${existed ? '覆盖' : '新建'}  ${before}B → ${after}B`,
+    __artifact: { path: rel, existed, bytesBefore: before, bytesAfter: after, contentChanged },
   };
 }
 
@@ -260,6 +275,15 @@ export function editFile(args, ctx) {
   const changed = occurrences === 1 || args.all === true ? occurrences : 1;
   return {
     content: `已修改 ${ctx.workspace.relative(target)}\n替换 ${changed} 处（匹配 ${occurrences} 处）  ${original.length}B → ${next.length}B`,
+    // 【WO-057 P02.2】替换文本与查找文本相同时文件实际未变，不得当作真实产物变化。
+    __artifact: {
+      path: ctx.workspace.relative(target),
+      existed: true,
+      bytesBefore: Buffer.byteLength(original, 'utf8'),
+      bytesAfter: Buffer.byteLength(next, 'utf8'),
+      contentChanged: find !== replace && next !== original,
+      replacedCount: changed,
+    },
   };
 }
 

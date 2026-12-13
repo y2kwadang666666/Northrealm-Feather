@@ -63,12 +63,16 @@ function startFaultServer(script) {
         res.writeHead(404, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { message: 'model not found' } }));
       }
-      // 'ok'：合法响应
-      res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-      }));
+      // 'ok'：合法响应（流式）
+      // 【WO-057 P02.6】产品请求始终带 stream:true，服务端按 SSE 返回才是真实协议形态。
+      // 原先返回 application/json，被 gateway 按 SSE 解析后内容为空；gateway 现对
+      // 非流式响应显式报 MODEL_BAD_STREAM（Fail-Closed），模拟器必须与真实协议一致。
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'done' } }] }) + String.fromCharCode(10, 10));
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + String.fromCharCode(10, 10));
+      res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }) + String.fromCharCode(10, 10));
+      res.write('data: [DONE]' + String.fromCharCode(10, 10));
+      return res.end();
     });
   });
   return new Promise((r) => server.listen(0, '127.0.0.1', () => r(server)));
@@ -136,7 +140,11 @@ test('合法响应 → 任务 COMPLETED', async () => {
   const session = mkSession(baseURL);
   let task;
   try {
-    task = await runTask({ session, goal: '创建 a.txt 内容为 ok', registry, config: CFG(baseURL) });
+    // 【WO-057】此用例验证的是"协议合法时任务正常终结"，不应被工程完成判定语义绑架：
+    // 原 goal「创建 a.txt 内容为 ok」属施工任务，而模拟服务只回 "done"、不调用任何工具，
+    // 按 WO-056-R1 的完成判定应判 FAILED（A/B 实测：改动前同样 FAILED，属既存冲突）。
+    // 改为问答型目标，让断言聚焦协议层行为。
+    task = await runTask({ session, goal: '简单回答：1+1 等于几？', registry, config: CFG(baseURL) });
   } finally {
     server.close();
   }

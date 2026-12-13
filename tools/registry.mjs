@@ -146,6 +146,9 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       dedup: extra.dedup ?? false,
       error: extra.error,
       __subtaskUsage: extra.__subtaskUsage, // 内部字段：父 drive 读取后累加，不进入模型可见 content
+      // 【WO-057 P02.2】产物变化事实（写入/编辑类工具提供 contentChanged 等），
+      // 供完成判定判断"是否真的产生了新产物"，不从目录扫描或文本推测。同上，不进入模型可见 content。
+      __artifact: extra.__artifact,
       durationMs: Math.round(performance.now() - started),
     });
 
@@ -235,6 +238,8 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         truncated: budgeted.truncated || Boolean(result?.artifact),
  //
         __subtaskUsage: result?.__subtaskUsage,
+        // 【WO-057 P02.2】透传写入/编辑类工具的产物变化事实（contentChanged 等）。
+        __artifact: result?.__artifact,
         dedup: budgeted.dedup,
         error: result?.error ? { code: result.error, message: raw } : undefined,
       });

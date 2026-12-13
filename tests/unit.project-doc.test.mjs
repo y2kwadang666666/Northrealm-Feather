@@ -179,7 +179,10 @@ describe('[§10.2] 执行路径一致性', () => {
 
   test('GUI 通过 runTask 进入统一核心，且不自行构建 system prompt', () => {
     const src = readRel('gui/server.mjs');
-    assert.match(src, /import\s*\{\s*runTask\s*\}\s*from\s*'\.\.\/core\/loop\.mjs'/, 'GUI 必须复用 core/loop 的 runTask');
+    // 【WO-057】正则放宽为"导入列表中包含 runTask"：原写法 /import\s*\{\s*runTask\s*\}/
+    // 只接受恰好 `{ runTask }`，GUI 后来同时导入 resumeTask 后即误报失败。
+    // CLI 那条断言一直是宽松写法，此处与之对齐（意图是"必须复用 runTask"，不是"只能导入一个符号"）。
+    assert.match(src, /import\s*\{[^}]*runTask[^}]*\}\s*from\s*'\.\.\/core\/loop\.mjs'/, 'GUI 必须复用 core/loop 的 runTask');
     assert.doesNotMatch(src, /defaultSystemPrompt/, 'GUI 不得自行构建 system prompt（否则项目约定会漏加载）');
   });
 

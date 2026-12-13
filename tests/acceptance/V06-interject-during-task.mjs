@@ -21,6 +21,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
@@ -32,14 +33,18 @@ import { runTask } from '../../core/loop.mjs';
 
 const ctxWindow = parseInt(process.argv[2] || '16384', 10);
 const ctxTag = (ctxWindow / 1024) + 'K';
-const WORKSPACE = path.resolve(`tests/acceptance/tmp/v06-ws-${ctxTag}`);
-const DATA_DIR = path.resolve(`tests/acceptance/tmp/v06-data-${ctxTag}`);
+// 【R1-A P2.5】每次实验独立 runId，不删除历史目录（成功/失败/超时样本都保留）。
+const RUN_ID = (process.argv[5] || (new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6)));
+const RUN_TAG = `${ctxTag}-${RUN_ID}`;
+const WORKSPACE = path.resolve(`tests/acceptance/tmp/v06-ws-${RUN_TAG}`);
+const DATA_DIR = path.resolve(`tests/acceptance/tmp/v06-data-${RUN_TAG}`);
 const INTERJECT_AFTER_MS = parseInt(process.argv[3] || '6000', 10);
 const INTERJECT2_AFTER_MS = parseInt(process.argv[4] || '0', 10); // >0 时在此时刻再插一次（验证多次插话）
 const QUESTION2 = '第二个问题：这几个文件的对外接口有没有变化？一句话回答。';
 
 // ── 工作区：3 模块 + 测试，每个模块一处边界 bug，需读取后修改 ──
 function buildWorkspace() {
+  // 只清理本次 runId 自己的目录；不再 rm 共享的 ctxTag 目录（避免覆盖历史样本）。
   fs.rmSync(WORKSPACE, { recursive: true, force: true });
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
@@ -214,45 +219,71 @@ const steps = events.filter((e) => e.type === 'step.started');
 const reqs = events.filter((e) => e.type === 'model.done' && e.data.usage);
 
 // 独立验收（不看 Agent 状态，只看工作区）
+// 【R1-A P2.3】原用 /0 failed/ 正则，会误匹配 "10 failed"。改用 execSync 的退出码：
+// test/run-all.js 成功返回 0，失败时 execSync 抛错（退出码非 0）。只有真正跑通才算 PASS。
 let verify = 'FAIL';
 let verifyOut = '';
+let verifyExitCode = null;
+let verifyAssertCount = null;
 try {
   const out = execSync('node test/run-all.js', { cwd: WORKSPACE, timeout: 20000, encoding: 'utf8' });
   verifyOut = out.trim().split('\n').pop();
-  verify = /0 failed/.test(out) ? 'PASS' : 'FAIL';
+  verifyExitCode = 0;
+  // 顺带记录断言总数（若输出形如 "N passed, M failed"），作为"实际执行断言数量"证据
+  const m = out.match(/(\d+)\s+passed/i);
+  verifyAssertCount = m ? parseInt(m[1], 10) : null;
+  verify = 'PASS'; // execSync 未抛错 = 子进程退出码 0
 } catch (e) {
+  verifyExitCode = (e.status != null ? e.status : -1);
   verifyOut = String(e.stdout || e.message).slice(0, 120);
+  verify = 'FAIL';
 }
 
-// 回答是否出现：从**事件日志文件**读取（onEvent 收不到 session.events.append 写入的 message 事件，
-// 用它检测会永远为空 —— 这是本实验第一版的方法学错误，已修正）。
+// 【R1-A P2.1/P2.2】回答关联：只用 question.answered 事件，通过它自带的 question 字段
+// 精确匹配"哪个问题被回答了"。原实现把"注入后第一条非空 assistant 文本"当成回答，
+// 会把普通施工文本误判为回答；且无法区分多次插话各自是否被回答。
+// question.answered 由 core/loop.mjs 的专门回答轮产生（R1-A 已给该事件补 question 身份字段）。
 const evFile = path.join(DATA_DIR, 'sessions', session.id, 'events.jsonl');
 const fileEvents = fs.readFileSync(evFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-const injectIdx = fileEvents.findIndex((e) => e.type === 'message' && e.data?.message?.content === QUESTION);
 
-let answerEvidence = null;
-let answerStep = null;
-let answerDelayS = null;
-if (injectIdx >= 0) {
-  const injTs = Date.parse(fileEvents[injectIdx].ts);
-  let stepCounter = fileEvents.slice(0, injectIdx).filter((x) => x.type === 'step.started').length;
-  for (let i = injectIdx + 1; i < fileEvents.length; i++) {
-    const e = fileEvents[i];
-    if (e.type === 'step.started') stepCounter++;
-    if (e.type === 'message' && e.data?.message?.role === 'assistant') {
-      const txt = String(e.data.message.content || '');
-      if (txt.trim()) {
-        answerEvidence = txt.slice(0, 200);
-        answerStep = stepCounter;
-        answerDelayS = +((Date.parse(e.ts) - injTs) / 1000).toFixed(1);
-        break;
-      }
-    }
-  }
-}
+// 本实验注入的问题清单（按注入顺序）
+const ASKED_QUESTIONS = [QUESTION];
+if (INTERJECT2_AFTER_MS > 0) ASKED_QUESTIONS.push(QUESTION2);
 
-// 多次插话：统计"专门回答轮"(question.answered) 的次数与内容
+// 每个问题的注入时刻（事件日志中的 message 事件）
+const questionInjection = ASKED_QUESTIONS.map((q) => {
+  const ev = fileEvents.find((e) => e.type === 'message' && e.data?.message?.content === q);
+  return { question: q, index: ev ? fileEvents.indexOf(ev) : -1, ts: ev ? Date.parse(ev.ts) : null };
+});
+
+// question.answered 事件（含 question 身份字段）
 const answeredEvents = fileEvents.filter((e) => e.type === 'question.answered');
+
+// 【P2.2】逐问题核对：每个问题是否都有对应的 question.answered（按 question 文本包含匹配）
+const perQuestionAnswer = ASKED_QUESTIONS.map((q) => {
+  const needle = q.slice(0, 40); // 用前 40 字符做身份匹配（避免标点/换行差异）
+  const hit = answeredEvents.find((e) => {
+    const answeredQ = String(e.data?.question ?? '');
+    return answeredQ.includes(needle) || needle.includes(answeredQ.slice(0, 40));
+  });
+  const inj = questionInjection.find((x) => x.question === q);
+  return {
+    question: q.slice(0, 60),
+    answered: Boolean(hit),
+    answer: hit ? String(hit.data?.answer ?? '').slice(0, 200) : null,
+    step: hit ? hit.data?.step : null,
+    delayS: (hit && inj && inj.ts) ? +((Date.parse(hit.ts) - inj.ts) / 1000).toFixed(1) : null,
+  };
+});
+
+// 兼容旧输出字段：第一条问题的回答证据（现在来自 question.answered，非首条施工文本）
+const firstAnswer = perQuestionAnswer[0] ?? { answered: false, answer: null, step: null, delayS: null };
+const answerEvidence = firstAnswer.answer;
+const answerStep = firstAnswer.step;
+const answerDelayS = firstAnswer.delayS;
+const allQuestionsAnswered = perQuestionAnswer.every((x) => x.answered);
+const noDuplicateAnswer = answeredEvents.length <= ASKED_QUESTIONS.length;
+
 const hintModes = fileEvents.filter((e) => e.type === 'question.hint').map((e) => e.data.mode);
 const priorityEvents = fileEvents.filter((e) => e.type === 'task.question_priority');
 const hintEvents = fileEvents.filter((e) => e.type === 'question.hint');
@@ -280,17 +311,31 @@ console.log('回答延迟     :', answerDelayS != null ? answerDelayS + 's' : '�
 console.log('回答首句     :', answerEvidence || '（无）');
 console.log('专门回答轮   :', answeredEvents.length, '次', answeredEvents.map((e) => 'S' + e.data.step).join(','));
 console.log('hint 模式    :', hintModes.join(',') || '（无）');
-answeredEvents.forEach((e) => console.log('  · S' + e.data.step + ': ' + String(e.data.answer).replace(/\s+/g, ' ').slice(0, 120)));
+console.log('逐问题回答   :', allQuestionsAnswered ? '全部已回答' : '存在问题未回答', '| 无重复回答=', noDuplicateAnswer);
+perQuestionAnswer.forEach((x, i) => console.log(`  · Q${i + 1} ${x.answered ? '✓' : '✗'} S${x.step ?? '-'} ${x.delayS ?? '-'}s: ${x.question}`));
+answeredEvents.forEach((e) => console.log('  · 回答 S' + e.data.step + ': ' + String(e.data.answer).replace(/\s+/g, ' ').slice(0, 120)));
+
+// 【R1-A P2.4】隐藏验收保护：最终独立验收器 test/run-all.js 位于 Developer 可修改工作区。
+// 这里记录其 SHA-256 作为完整性证据；真实隐藏验收应放在独立环境（本进程内实验只能提供应用层校验）。
+const acceptPath = path.join(WORKSPACE, 'test', 'run-all.js');
+let acceptHash = null;
+try { acceptHash = crypto.createHash('sha256').update(fs.readFileSync(acceptPath)).digest('hex'); } catch {}
 
 fs.writeFileSync(
-  path.resolve(`tests/acceptance/tmp/v06-report-${ctxTag}.json`),
+  path.resolve(`tests/acceptance/tmp/v06-report-${RUN_TAG}.json`),
   JSON.stringify({
-    ctxWindow, state: task.state, verify, verifyOut, steps: steps.length, wall_s: +wall.toFixed(1),
+    runId: RUN_ID, ctxWindow, state: task.state,
+    verify, verifyExitCode, verifyAssertCount, verifyOut,
+    steps: steps.length, wall_s: +wall.toFixed(1),
     requests: reqs.length, promptTokens: p, cachedTokens: c, outputTokens: o,
     writeCalls: writeCalls.length, injectedStep,
     tailHintEvents: hintEvents.length, priorityEvents: priorityEvents.length,
     answerStep: answerStep ?? null,
     answerDelay_s: answerDelayS,
     firstAnswer: answerEvidence ?? null,
+    perQuestionAnswer, allQuestionsAnswered, noDuplicateAnswer,
+    answeredEventCount: answeredEvents.length,
+    acceptHashSha256: acceptHash,
+    isolationNote: '进程内语义实验，非真实GUI接口验收；隐藏验收器在工作区内，仅提供SHA-256完整性证据，非硬隔离',
   }, null, 2),
 );
