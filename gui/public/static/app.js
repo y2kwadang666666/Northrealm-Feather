@@ -3309,11 +3309,18 @@ async function submitChampVerdict(kind, opts) {
   const o = opts || {};
   try {
     if (!champion.competitionId) await ensureCompetition();
+    // 【NRF-WO-075 P02 修复】verdictId 此前用 Date.now()：同一裁决按钮双击（相隔 >1ms）
+    // 产生两个不同 ID，绕过服务端按 verdictId 的幂等 → 同一结果重复扣/加星（已真实复现：
+    // 1000/1000 → 998/1002）。最小修复：改为确定性 ID，由 (比赛 + 裁决类型 + 裁决理由)
+    // 派生——重复点击同一决定得到同一 ID，服务端既有幂等自然拦截；不改任何积分规则。
+    // 合法多轮靠不同 kind / 更正(corrects 走独立 ID 路径)区分，不受影响。
+    const reason0 = o.reason || (kind + ' (user decision)');
+    const stableHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
     const body = {
       competitionId: champion.competitionId,
       kind,
-      verdictId: o.corrects ? undefined : (kind + ':' + Date.now()),
-      reason: o.reason || (kind + ' (user decision)'),
+      verdictId: o.corrects ? undefined : ('v1:' + kind + ':' + stableHash(champion.competitionId + '|' + reason0)),
+      reason: reason0,
       source: 'user',
       taskId: (typeof currentTaskId !== 'undefined' && currentTaskId) ? currentTaskId : '',
       ...(o.corrects ? { corrects: o.corrects } : {}),
