@@ -581,7 +581,14 @@ export async function runDualAgent({
      registry: revReg,
      // role: 'reviewer' → 循环内不要求"工程写入证据"，只读审核产出文本即视为完成
      // 【R1 】memory:false → 禁用主动历史召回，防止 Reviewer 经共享 dataDir 召回 Developer 内部记录
-     config: { ...revConfig, ...revCtxSlim, role: 'reviewer', memory: false },
+     // 【NRF-WO-070 P01 执行边界收口】Reviewer 审核使用"普通任务初始预算"，不因审核角色
+     //   自动扩大：maxSteps 取 revConfig.maxSteps ?? 12（与 Developer 普通任务一致），
+     //   budgetExtensions: 0 禁用动态扩展（loop.mjs 的 hasProgress 信号对只读审核极易命中——
+     //   读不同文件→不同结果哈希、调用≥8次零失败，此前导致审核 12→24→48 步扩展）。
+     //   达到该上限时 runTask 返回 FAILED(step_budget_exhausted) → parseStructuredVerdict
+     //   对 FAILED 状态返回 null → 走 INCONCLUSIVE（不伪造 PASS），复用现有 no_progress/终止机制，
+     //   不新增预算系统、不无限续期、不自动重新审核。
+     config: { ...revConfig, ...revCtxSlim, role: 'reviewer', memory: false, maxSteps: revConfig.maxSteps ?? 12, budgetExtensions: 0 },
      signal,
      onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
      reasoningEffort: revReasoningEffort,
@@ -821,7 +828,10 @@ export async function runDualAgent({
       provider: revConfig?.model?.provider ?? null,
       contextWindow: revConfig?.contextWindow ?? null,
       maxOutputTokens: revConfig?.maxOutputTokens ?? null,
-      maxSteps: revConfig?.maxSteps ?? null,
+      // 【NRF-WO-070】记录审核**实际生效**的预算：固定 maxSteps（不扩展），
+      // 与 revConfig.maxSteps（用户配置原始值）区分，供验收对比修改前后执行边界。
+      maxSteps: revConfig?.maxSteps ?? 12,
+      budgetExtensions: 0,   // 审核禁用动态扩展（NRF-WO-070 P01）
       tools: revResult0?._effectiveTools ?? [],
       toolCount: (revResult0?._effectiveTools ?? []).length,
     },
