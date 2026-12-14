@@ -77,10 +77,12 @@ function clamp(v, lo, hi) {
  * @param {number} [o.initialStars=1000] 每方初始星数（>=1000，整数）
  * @param {string} [o.devModel]
  * @param {string} [o.revModel]
+ * @param {string} [o.arbModel] 仲裁模型（真实 modelId 或配置条目名）；
+ *   空串表示未配置（仲裁回退到 Developer 模型并标记 non-independent）。
  */
 export function createCompetition({
   dataDir, competitionId, projectId = '', conversationId = '',
-  initialStars = MIN_INITIAL, devModel = '', revModel = '',
+  initialStars = MIN_INITIAL, devModel = '', revModel = '', arbModel = '',
 }) {
   if (!dataDir) throw new Error('createCompetition: dataDir required');
   if (!competitionId) throw new Error('createCompetition: competitionId required');
@@ -98,10 +100,27 @@ export function createCompetition({
     createdAt: new Date().toISOString(),
     dev: { stars: initialStars, model: devModel },
     rev: { stars: initialStars, model: revModel },
+    arbModel,
     verdicts: [],
   };
   assertConserved(comp);
   writeAtomic(file, comp);
+  return comp;
+}
+
+/**
+ * 【NRF-WO-076 P01】更新已有比赛的仲裁模型（不改变比分/裁决历史）。
+ * 幂等：重复设置同一值不产生副作用。
+ * @param {object} o
+ * @param {string} o.dataDir
+ * @param {string} o.competitionId
+ * @param {string} o.arbModel 真实 modelId 或配置条目名；空串 = 清除（回退 Developer）
+ * @returns {object} 更新后的 comp
+ */
+export function setCompetitionArbModel({ dataDir, competitionId, arbModel }) {
+  const comp = loadCompetition({ dataDir, competitionId });
+  comp.arbModel = String(arbModel || '');
+  writeAtomic(fileOf(dataDir, competitionId), comp);
   return comp;
 }
 

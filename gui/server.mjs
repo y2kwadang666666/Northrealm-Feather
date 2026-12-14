@@ -27,6 +27,7 @@ import { runTask, resumeTask } from '../core/loop.mjs';
 import { runDualAgent, summarizeDualUsage } from '../core/task.mjs';
 import {
   createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
+  setCompetitionArbModel,
   championIntro, competitionFeedback, VERDICT_RULES,
 } from '../core/competition.mjs';
 import { runArbitration, verdictToKind, ARBITER_VERDICTS } from '../core/arbitration.mjs';
@@ -277,6 +278,7 @@ const server = http.createServer(async (req, res) => {
           initialStars: comp.initialStars,
           dev: comp.dev,
           rev: comp.rev,
+          arbModel: comp.arbModel || '',
           verdicts: comp.verdicts,
           rules: VERDICT_RULES,
         });
@@ -301,13 +303,35 @@ const server = http.createServer(async (req, res) => {
           initialStars,
           devModel: body.devModel || '',
           revModel: body.revModel || '',
+          arbModel: body.arbModel || '',
         });
         json(res, 200, {
           ok: true, competitionId: comp.competitionId,
           initialStars: comp.initialStars, dev: comp.dev, rev: comp.rev,
+          arbModel: comp.arbModel || '',
         });
       } catch (e) {
         json(res, 400, { error: 'create_failed', message: e.message });
+      }
+      return;
+    }
+
+    // POST /api/champion/arb-model → 更新已有比赛的仲裁模型（NRF-WO-076 P01）
+    // 幂等：重复设置同一值不产生副作用。不改变比分/裁决历史。
+    if (pathname === '/api/champion/arb-model' && req.method === 'POST') {
+      const body = await readBody(req);
+      const competitionId = body.competitionId || defaultCompetitionId();
+      if (!competitionExists({ dataDir: DATA_DIR, competitionId })) {
+        json(res, 404, { error: 'competition_not_found', competitionId });
+        return;
+      }
+      try {
+        const comp = setCompetitionArbModel({
+          dataDir: DATA_DIR, competitionId, arbModel: body.arbModel || '',
+        });
+        json(res, 200, { ok: true, competitionId, arbModel: comp.arbModel || '' });
+      } catch (e) {
+        json(res, 400, { error: 'set_arb_model_failed', message: e.message });
       }
       return;
     }
@@ -392,6 +416,26 @@ const server = http.createServer(async (req, res) => {
             maxOutputTokens: config.maxOutputTokens, provider: config.provider, apiKey: config.apiKey || '' };
         }
         const wantModel = arbModelCfg.model;
+        // 【NRF-WO-076 P01】独立性判定（在 runArbitration 前计算，使用 config 的模型列表）：
+        // 仲裁模型物理身份（baseURL + modelId）与参赛者比对。
+        // 物理相同 → independent=false（如实标记，不伪造独立性）。
+        // 无法从 config 解析参赛者端点 → independent='unknown'（不静默假设独立）。
+        const devModelId = (compForModel?.dev?.model || '').toLowerCase();
+        const revModelId = (compForModel?.rev?.model || '').toLowerCase();
+        const arbModelIdLower = (wantModel || '').toLowerCase();
+        const arbBaseLower = (arbModelCfg.baseURL || '').toLowerCase().replace(/\/+$/, '');
+        const devEntry = Array.isArray(config.models) ? config.models.find((m) => (m.modelId || m.model || '').toLowerCase() === devModelId) : null;
+        const revEntry = Array.isArray(config.models) ? config.models.find((m) => (m.modelId || m.model || '').toLowerCase() === revModelId) : null;
+        const devBaseLower = (devEntry?.baseURL || '').toLowerCase().replace(/\/+$/, '');
+        const revBaseLower = (revEntry?.baseURL || '').toLowerCase().replace(/\/+$/, '');
+        let independent;
+        if (devModelId || revModelId) {
+          const isSameAsDev = devModelId && arbModelIdLower === devModelId && devBaseLower && arbBaseLower === devBaseLower;
+          const isSameAsRev = revModelId && arbModelIdLower === revModelId && revBaseLower && arbBaseLower === revBaseLower;
+          independent = !(isSameAsDev || isSameAsRev);
+        } else {
+          independent = 'unknown'; // 无法从 config 解析参赛者端点，不静默假设
+        }
         const arb = await runArbitration({
           dataDir: DATA_DIR,
           workspace: createWorkspaceGuard(WORKSPACE),
@@ -418,6 +462,9 @@ const server = http.createServer(async (req, res) => {
           competitionId,
           // 真实裁决模型身份（G03 取证用）；来自显式请求或比赛选定模型，不伪造
           model: wantModel,
+          // 【NRF-WO-076 P01】独立性标记：物理身份（baseURL+modelId）与参赛者是否相同
+          independent,
+          arbModelBase: arbModelCfg.baseURL || '',
         });
       } catch (e) {
         // 裁决模型不可用/无有效结论：保持待裁决，不静默改星
