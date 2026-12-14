@@ -90,7 +90,7 @@ export function planTaskAssignment({ goal = '', profiles = [], hints = {} } = {}
     const t = String(goal || '').toLowerCase();
     const highRisk = ['security', '安全', 'permission', '权限', 'auth', '认证', 'delete',
       '删除', 'drop', 'migration', '迁移', '生产', 'production', '资金', '支付', 'payment'];
-    const medRisk = ['refactor', '重构', 'rename', 'rename', 'api change', '接口变更'];
+    const medRisk = ['refactor', '重构', 'rename', 'api change', '接口变更'];
     risk = highRisk.some((s) => t.includes(s)) ? 'high'
       : medRisk.some((s) => t.includes(s)) ? 'med'
       : (zone === 'hard' ? 'med' : 'low');
@@ -101,9 +101,24 @@ export function planTaskAssignment({ goal = '', profiles = [], hints = {} } = {}
   const cloud = profiles.filter((p) => p.location === 'cloud' && p.available !== 'unreachable');
   const anyAvailable = profiles.filter((p) => p.available !== 'unreachable');
 
-  // 按"总参数量（unknown 视为 0 但排在已知值之后保守）"降序取"够用的最小"与"最强"
-  const byStrength = (list) => [...list].sort((a, b) =>
-    (b.paramKnown ? b.paramTotalB : -1) - (a.paramKnown ? a.paramTotalB : -1));
+  // 【NRF-WO-067 P02】能力排序：不唯 B 数论。
+  // - Dense：以总参数量为主。
+  // - MoE：以**激活参数量**为主（激活参才代表推理时的实际算力/能力密度），总参作次要参考
+  //   （MoE 总参大但激活参小，不能当同规模 Dense 用）。
+  // - 上下文容量：次要加权（长上下文处理跨模块/多文件任务更强）。
+  // - 运行状态：available > unlisted > unknown，unreachable 已在池过滤阶段排除。
+  // - 参数 unknown：排在所有已知参数模型之后（保守，不把 unknown 当弱模型硬派小任务）。
+  const capabilityRank = (p) => {
+    if (!p) return -1;
+    // 能力主分（B）：MoE 用激活参，Dense 用总参；unknown 用 -1 排在已知之后
+    const known = p.paramKnown && p.paramTotalB > 0;
+    const primaryB = !known ? -1 : (p.modelType === 'moe' ? (p.paramActiveB || 0) : p.paramTotalB);
+    const secondaryB = known ? (p.modelType === 'moe' ? p.paramTotalB : 0) : 0;
+    const ctxScore = Math.min(1, (Number(p.contextWindow) || 0) / 131072); // 上下文次要加权，上限 1
+    const availScore = p.available === 'available' ? 0.5 : (p.available === 'unlisted' ? 0.2 : 0);
+    return primaryB * 100 + secondaryB * 0.1 + ctxScore + availScore;
+  };
+  const byStrength = (list) => [...list].sort((a, b) => capabilityRank(b) - capabilityRank(a));
   const localStrongest = byStrength(local)[0] || null;
   const localSmallest = byStrength(local).slice(-1)[0] || null;
 
@@ -459,4 +474,137 @@ function countFilesHint(text) {
   if (m) return Number(m[1]);
   const fileRefs = (String(text || '').match(/\b[\w/.\-]+\.(js|mjs|ts|py|json|md|html|css|sh)\b/g) || []).length;
   return Math.min(20, fileRefs);
+}
+
+/**
+ * 【NRF-WO-067 P03】resolveAdaptiveExecution —— 把"规划建议"转成"真实执行决策"（本轮核心接线点）。
+ *
+ * 【做什么】WO-066 的 planTaskAssignment 只产出建议、从未进入执行链（P01 审计铁证）。本函数补上
+ *   缺失的一环：把规划结果解析成**调用方可以直接用来选模型/选执行方式**的决策对象：
+ *   - mode: 'single'（本地单模型直接执行，省云端）| 'dual'（双 Agent 协作：本地 Dev + 更强审核）。
+ *   - executorName/executorModelId: 实际执行任务的模型（本地优先；由 plan.primaryName 解析）。
+ *   - reviewerName/reviewerModelId: 双 Agent 时的审核模型（如 plan 建议云端关键判断则用云端，否则本地最强）。
+ *   - escalation: 是否建议中途升级 + 升级目标（来自 plan.upgradeToCloud）。
+ *   - reasons: 完整可展示的选择原因。
+ * 【为什么存在】工作令 P03 要求"让模型选择真正进入任务执行链，而不只是生成规划报告"。
+ *   本函数是**纯接线函数**：不联网、不改配置、不产生模型调用；它只把 planTaskAssignment +
+ *   decideReviewRisk 的输出"翻译"成执行入口能直接消费的结构。真正的 runTask/runDualAgent
+ *   调用由 cli/gui 的入口完成（见 cmdRun / /api/chat 的 adaptive 分支）。
+ * 【核心调度规则（严格本地优先）】
+ *   - 简单任务（easy + low）：mode='single'，纯粹本地执行，绝不调用第二模型/云端。
+ *   - 复杂/高风险任务：mode='dual'，本地模型施工 + 更强模型审核（如 plan 建议且云端可用，
+ *     审核模型用云端；否则用本地最强），审核默认复用 runDualAgent 的只读 Reviewer。
+ *   - 用户已显式指定模型时，caller 应优先尊重用户（本函数只在"未显式指定"时启用自适应）。
+ * 【不可破坏的约定】
+ *   - 不修改用户配置的 activeModel，不改 cfg.models；只返回"选中了哪个条目"。
+ *   - 找不到 plan.primaryName 对应条目 → executorName=null（Fail-Closed，调用方回退活动模型并明示）。
+ *   - 不硬编码任何模型名；不产生任何调用。MoE/Dense 能力排序由 planTaskAssignment 统一负责。
+ * @param {object} o
+ * @param {Array<object>} o.profiles 模型能力档案（buildModelCapabilityProfile 产物）
+ * @param {object} [o.hints] 传给 planTaskAssignment 的显式信号
+ * @param {string} [o.goal] 任务目标
+ * @returns {{mode:string, executorName:string|null, executorModelId:string|null,
+ *            reviewerName:string|null, reviewerModelId:string|null, escalation:object|null,
+ *            zone:string, risk:string, reasons:string[], plan:object, review:object}}
+ */
+export function resolveAdaptiveExecution({ goal = '', profiles = [], hints = {} } = {}) {
+  const plan = planTaskAssignment({ goal, profiles, hints });
+  const review = decideReviewRisk({
+    zone: plan.zone, risk: plan.risk, strongModelAvailable: !!plan.cloudName,
+  });
+
+  const find = (name) => (name ? profiles.find((p) => p.name === name || p.modelId === name) || null : null);
+  const primary = find(plan.primaryName);
+  const reasons = [...(plan.reasons || [])];
+
+  // 执行方式：只有"困难区 或 高风险"才进入 dual；否则本地单模型直接执行（省成本）。
+  // 【口径统一】不用 decideReviewRisk(med) 的"建议审核"直接触发 dual——否则像"rename 一个函数"
+  // 这类明确的小任务会因命中 med 关键词被拉去双模型，违反"简单任务不强制双 Agent"。
+  // 这里用产品口径：zone==='hard' || risk==='high' 才协作；普通小任务（含 easy+med）单模型本地完成。
+  // decideReviewRisk 仍保留原语义供 /api/plan 展示"建议"，不破坏 WO-066 既有测试。
+  const needCollab = plan.zone === 'hard' || plan.risk === 'high';
+  const mode = needCollab ? 'dual' : 'single';
+  if (mode === 'single') reasons.push('简单任务（容易区/非高风险）→ 本地单模型执行，不调用第二模型/云端（省成本）');
+  else reasons.push(`困难区/高风险 → 双 Agent：本地施工 + 独立审核（${review.useStrongerModel ? '建议更强模型复核' : '本地审核即可'}）`);
+
+  // 审核模型：plan 建议云端关键判断且有云端名 → 用云端；否则取"与执行模型不同的最强可用本地模型"
+  // （避免自己审自己）；若只有一个本地模型则审核仍用同模型但**独立 Session + 只读**（runDualAgent 保证）。
+  let reviewer = null;
+  if (mode === 'dual') {
+    if (plan.upgradeToCloud && plan.cloudName) {
+      reviewer = find(plan.cloudName);
+      if (reviewer) reasons.push(`审核用云端高级模型[${plan.cloudName}]做关键判断`);
+    }
+    if (!reviewer) {
+      const localOthers = profiles
+        .filter((p) => p.location === 'local' && p.available !== 'unreachable' && p.name !== primary?.name)
+        .sort((a, b) => capabilityRank(b) - capabilityRank(a));
+      reviewer = localOthers[0] || primary; // 只有一个本地模型时退回同模型（独立 Session 审核）
+      if (reviewer && !plan.upgradeToCloud) {
+        reasons.push(reviewer && primary && reviewer.name === primary.name
+          ? '仅一个本地可用模型 → 审核用独立 Session + 只读工具（同模型，非同上下文）'
+          : `审核用另一个本地模型[${reviewer.name}]（与施工模型不同，避免自己审自己；不调用云端）`);
+      }
+    }
+  }
+
+  // 【NRF-WO-067 P04】升级接线（不再让 decideEscalation/buildHandoffContext 成为死函数）：
+  //   - 用 decideEscalation 对"本地偏小+高风险"的升级意图做 Fail-Closed 复核：云端不可用/预算耗尽
+  //     时拒绝升级（不无限重试、不假成功），并如实给出原因。
+  //   - 用 buildHandoffContext 生成"本地→云端"交接包：携带原始目标/已选执行者/升级原因/验收标准，
+  //     让接手的高级模型无需从头探索（避免重复工作与额外 Token）。
+  // 注意：本函数只产出决策与交接文本；真正的接管执行仍是 runDualAgent(remediateExecutor='reviewer')
+  // （用户显式授权，WO-064/065 已实现并验证），本轮不改动那个受保护的执行核心。
+  let escalation = null;
+  let handoff = null;
+  if (plan.upgradeToCloud && plan.cloudName) {
+    const cloudProfile = find(plan.cloudName);
+    const cloudAvailable = !!cloudProfile && cloudProfile.available !== 'unreachable';
+    const d = decideEscalation({
+      complexProblem: true,          // 难度区关键判断
+      cloudAvailable,
+      escalationsUsed: 0,
+      maxEscalations: 1,             // 循环终止：最多一次升级
+    });
+    const escalateNow = d.escalated && (d.action === 'escalate' || d.action === 'cloud-analysis' || d.action === 'takeover');
+    escalation = {
+      action: escalateNow ? d.action : 'local-continue',
+      to: escalateNow ? plan.cloudName : null,
+      escalated: escalateNow,
+      reason: escalateNow
+        ? (reasons.find((r) => r.includes('升级云端')) || d.reason)
+        : `升级被拒：${d.reason}`, // Fail-Closed 如实报告，不假装已升级
+    };
+    if (!escalateNow) reasons.push(`⚠ ${escalation.reason}`);
+    else {
+      handoff = buildHandoffContext({
+        goal,
+        progress: `自适应规划选中本地执行者[${primary?.name || '未知'}]；难度区=${plan.zone}/风险=${plan.risk}`,
+        modifiedFiles: [],
+        problem: reasons.find((r) => r.includes('升级云端')) || '本地能力不足，需更强模型做关键判断',
+        rootCause: '本地最强模型参数量偏小，高风险关键判断需更强模型',
+        attempts: ['本地优先策略已选本地模型'],
+        nextSteps: '由云端高级模型做关键判断/复核；如给出明确方案则交还本地施工，如需亲自修改走用户授权接管',
+        acceptance: '关键判断有结论且可追溯到证据；施工仍以本地为主',
+        fromModel: primary?.name || 'local',
+        toModel: plan.cloudName,
+      });
+      reasons.push(`已生成升级交接包（携带目标/进度/根因/下一步/验收，避免接手模型从头探索）`);
+    }
+  }
+
+  return {
+    mode,
+    executorName: primary?.name || null,
+    executorModelId: primary?.modelId || null,
+    reviewerName: reviewer?.name || null,
+    reviewerModelId: reviewer?.modelId || null,
+    escalation,
+    handoff,                         // 【NRF-WO-067 P04】交接上下文（仅升级时有值）
+    zone: plan.zone,
+    risk: plan.risk,
+    reasons,
+    plan,
+    review,
+  };
 }

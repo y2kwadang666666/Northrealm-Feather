@@ -38,7 +38,7 @@ import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
-import { planTaskAssignment, decideReviewRisk, buildRunCostRecord } from '../core/adaptive.mjs';
+import { planTaskAssignment, decideReviewRisk, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
 import { createSessionStore } from '../storage/session.mjs';
@@ -464,11 +464,37 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/dual-agent' && req.method === 'POST') {
       const body = await readBody(req);
       const goal = body.goal || body.message || '';
-      const devModel = body.devModel || body.dev_model || config.model;
-      const revModel = body.revModel || body.rev_model || config.model;
+      let devModel = body.devModel || body.dev_model || config.model;
+      let revModel = body.revModel || body.rev_model || config.model;
       const maxSteps = body.maxSteps || config.maxSteps || 20;
       const useChampion = body.champion === true;
       const competitionId = body.competitionId || `project-${path.basename(WORKSPACE)}`;
+
+      // 【NRF-WO-067 P03】GUI 自适应接线：与 CLI 共用 resolveAdaptiveExecution（同一套调度逻辑）。
+      // 当 adaptive=true 且用户未显式指定 devModel/revModel 时，按任务难度从用户已配置
+      // models[] 里选执行者/审核者；用户显式选模一律优先（不擅改用户配置）。
+      // 决策只影响"用哪个已配置模型"，不硬编码模型、不改配置、不加第二套调度中心。
+      let adaptiveDecision = null;
+      if (body.adaptive === true && !body.devModel && !body.revModel && !body.dev_model && !body.rev_model) {
+        const models = Array.isArray(config.models) ? config.models : [];
+        if (models.length > 0) {
+          const probe = {};
+          const bases = [...new Set(models.map((m) => m.baseURL).filter(Boolean))];
+          await Promise.all(bases.map(async (b) => {
+            try { probe[b] = await probeModels(b, 2500); } catch { probe[b] = { ok: false, ids: [] }; }
+          }));
+          const profiles = buildModelCapabilityProfile({ models }, probe);
+          const hints = {};
+          if (['low', 'med', 'high'].includes(body.risk)) hints.risk = body.risk;
+          if (['easy', 'hard'].includes(body.difficulty)) hints.difficulty = body.difficulty;
+          adaptiveDecision = resolveAdaptiveExecution({ goal, profiles, hints });
+          // 决策 → 角色模型（回退活动模型并标明，Fail-Closed 不静默替换）。
+          if (adaptiveDecision.executorName) {
+            devModel = adaptiveDecision.executorName;
+            revModel = adaptiveDecision.reviewerName || adaptiveDecision.executorName;
+          }
+        }
+      }
 
       // 【NRF-WO-064 P01.1/P07.3-12 模型服务可用性预检】validate=true 时只校验两个
       // 角色各自端点可达性 + 模型是否在 /models 列表中，返回明确结果（可用/不可用 + 原因），
@@ -509,7 +535,15 @@ const server = http.createServer(async (req, res) => {
 
       sseInit(res);
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
-      sseSend(res, 'started', { goal, devModel, revModel, champion: useChampion, competitionId });
+      sseSend(res, 'started', {
+        goal, devModel, revModel, champion: useChampion, competitionId,
+        // 【NRF-WO-067 P03】自适应决策随 started 事件下发，供 GUI 展示"选了什么、为什么"。
+        adaptive: adaptiveDecision ? {
+          mode: adaptiveDecision.mode, zone: adaptiveDecision.zone, risk: adaptiveDecision.risk,
+          executorName: adaptiveDecision.executorName, reviewerName: adaptiveDecision.reviewerName,
+          reasons: adaptiveDecision.reasons, escalation: adaptiveDecision.escalation,
+        } : null,
+      });
       try {
         // 【NRF-WO-066 P06】端点是否本机（localhost/127.0.0.1/0.0.0.0/::1），用于本地/云端成本归因。
         // 纯字符串判断，不联网；剥离端口后比较。

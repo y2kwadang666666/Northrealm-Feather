@@ -36,7 +36,7 @@ import {
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
 import { resolveModelConfig, resolveModelByName, buildModelCapabilityProfile } from '../runtime/model-config.mjs';
-import { planTaskAssignment, decideReviewRisk } from '../core/adaptive.mjs';
+import { planTaskAssignment, decideReviewRisk, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
@@ -358,9 +358,48 @@ function printSummary(task, session, t) {
 
 async function cmdRun(cfg, goal, opts, t) {
   const { workspace, store, registry } = await bootstrap(cfg);
+
+  // 【NRF-WO-067 P03】自适应执行接线（默认开启；用户显式 --model/--dual-model 优先，不擅改）。
+  // WO-066 的规划只是建议、从未进入执行链；这里把 resolveAdaptiveExecution 的决策真正用于
+  // 选执行模型。原则：
+  //   - 用户显式指定模型（--model 或 --dual-model/--rev-model）→ 尊重用户，不做自适应替换。
+  //   - 否则按任务难度自适应：简单任务选本地模型单跑；困难/高风险选本地执行 + 独立审核。
+  // 只从用户已配置的 models[] 里选，不硬编码模型、不改配置、不加第二套调度中心。
+  let adaptive = null;
+  const userChoseModel = !!(opts.model || opts.dualModel || opts.revModel);
+  if (opts.adaptive !== false && !userChoseModel && Array.isArray(cfg.models) && cfg.models.length > 0) {
+    const { probeModels } = await import('../runtime/model-config.mjs');
+    // 可用状态探测（短超时，失败=unreachable，不当作可用），只探测一次，避免反复请求。
+    const probe = {};
+    const bases = [...new Set(cfg.models.map((m) => m.baseURL).filter(Boolean))];
+    await Promise.all(bases.map(async (b) => {
+      try { probe[b] = await probeModels(b, 2500); } catch { probe[b] = { ok: false, ids: [] }; }
+    }));
+    const profiles = buildModelCapabilityProfile({ models: cfg.models }, probe);
+    const hints = {};
+    if (opts.risk && ['low', 'med', 'high'].includes(opts.risk)) hints.risk = opts.risk;
+    if (opts.difficulty && ['easy', 'hard'].includes(opts.difficulty)) hints.difficulty = opts.difficulty;
+    adaptive = resolveAdaptiveExecution({ goal, profiles, hints });
+    adaptive.probe = probe;
+    if (!opts.quiet) {
+      process.stdout.write(`\x1b[36m[adaptive] ${adaptive.zone}/${adaptive.risk} · ${adaptive.mode} · 执行=${adaptive.executorName || '(无可用模型)'}${adaptive.reviewerName ? ` · 审核=${adaptive.reviewerName}` : ''}\x1b[0m\n`);
+      for (const r of adaptive.reasons) process.stdout.write(`\x1b[90m  · ${r}\x1b[0m\n`);
+    }
+  }
+
+  // 执行模型：用户显式指定优先；否则用自适应决策选中的条目（按 name 精确解析连接信息）。
+  const execSelector = (userChoseModel ? (opts.dualModel || opts.model) : (adaptive?.executorName)) || cfg.model;
+  const execResolved = resolveModelByName(cfg, execSelector);
+  const effectiveModel = {
+    baseURL: execResolved?.baseURL || cfg.baseURL,
+    model: execResolved?.modelId || execSelector,
+    contextWindow: execResolved?.contextWindow || cfg.contextWindow,
+    maxOutputTokens: execResolved?.maxOutputTokens || cfg.maxOutputTokens,
+    provider: execResolved?.provider || cfg.provider || 'openai',
+  };
   const session = opts.session ? store.open(opts.session) : store.create({
     workspace: cfg.workspace,
-    model: { baseURL: cfg.baseURL, model: opts.dualModel || cfg.model, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'openai' },
+    model: effectiveModel,
   });
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
@@ -398,13 +437,17 @@ async function cmdRun(cfg, goal, opts, t) {
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
   process.on('SIGINT', onSigint);
-  if (opts.dualAgent) {
+  // 【NRF-WO-067 P03】进入双 Agent 的条件：用户显式 --dual-agent，或自适应决策判定需要协作
+  // （困难区/高风险）。这是"让模型选择真正进入执行链"的关键——adaptive 不再是纯展示。
+  const useDualAgent = !!opts.dualAgent || (adaptive?.mode === 'dual');
+  if (useDualAgent) {
     const devGoal = goal;
     // 【NRF-WO-064 P01 自由模型组合】模型角色由用户指定（--dual-model / --rev-model 传
     // 配置条目名或真实 modelId）；未指定时回退到当前活动模型（不硬编码任何模型名）。
+    // 【NRF-WO-067 P03】自适应模式下未显式选角色时，用决策选中的执行者/审核者作为 dev/rev。
     // 按名字精确解析各角色模型 → 支持 Dev/Rev 不同端点/不同 provider 的自由组合。
-    const dev0 = opts.dualModel || cfg.model;
-    const rev0 = opts.revModel || cfg.model;
+    const dev0 = opts.dualModel || (adaptive?.executorName) || cfg.model;
+    const rev0 = opts.revModel || (adaptive?.reviewerName) || cfg.model;
     // 【NRF-WO-065 P01 修复】统一走 resolveModelByName（name 优先 + modelId 次之，歧义 Fail-Closed）。
     // 此前 CLI 自带 matchModel 走 cfg.models，但 loadConfig 未导出 models → 恒失配、双双回落到
     // 活动端点；且即使取到条目也丢弃了该条目自己的 apiKey。现在：
@@ -512,9 +555,16 @@ async function cmdRun(cfg, goal, opts, t) {
     abortTimer = setTimeout(() => { ac.abort(); }, Number(opts.abortAfterMs));
   }
 
+  // 【NRF-WO-067 P03】单 Agent 执行的 config：命中自适应选中的模型条目时，用该条目自己的
+  // apiKey（本地模型为空、云端模型有自己的 key），避免把全局 key 发到错误端点。
+  // buildRunConfig 默认取 cfg.apiKey（活动模型）；自适应切换到别的条目时显式覆盖。
+  const runCfg = buildRunConfig(cfg, workspace);
+  if (execResolved && adaptive) {
+    runCfg.apiKey = execResolved.apiKey || '';
+  }
   const task = await runTask({
     session, goal, registry,
-    config: buildRunConfig(cfg, workspace),
+    config: runCfg,
     signal: ac.signal,
     onEvent: makeRenderer(t, { quiet: opts.quiet }),
   });
@@ -759,7 +809,7 @@ async function main() {
   if (cmd === 'run') {
     const goal = args._.slice(1).join(' ').trim();
     if (!goal) { console.error(t('err.noGoal')); process.exit(2); }
-    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'], remediateExecutor: args['remediate-executor'], champion: !!args.champion, competitionId: args['competition-id'], initialStars: args['initial-stars'] }, t);
+    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], model: args.model, dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'], remediateExecutor: args['remediate-executor'], champion: !!args.champion, competitionId: args['competition-id'], initialStars: args['initial-stars'], adaptive: args.adaptive !== false && !args['no-adaptive'], risk: args.risk, difficulty: args.difficulty }, t);
     process.exitCode = task.state === TaskState.COMPLETED ? 0 : 1;
   } else if (cmd === 'resume') {
     const id = args._[1];

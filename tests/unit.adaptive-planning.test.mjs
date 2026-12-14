@@ -16,7 +16,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planTaskAssignment, decideEscalation, decideReviewRisk, buildHandoffContext, buildRunCostRecord } from '../core/adaptive.mjs';
+import { planTaskAssignment, decideEscalation, decideReviewRisk, buildHandoffContext, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { buildModelCapabilityProfile } from '../runtime/model-config.mjs';
 
 // ── 共享 fixture：两个本地 + 一个云端 ─────────────────────────────────────
@@ -244,4 +244,84 @@ test('E05: 端点不可达 → available=unreachable（如实标，不当作可�
   const cfg = { models: [{ name: 'd', baseURL: 'http://127.0.0.1:2/v1', modelId: 'qwen3.5:9b' }] };
   const p = buildModelCapabilityProfile(cfg, { 'http://127.0.0.1:2/v1': { ok: false, ids: [] } })[0];
   assert.equal(p.available, 'unreachable');
+});
+
+// ═══ F 系列：resolveAdaptiveExecution 执行接线（NRF-WO-067 P03）════════════
+
+test('F01: 简单任务 → 单本地模型执行，不启动审核/云端（省成本）', () => {
+  const d = resolveAdaptiveExecution({ goal: 'rename a local helper and update its 2 call sites', profiles });
+  assert.equal(d.zone, 'easy');
+  assert.equal(d.mode, 'single');
+  assert.equal(d.executorName, 'local-small');   // 本地最小够用
+  assert.equal(d.reviewerName, null);            // 不启动第二模型
+  assert.equal(d.escalation, null);              // 不升级云端
+});
+
+test('F02: 困难区任务 → 双 Agent（本地执行 + 独立审核），审核用另一个本地模型（不调用云端）', () => {
+  const d = resolveAdaptiveExecution({ goal: 'refactor the cross-module session scheduler', profiles, hints: { risk: 'med' } });
+  assert.equal(d.zone, 'hard');
+  assert.equal(d.mode, 'dual');
+  assert.equal(d.executorName, 'local-strong');  // 本地最强
+  assert.equal(d.reviewerName, 'local-small');   // 另一个本地模型审核，避免自己审自己
+  assert.ok(d.reasons.some((r) => r.includes('不调用云端')));
+  // 审核模型与执行模型不同（避免自己审自己），文案如实（不谎称"更强"）
+  assert.notEqual(d.reviewerName, d.executorName);
+  assert.ok(!d.reasons.some((r) => r.includes('更强的本地模型')), '审核模型较弱时不得谎称更强');
+});
+
+test('F03: 本地偏小 + 高风险 + 有云端 → 执行留本地，升级/审核用云端关键判断', () => {
+  const cloudModel = { name: 'cloud', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 };
+  const prof = buildModelCapabilityProfile({ models: [CFG.models[0], cloudModel] }, PROBE);
+  const d = resolveAdaptiveExecution({ goal: 'fix the payment reconciliation concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
+  assert.equal(d.mode, 'dual');
+  assert.equal(d.executorName, 'local-small');   // 施工仍本地（本地优先）
+  assert.equal(d.reviewerName, 'cloud');         // 关键判断交云端
+  assert.ok(d.escalation && d.escalation.to === 'cloud');
+});
+
+test('F04: 只有一个本地模型 → 审核退回同模型但标注独立 Session（不假造第二模型）', () => {
+  const prof = buildModelCapabilityProfile({ models: [CFG.models[0]] }, PROBE);
+  const d = resolveAdaptiveExecution({ goal: 'refactor cross-module auth', profiles: prof, hints: { risk: 'high' } });
+  assert.equal(d.mode, 'dual');
+  assert.equal(d.executorName, 'local-small');
+  assert.equal(d.reviewerName, 'local-small');
+  assert.ok(d.reasons.some((r) => r.includes('独立 Session')));
+});
+
+test('F05: 无可用模型 → executorName=null（Fail-Closed，不硬编码默认模型）', () => {
+  const prof = buildModelCapabilityProfile({ models: [CFG.models[0]] }, { 'http://127.0.0.1:11434/v1': { ok: false, ids: [] } });
+  const d = resolveAdaptiveExecution({ goal: 'rename a function', profiles: prof });
+  assert.equal(d.executorName, null);
+});
+
+test('F06: 决策对象包含完整可展示原因（GUI started 事件可直接下发）', () => {
+  const d = resolveAdaptiveExecution({ goal: 'rename a function', profiles });
+  assert.ok(Array.isArray(d.reasons) && d.reasons.length > 0);
+  assert.ok(d.plan && d.review, '应携带原始 plan/review 供审计');
+  assert.equal(typeof d.mode, 'string');
+});
+
+test('F07: 升级 Fail-Closed —— 云端不可达时不升级、如实报告、不生成假交接包', () => {
+  const cloudModel = { name: 'cloud', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 };
+  // 云端探测不可达
+  const prof = buildModelCapabilityProfile({ models: [CFG.models[0], cloudModel] }, {
+    'http://127.0.0.1:11434/v1': { ok: true, ids: ['qwen3.5:4b'] },
+    'https://api.openai.com/v1': { ok: false, ids: [] },
+  });
+  const d = resolveAdaptiveExecution({ goal: 'fix payment concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
+  // 云端不可达 → plan 阶段就把云端排除出可用池 → 根本不产生升级意图（Fail-Closed）
+  assert.equal(d.escalation, null, '云端不可达 → 不产生升级决策（不假升级）');
+  assert.equal(d.handoff, null, '未升级 → 不生成交接包');
+  assert.equal(d.reviewerName, 'local-small', '云端不可用时审核退回本地模型');
+});
+
+test('F08: 升级成功时生成交接包（携带目标/进度/根因/下一步/验收）', () => {
+  const cloudModel = { name: 'cloud', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 };
+  const prof = buildModelCapabilityProfile({ models: [CFG.models[0], cloudModel] }, PROBE);
+  const d = resolveAdaptiveExecution({ goal: 'fix payment concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
+  assert.equal(d.escalation.escalated, true);
+  assert.ok(d.handoff, '升级成功应生成交接包');
+  for (const frag of ['fix payment concurrency bug', '根因证据', 'local-small', 'cloud', '验收标准']) {
+    assert.ok(d.handoff.includes(frag), `交接包应含: ${frag}`);
+  }
 });
