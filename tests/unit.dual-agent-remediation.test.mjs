@@ -180,3 +180,29 @@ test('R05: classifyPassEvidence 单元——6 类边界', () => {
   // 非 PASS（FINDINGS）→ not-a-pass
   assert.equal(classifyPassEvidence({ verdict: 'FINDINGS', findings: [{ id: 'F1' }], checks: [], evidence: [] }, '').classification, 'not-a-pass');
 });
+
+/**
+ * R06（NRF-WO-065 P03）: "有 checks 但没有真实验证"——纯确认词不得冒充审核证据。
+ * 反例来源：真实 classifyPassEvidence 实测 checks=['looks good'] / ['fine','good'] / ['no issues']
+ * 被判 valid，但这些都是无验证信息的确认词（工作令 P03 点名的错误放行）。
+ * 同时必须不误伤含验证语义的短条目（如 'tests pass'），且正文有据时应被救回。
+ */
+test('R06（P03）: 纯确认词 checks 不冒充审核证据；有据正文/有效短条目不误伤', () => {
+  const empty = (checks) => classifyPassEvidence({ verdict: 'PASS', findings: [], checks, evidence: [] }, '').classification;
+  // 无信息确认词 → 空壳（修复前误判 valid）
+  assert.equal(empty(['looks good']), 'empty-shell');
+  assert.equal(empty(['fine', 'good']), 'empty-shell');
+  assert.equal(empty(['no issues']), 'empty-shell');
+  assert.equal(empty(['LGTM']), 'empty-shell');
+  assert.equal(empty(['all good']), 'empty-shell');
+  // 不误伤：含实际验证语义的短条目仍是有效证据
+  assert.equal(empty(['tests pass']), 'valid');
+  assert.equal(empty(['syntax OK']), 'valid');
+  // 正文有实质依据时，即便 checks 是确认词也应保留 PASS（不机械拒绝）
+  const bodyValid = classifyPassEvidence({ verdict: 'PASS', findings: [], checks: ['looks good'], evidence: [] },
+    'Audited src/app.js line by line: export const done present, syntax checked with node --check, all requirements met.\n' +
+    '{"verdict":"PASS","findings":[]}').classification;
+  assert.equal(bodyValid, 'valid');
+  // evidence 指向具体行 → 有效
+  assert.equal(classifyPassEvidence({ verdict: 'PASS', findings: [], checks: ['looks good'], evidence: ['src/app.js:1 export const done'] }, '').classification, 'valid');
+});

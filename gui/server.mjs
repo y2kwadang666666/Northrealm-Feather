@@ -24,7 +24,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runTask, resumeTask } from '../core/loop.mjs';
-import { runDualAgent } from '../core/task.mjs';
+import { runDualAgent, summarizeDualUsage } from '../core/task.mjs';
 import {
   createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
   championIntro, competitionFeedback, VERDICT_RULES,
@@ -470,6 +470,14 @@ const server = http.createServer(async (req, res) => {
 
       if (!goal) { json(res, 400, { error: 'goal required' }); return; }
 
+      // 【NRF-WO-065 P04 修复】最强AI 任务持久化：把本次任务文本写入当前会话事件流，
+      // 刷新后由前端 loadHistory 恢复（此前 dual-agent 只在当前 DOM 渲染、刷新即丢失，
+      // 与普通 chat 的"刷新恢复"能力不一致）。会话不存在时跳过，绝不阻断任务。
+      const dualSessionId = body.sessionId || body.conversationId || '';
+      let dualSess = null;
+      if (dualSessionId) { try { dualSess = store.open(dualSessionId); } catch { dualSess = null; } }
+      if (dualSess) { try { dualSess.events.append('message', { message: { role: 'user', content: goal } }); } catch { /* 持久化失败不阻断 */ } }
+
       sseInit(res);
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
       sseSend(res, 'started', { goal, devModel, revModel, champion: useChampion, competitionId });
@@ -550,10 +558,13 @@ const server = http.createServer(async (req, res) => {
           verdict: r.verdict,
           remediationExecutor: r.remediationExecutor,   // 【NRF-WO-064 P02/P04】整改执行者
           emptyShellPass: r.emptyShellPass === true,    // 【NRF-WO-064 P05】空壳 PASS 是否被降级
+          usage: summarizeDualUsage(r),  // 【NRF-WO-065 P06】按角色聚合 Token（Dev/Rev 分归因）
           revDelta: r.revDelta,          // 恒为 null：积分只由真实裁决改变
           _diag: r._diag || null,
           protocol: r.protocol || '3.31-v3',
         });
+        // 任务报告写入会话（供刷新恢复）
+        if (dualSess) { try { dualSess.events.append('message', { message: { role: 'assistant', content: String(r.finalReport || '') } }); } catch { /* 持久化失败不阻断 */ } }
         sseSend(res, 'done', { ok: true });
       } catch (e) {
         sseSend(res, 'error', { message: e.message });

@@ -314,16 +314,17 @@ export function parseStructuredVerdict(revText, taskState = null) {
  * 结构合法 ≠ 审核充分。本函数把 WO-063 实验侧判定（6 反例 12/12 全绿）移植到生产。
  *
  * 【最小策略（不自动重审/不自动加请求/不建语义裁判）】
- * 综合三个确定性信号判断"是否给出了用户可核查的审核依据"：
- *   1. 结构化事实：checks / evidence 数组是否含实质条目（非空/非占位符）。
- *   2. 报告正文：human-readable 部分是否有实质内容（非空、非仅 verdict 行）。
- *   3. 已执行的验证行为：Reviewer 是否真的调用过只读工具（read_file/verify_syntax 等）。
- * 三者都空 → 空壳 PASS → 产品语义上降级为 INCONCLUSIVE（不足以作为交付结论）。
+ * 综合两个确定性信号判断"是否给出了用户可核查的审核依据"：
+ *   1. 结构化事实：checks / evidence 数组是否含**实质**条目（非空、非占位符、
+ *      非纯确认词如 ok/looks good/no issues —— 这些是无验证信息的确认，不算证据）。
+ *   2. 报告正文：human-readable 部分是否有实质内容（非空、非仅 verdict 行/无信息确认行）。
+ * 两者都空 → 空壳 PASS → 产品语义上降级为 INCONCLUSIVE（不足以作为交付结论）。
  * 任一有实质依据 → 保留 PASS（合法审核，不机械拒绝）。
  *
- * 【硬约束（P05 边界）】
- * - 不强制 checks 数量 / 不强制报告字数 / 不要求 Reviewer 编造 check 项。
- * - 报告正文有依据时，不机械拒绝仅因 checks 数组为空。
+ * 【硬约束（P05/P03 边界）】
+ * - 审核充分性不靠"字数/检查项数量/工具调用次数"机械判定：40 字与 ≥3 字只是
+ *   "是否有实质内容"的保守下限，不是充分性阈值；调用了只读工具 ≠ 审核有效（不单独加分）。
+ * - 报告正文有依据时，不机械拒绝仅因 checks 数组为空（或仅含确认词）。
  * - Harness 只判断"证据是否存在 + 协议是否完整"，不理解代码语义。
  * - 不自动加模型请求、不自动复审、不建复杂语义裁判。
  *
@@ -332,17 +333,21 @@ export function parseStructuredVerdict(revText, taskState = null) {
  *
  * @param {object} sv parseStructuredVerdict 的返回（{verdict,findings,checks,evidence}）
  * @param {string} revText Reviewer 报告全文
- * @param {number} [readerToolCalls] Reviewer 实际调用的只读工具次数
- * @returns {{classification:'valid'|'empty-shell', reasons:string[]}}
+ * @returns {{classification:'valid'|'empty-shell'|'not-a-pass'|'invalid-protocol', reasons:string[]}}
  */
-export function classifyPassEvidence(sv, revText, readerToolCalls = 0) {
+export function classifyPassEvidence(sv, revText) {
+  // 【NRF-WO-065 P03】"有 checks 但没有真实验证"不得冒充审核证据。
+  // 纯确认/无信息词（ok / looks good / no issues / all good / lgtm …）是结构上的占位，
+  // 不是用户可核查的验证依据。整条精确匹配才过滤——'tests pass'、'syntax OK' 这类
+  // 含实际验证语义的条目不受影响（不误伤）。这是确定性黑名单，零模型调用、无语义裁判。
+  const TRIVIAL = /^(n\/?a|none|no\.?|na|-+|x|✓|ok|okay|yes|yep|lgtm|fine|good|great|nice|pass(?:ed)?|done|success(?:ful)?|looks?\s+(?:good|fine|ok|okay)|all\s+(?:good|fine|ok)|no\s+(?:issues?|problems?|defects?|errors?|bugs?))\s*[.!]?$/i;
   const countSubstantive = (arr) => {
     if (!Array.isArray(arr)) return 0;
     let n = 0;
     for (const x of arr) {
       if (typeof x !== 'string') continue;
       const t = x.trim();
-      if (t.length >= 3 && !/^(N\/A|-|none|no\.?|na)$/i.test(t)) n++;
+      if (t.length >= 3 && !TRIVIAL.test(t)) n++;
     }
     return n;
   };
@@ -350,7 +355,7 @@ export function classifyPassEvidence(sv, revText, readerToolCalls = 0) {
     checksSubstantive: countSubstantive(sv?.checks),
     evidenceSubstantive: countSubstantive(sv?.evidence),
   };
-  // 报告正文实质度：去掉末尾 JSON 裁决块 + 纯 verdict 标记行后的有效正文
+  // 报告正文实质度：去掉末尾 JSON 裁决块 + 纯 verdict 标记行 / 无信息确认行后的有效正文
   let hasReportBody = false;
   if (typeof revText === 'string' && revText.length > 0) {
     let body = revText;
@@ -364,16 +369,13 @@ export function classifyPassEvidence(sv, revText, readerToolCalls = 0) {
   const reasons = [];
   if (!sv || typeof sv !== 'object') return { classification: 'invalid-protocol', reasons: ['no structured verdict'] };
   if (sv.verdict !== 'PASS') return { classification: 'not-a-pass', reasons: [`verdict=${sv.verdict}`] };
-  const didVerify = (readerToolCalls ?? 0) > 0;
   if (evidence.checksSubstantive === 0 && evidence.evidenceSubstantive === 0 && !hasReportBody) {
     reasons.push('no substantive checks / evidence / report body');
-    if (!didVerify) reasons.push('no read-only tool calls observed');
     return { classification: 'empty-shell', reasons };
   }
   if (evidence.checksSubstantive > 0) reasons.push(`${evidence.checksSubstantive} checks`);
   if (evidence.evidenceSubstantive > 0) reasons.push(`${evidence.evidenceSubstantive} evidence items`);
   if (hasReportBody) reasons.push('report body has substance');
-  if (didVerify) reasons.push(`${readerToolCalls} tool calls`);
   return { classification: 'valid', reasons };
 }
 
@@ -1177,4 +1179,44 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
       + ' | developer execution state: ' + String(devFirst?.state ?? 'UNKNOWN')
       + ' | source change observed after review: ' + (repair?.changed === true ? 'yes' : repair?.changed === false ? 'no' : 'unknown'),
   ].join('\n');
+}
+
+/**
+ * 【NRF-WO-065 P06】summarizeDualUsage — 按角色（Developer / Reviewer）聚合双 Agent 的 Token 消耗。
+ *
+ * 【做什么】把 runDualAgent 的返回值（各阶段任务的 .usage）按"谁执行"归因到两个角色：
+ *   - Developer = 首轮施工(devFirst) + 整改(devSecond，仅当 remediationExecutor='developer')
+ *   - Reviewer  = 独立审核(revResult0) + 复审(recheck) + 接管整改(devSecond，仅当 'reviewer')
+ * 【为什么存在】云端付费成本必须能按角色追踪：Reviewer 可选云端模型，用户要能分辨
+ *   "Dev 花了多少 / Rev 花了多少"。runDualAgent 本身不产生任何额外请求——本函数只做纯聚合。
+ * 【如何实现】纯函数读取各子任务 task.usage（drive 实测挂载；mock/env 未提供时为 0），
+ *   不发起任何模型调用、不写盘、不改账本。
+ * 【与谁关联】gui/server.mjs（/api/dual-agent final 事件）、cli/main.mjs（dual-agent 收尾打印）。
+ * 【不可破坏的约定】零网络、零副作用；usage 缺失一律按 0，绝不伪造数字。
+ * @param {object} r runDualAgent 返回值
+ * @returns {{developer:object, reviewer:object, total:object}} 各含 prompt/completion/total/requests
+ */
+export function summarizeDualUsage(r) {
+  const pick = (t) => {
+    const u = t?.usage || {};
+    return {
+      prompt: Number(u.prompt_tokens ?? 0),
+      completion: Number(u.completion_tokens ?? 0),
+      total: Number(u.total_tokens ?? 0),
+      requests: Number(u.requests ?? 0),
+    };
+  };
+  const add = (a, b) => ({
+    prompt: a.prompt + b.prompt, completion: a.completion + b.completion,
+    total: a.total + b.total, requests: a.requests + b.requests,
+  });
+  const zero = { prompt: 0, completion: 0, total: 0, requests: 0 };
+  const executor = r?.remediationExecutor || 'developer';
+  const devFirst = pick(r?.devFirst);
+  const revAudit = pick(r?.revResult0);
+  const recheck = pick(r?.recheck);
+  const remediation = pick(r?.devSecond);
+  const developer = add(devFirst, executor === 'developer' ? remediation : zero);
+  const reviewer = add(add(revAudit, recheck), executor === 'reviewer' ? remediation : zero);
+  return { developer, reviewer, total: add(developer, reviewer) };
 }

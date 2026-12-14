@@ -190,3 +190,45 @@ test('C06: 反馈只含裁决事实，不含对手私有推理或施工细节', 
   assert.equal(/reasoning|thinking|tool_call|PRIVATE/i.test(fb), false, '反馈不得包含推理或工具记录');
   assert.ok(fb.includes('todo left in src/app.js'), '但必须含真实裁决理由');
 });
+
+// ── C07（NRF-WO-065 P05）Reviewer 接管整改不自动胜：未裁决 → 零结算、星不变 ──
+// 反例来源：若接管整改会自动给 Reviewer 加分（"审计者变施工者即视为胜利"），
+// 最强AI 奖惩规则就被破坏。结构上 runDualAgent 不调用 applyVerdict（revDelta 恒 null），
+// 本测试用真实 runDualAgent + champion 账本把这一不变量钉死。
+test('C07（P05）: Reviewer 接管整改不自动计分——champion 在场时 stars 守恒且零裁决写入', async () => {
+  const { ws, dataDir } = makeEnv('c07');
+  createCompetition({ dataDir, competitionId: 'c07', initialStars: 1000 });
+  const comp = loadCompetition({ dataDir, competitionId: 'c07' });
+  const champion = buildChampion(comp);
+
+  const findings = 'F1: exported value wrong.\n' +
+    '{"verdict":"FINDINGS","findings":[{"id":"F1","severity":"high","file":"src/app.js","reason":"wrong export","evidence":"export wrong","fix":"done"}],"checks":["read src/app.js"]}';
+  const srv = await startMockModel([
+    { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const wrong = 1;\n' } }] },
+    { text: 'DEV report: implemented.' },
+    { text: findings },                                                   // rev 审核 FINDINGS
+    { toolCalls: [{ name: 'edit_file', arguments: { path: 'src/app.js', find: 'wrong', replace: 'done' } }] }, // rev 接管整改
+    { text: 'REMEDIATION-REPORT: fixed. files_changed: src/app.js' },
+  ]);
+  try {
+    const r = await runDualAgent({
+      devGoal: 'implement app.js export done', devCtx: null, revCtx: null,
+      devConfig: { ...cfg(ws), model: model(srv, 'dev-model') },
+      revConfig: { ...cfg(ws), model: model(srv, 'rev-model') },
+      signal: new AbortController().signal,
+      remediateExecutor: 'reviewer',
+      champion,
+    });
+    // 1. 整改确实发生（不是空跑）
+    assert.equal(r.remediationExecutor, 'reviewer');
+    assert.match(fs.readFileSync(path.join(ws, 'src', 'app.js'), 'utf8'), /done/);
+    // 2. revDelta 恒 null —— 接管不等于胜利
+    assert.equal(r.revDelta, null, '接管整改不得产生任何积分增量');
+    // 3. 账本未被写入：星守恒、零裁决
+    const after = loadCompetition({ dataDir, competitionId: 'c07' });
+    assert.equal(after.dev.stars, 1000, 'Developer 星数不得因接管而变');
+    assert.equal(after.rev.stars, 1000, 'Reviewer 不得因接管自动获胜');
+    assert.equal(after.dev.stars + after.rev.stars, after.initialStars * 2, '星守恒');
+    assert.equal(after.verdicts.length, 0, '未裁决不得写入任何裁决记录');
+  } finally { await srv.close(); }
+});

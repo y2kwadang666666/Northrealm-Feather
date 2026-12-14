@@ -29,7 +29,7 @@ import { createHttpGetTool } from '../tools/http.mjs';
 import { loadExtensions } from '../tools/extension.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { runTask, resumeTask } from '../core/loop.mjs';
-import { registerDelegationTool, runDualAgent } from '../core/task.mjs';
+import { registerDelegationTool, runDualAgent, summarizeDualUsage } from '../core/task.mjs';
 import {
   createCompetition, loadCompetition, competitionExists, championIntro, competitionFeedback,
 } from '../core/competition.mjs';
@@ -148,6 +148,11 @@ function loadConfig(cliArgs) {
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
     delegation, workingSet, compaction, allowCommands, persona,
+    // 【NRF-WO-065 P01】透出 models[] 数组：双 Agent 自由模型组合必须按角色从
+    // models[] 精确解析各自端点/provider/apiKey。此前 loadConfig 未导出 models，
+    // 导致 CLI 双 Agent 的 dev/rev 角色解析恒失配、双双回落到活动模型的同一端点
+    // （自由模型组合在 CLI 从未生效）。resolveModelConfig 已返回 models，此处透传即可。
+    models: Array.isArray(mc.models) ? mc.models : [],
     // --inspect：检查/分析/确认类任务，跳过施工写入门禁
     inspect: cliArgs.inspect === true,
   };
@@ -399,10 +404,13 @@ async function cmdRun(cfg, goal, opts, t) {
     // 按名字精确解析各角色模型 → 支持 Dev/Rev 不同端点/不同 provider 的自由组合。
     const dev0 = opts.dualModel || cfg.model;
     const rev0 = opts.revModel || cfg.model;
-    const rawModels = Array.isArray(cfg.models) ? cfg.models : [];
-    const matchModel = (mdl) => rawModels.find((m) => (m.modelId || m.model || '') === mdl || (m.name || '') === mdl) || null;
-    const devResolved = matchModel(dev0);
-    const revResolved = matchModel(rev0);
+    // 【NRF-WO-065 P01 修复】统一走 resolveModelByName（name 优先 + modelId 次之，歧义 Fail-Closed）。
+    // 此前 CLI 自带 matchModel 走 cfg.models，但 loadConfig 未导出 models → 恒失配、双双回落到
+    // 活动端点；且即使取到条目也丢弃了该条目自己的 apiKey。现在：
+    //   - 按角色精确解析各自 baseURL/provider/contextWindow/apiKey（支持本地 Dev + 云端 Rev 等自由组合）；
+    //   - 未命中该条目时才回退全局端点（不静默串到别的模型条目）。
+    const devResolved = resolveModelByName(cfg, dev0);
+    const revResolved = resolveModelByName(cfg, rev0);
     if (!opts.quiet) {
       const dBase = devResolved?.baseURL || cfg.baseURL;
       const rBase = revResolved?.baseURL || cfg.baseURL;
@@ -438,9 +446,11 @@ async function cmdRun(cfg, goal, opts, t) {
       }
     }
 
-    // 【NRF-WO-064 P01】每个角色的模型解析为独立连接信息（支持不同端点/provider）：
-    // 命中配置条目 → 该条目自己的 baseURL/modelId/provider；未命中 → 沿用全局端点 +
-    // 真实 modelId（不静默回退到别的模型条目）。
+    // 【NRF-WO-064 P01 / NRF-WO-065 P01 修复】每个角色的模型解析为独立连接信息：
+    // 命中配置条目 → 用该条目自己的 baseURL/modelId/provider/apiKey（本地 Dev + 云端 Rev 等
+    // 不同端点/不同 provider/不同认证的自由组合）；未命中 → 沿用全局端点 + 真实 modelId。
+    // apiKey 语义：命中条目时用条目自己的 key（即使为空也不回退全局——避免把云端 key 发到
+    // 本地端点）；未命中条目才用全局 key。
     const mkRoleCfg = (mdl, resolved) => ({
       ...buildRunConfig(cfg, workspace),
       model: {
@@ -450,12 +460,21 @@ async function cmdRun(cfg, goal, opts, t) {
         maxOutputTokens: Number(resolved?.maxOutputTokens || cfg.maxOutputTokens),
         provider: resolved?.provider || cfg.provider || 'ollama',
       },
+      apiKey: resolved ? (resolved.apiKey || '') : cfg.apiKey,
       dataDir: cfg.dataDir,
     });
+    // 【NRF-WO-065 P02 修复】整改执行者：'developer'（默认，原 Developer 整改）|
+    // 'reviewer'（用户显式授权 Reviewer 直接整改）。此前 CLI 未接该参数，导致 CLI 无法
+    // 使用授权整改（与 GUI 不一致）。默认值保持旧行为不变。
+    const remediateExecutor = opts.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer';
+    if (!opts.quiet && remediateExecutor === 'reviewer') {
+      process.stdout.write(`\x1b[35m[dual-agent] remediateExecutor=reviewer（用户授权 Reviewer 接管整改）\x1b[0m\n`);
+    }
     const r3Result = await runDualAgent({
       devGoal,
       devConfig: mkRoleCfg(dev0, devResolved),
       revConfig: mkRoleCfg(rev0, revResolved),
+      remediateExecutor,
       signal: ac.signal,
       ...(champion ? { champion } : {}),
     });
@@ -465,6 +484,11 @@ async function cmdRun(cfg, goal, opts, t) {
         process.stdout.write(`\x1b[90m[dual-agent] dev tools=${d.dev.toolCount} maxSteps=${d.dev.maxSteps} | rev tools=${d.rev.toolCount} maxSteps=${d.rev.maxSteps}\x1b[0m\n`);
       }
       process.stdout.write(`\n\x1b[33m[dual-agent] finalReport (${(r3Result.finalReport ?? '').length} chars)\x1b[0m\n`);
+      // 【NRF-WO-065 P06】按角色聚合 Token：云端 Reviewer 的真实成本可追踪（Dev/Rev 分归因）
+      {
+        const u = summarizeDualUsage(r3Result);
+        process.stdout.write(`\x1b[90m[dual-agent] tokens: dev=${u.developer.total} rev=${u.reviewer.total} total=${u.total.total} (reqs dev=${u.developer.requests} rev=${u.reviewer.requests})\x1b[0m\n`);
+      }
       process.stdout.write(`\x1b[90m[dual-agent] stars unchanged (only real verdicts move stars)\x1b[0m\n`);
       if (comp) {
         process.stdout.write(`\x1b[35m[champion] 赛后 ${comp.competitionId}: Developer ${comp.dev.stars} ★ / Reviewer ${comp.rev.stars} ★（裁决后才会变化）\x1b[0m\n`);
@@ -683,7 +707,7 @@ async function main() {
   if (cmd === 'run') {
     const goal = args._.slice(1).join(' ').trim();
     if (!goal) { console.error(t('err.noGoal')); process.exit(2); }
-    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'], champion: !!args.champion, competitionId: args['competition-id'], initialStars: args['initial-stars'] }, t);
+    const task = await cmdRun(cfg, goal, { session: args.session, quiet: !!args.quiet, abortAfterMs: args['abort-after-ms'], dualModel: args['dual-model'], revModel: args['rev-model'], dualAgent: !!args['dual-agent'], remediateExecutor: args['remediate-executor'], champion: !!args.champion, competitionId: args['competition-id'], initialStars: args['initial-stars'] }, t);
     process.exitCode = task.state === TaskState.COMPLETED ? 0 : 1;
   } else if (cmd === 'resume') {
     const id = args._[1];

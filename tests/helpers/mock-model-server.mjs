@@ -39,8 +39,16 @@ export function startMockModel(script, { modelId = 'mock-dev' } = {}) {
       let parsed = {};
       try { parsed = JSON.parse(body); } catch {}
       const i = index++;
-      requests.push({ index: i, body: parsed });
-      const step = typeof script[i] === 'function' ? script[i](i, parsed) : script[i];
+      // headers 记录：用于验证角色级 apiKey 是否真正到达对应端点（NRF-WO-065 P01）。
+      // 只记录 Authorization 头，不落盘、不入日志、不参与断言以外的输出。
+      requests.push({ index: i, body: parsed, headers: req.headers });
+      // 支持三种脚本形态（NRF-WO-065 增补整函数形态，供浏览器/多任务按内容动态响应）：
+      //   - script 本身是函数 (i, body) => step        → 全程动态响应（按 messages 内容分支）
+      //   - script[i] 是函数 (i, body) => step          → 单步动态
+      //   - script[i] 是对象                             → 预置固定响应
+      const step = typeof script === 'function'
+        ? script(i, parsed)
+        : (typeof script[i] === 'function' ? script[i](i, parsed) : script[i]);
       const s = step ?? { text: '' };
 
       // delayMs：延迟响应，用于制造"任务仍在运行"的窗口（测中断/插话真实链路）。

@@ -274,6 +274,14 @@ export async function chatStream({
   const timeoutCtrl = new AbortController();
   const timeoutId = setTimeout(() => timeoutCtrl.abort(new Error('TIMEOUT')), timeoutMs);
   const onExternalAbort = () => timeoutCtrl.abort(new Error('CANCELLED'));
+  // 【NRF-WO-065 P02 修复】取消前置检查：若外部 signal 在监听器注册前就已 abort
+  // （取消发生在节流等待 / 重试退避 / 请求建立窗口），addEventListener 不会再收到
+  // 已派发完毕的 abort 事件 → timeoutCtrl 永不 abort → 请求照发并跑完整个推理，
+  // 用户的"停止"被吞掉（实测整改中途取消延迟 6s 才停）。此处 Fail-Closed：已取消即不发起。
+  if (signal?.aborted) {
+    clearTimeout(timeoutId);
+    throw new FeatherError(ErrorCode.CANCELLED, '请求被取消');
+  }
   signal?.addEventListener('abort', onExternalAbort, { once: true });
 
   const started = performance.now();

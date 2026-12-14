@@ -150,20 +150,38 @@ export function listConfiguredModels(cfg) {
  * 已配置模型（可能不同端点/不同 provider）。旧路径 `resolveModelConfig({cliName})` 仍取
  * 全局 active 的 baseURL/model，会让"Dev 用端点 A + Rev 用端点 B"串到全局 active（P01 缺口）。
  * 本函数按 name 精确取 models[] 条目，返回该模型**自己**的完整连接信息，不串味。
- * 【匹配规则】name 精确匹配（区分大小写）。匹配失败返回 null（Fail-Closed，不静默回退
- * 全局 active——调用方自行决定是否用 active 兜底并明确告知用户）。
- * 【与谁关联】被 gui/server.mjs（/api/dual-agent 的 mkCfg）与 cli/main.mjs（--dual-agent 路径）
- * 复用；与 /api/champion/arbitrate 的裁决模型身份解析逻辑一致。
+ * 【匹配规则】按 selector 解析 models[] 条目：
+ *   1. name 精确匹配（区分大小写）优先 —— GUI 模型下拉框传的是 name，保证既有行为不变。
+ *   2. name 未命中时，按 modelId（或 model）精确匹配 —— CLI --dual-model/--rev-model 允许
+ *      传真实 modelId（如 "qwen3.5:9b"），与 name 同等可用。
+ *   3. 命中多个（同名 name 或同 modelId 的多端点条目）视为歧义 → 返回 null（Fail-Closed，
+ *      绝不静默取第一个）——对应 P01 要求"是否存在同名模型导致的错误选择"。
+ * 匹配失败返回 null（不静默回退全局 active，调用方自行决定兜底语义）。
+ * 【与谁关联】被 gui/server.mjs（/api/dual-agent 的 mkCfg/checkRole）与 cli/main.mjs
+ * （--dual-agent 路径）复用；与 /api/champion/arbitrate 的裁决模型身份解析逻辑一致。
  * 【不可破坏的约定】
  * - 纯解析，不发任何网络请求；不读密钥进日志。
- * - 匹配失败返回 null（不伪造、不回退），由调用方决定兜底语义。
+ * - 匹配失败或歧义返回 null（不伪造、不回退），由调用方决定兜底语义。
+ * - name 优先保证 GUI 传 name 时永不串到同 modelId 的其他条目。
  * @param {object} cfg - 解析后的 config（含 models[]）
- * @param {string} name - 配置条目名（models[].name）
- * @returns {object|null} 完整模型条目；未匹配到返回 null
+ * @param {string} selector - 配置条目名（models[].name）或真实 modelId
+ * @returns {object|null} 完整模型条目；未匹配到或歧义返回 null
  */
-export function resolveModelByName(cfg, name) {
-  if (!name || !Array.isArray(cfg?.models)) return null;
-  const m = cfg.models.find((x) => (x?.name || '') === name);
+export function resolveModelByName(cfg, selector) {
+  if (!selector || !Array.isArray(cfg?.models)) return null;
+  const key = String(selector);
+  const models = cfg.models;
+  // 1) name 精确优先
+  const byName = models.filter((x) => (x?.name || '') === key);
+  let m = null;
+  if (byName.length === 1) m = byName[0];
+  else if (byName.length > 1) return null; // 同名条目 → 歧义，Fail-Closed
+  // 2) name 未命中 → modelId / model 精确次之
+  if (!m) {
+    const byId = models.filter((x) => (x?.modelId || x?.model || '') === key);
+    if (byId.length === 1) m = byId[0];
+    else if (byId.length > 1) return null; // 同 modelId 多端点 → 歧义，Fail-Closed
+  }
   if (!m) return null;
   return {
     name: m.name || 'unnamed',

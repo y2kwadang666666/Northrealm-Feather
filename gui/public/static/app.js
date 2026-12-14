@@ -3298,6 +3298,8 @@ async function runChampionTask(message) {
         competitionId: champion.competitionId,
         initialStars: champion.initialStars,
         conversationId: currentSessionId || '',
+        // 【NRF-WO-065 P04】显式带会话 id：任务文本写入该会话事件流，刷新后可恢复
+        sessionId: currentSessionId || undefined,
         // 【NRF-WO-064 P02】授权 Reviewer 直接整改（角色转换）
         remediateExecutor: champion.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer',
       }),
