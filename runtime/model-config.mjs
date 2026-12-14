@@ -199,6 +199,109 @@ export function resolveModelByName(cfg, selector) {
 }
 
 /**
+ * 【NRF-WO-066 P02】模型能力档案（Model Capability Profile）——纯函数，不联网、不建库、不伪造。
+ *
+ * 【做什么】把每个已配置模型整理成一份轻量"能力档案"，字段：
+ *   - name / modelId / baseURL / provider / location / contextWindow
+ *   - paramTotalB（总参数量，单位 B）/ paramActiveB（激活参数量，MoE 适用）
+ *   - modelType（'dense' | 'moe' | 'unknown'）
+ *   - available（当前是否能调用：探测端点返回的可用 id 里是否含本模型；探测不到记 unknown）
+ * 【为什么存在】本地优先自适应调度（P03）需要一个可排序的"模型能力"信号。参数量用于
+ *   模型能力的**初步排序**（大参通常强于小参），**不代表编码能力绝对排名**——这点在
+ *   调度函数里只作为 tie-breaker，不作为唯一依据。
+ * 【如何实现】优先读 config 条目上**显式声明**的元数据（paramTotalB/paramActiveB/modelType/
+ *   location）；未声明时从 modelId / name 的常见命名启发式推导（如 "9b"→9、"27b"→27、
+ *   "MoE"/"-moe"→moe、localhost/127.0.0.1→local）。无法确定的一律标 'unknown' / 0，
+ *   绝不编造数字（与"无法获取标 unknown、不得伪造"边界一致）。
+ * 【与谁关联】被 core/task.mjs 的 planTaskAssignment（P03）用于"按能力选模型"；
+ *   GUI/CLI 的计划入口展示该档案。与 listConfiguredModels 互补（后者给连接信息，本函数给能力信号）。
+ * 【不可破坏的约定】
+ * - 纯函数：不读密钥、不发网络请求、不写盘；available 由调用方传入的探测结果决定，本函数不联网。
+ * - MoE 的总参数量与激活参数量**分别**记录，绝不把激活参数量当成总参数量。
+ * - 参数量缺失/无法解析 → 0 且 paramKnown:false，调度方必须按 unknown 处理，不当作 0 参弱模型。
+ * @param {object} cfg 解析后的 config（含 models[]）
+ * @param {object} [probe] 可选探测结果 { [baseURL]: { ok:boolean, ids:string[] } }（来自 probeModels）
+ * @returns {Array<object>} 每个模型一条档案
+ */
+export function buildModelCapabilityProfile(cfg, probe = {}) {
+  const models = Array.isArray(cfg?.models) ? cfg.models : [];
+  return models.map((m) => {
+    const modelId = m?.modelId || m?.model || '';
+    const name = m?.name || 'unnamed';
+    const baseURL = m?.baseURL || '';
+    const idLower = `${modelId} ${name}`.toLowerCase();
+
+    // 模型类型：显式声明优先；否则名字含 moe → moe；否则 dense（Dense 是默认大类）
+    let modelType = String(m?.modelType || '').toLowerCase();
+    if (!modelType) modelType = /moe/.test(idLower) ? 'moe' : 'dense';
+
+    // 总参数量（B）：显式声明优先；否则从 "9b"/"27b"/"1.7b" 等命名启发式
+    const paramTotalB = parseParamCount(m?.paramTotalB, idLower);
+    // 激活参数量（B，MoE 适用）：显式声明优先；非 MoE 无激活概念 → 0/unknown
+    const paramActiveB = (modelType === 'moe') ? parseParamCount(m?.paramActiveB, idLower) : (Number(m?.paramActiveB) || 0);
+
+    // 运行位置：显式声明优先；否则按端点判定 local / cloud / unknown（不臆断）
+    let location = String(m?.location || '').toLowerCase();
+    if (!location) location = baseLocation(baseURL);
+
+    // 可用状态：调用方传入的探测结果里，该端点的可用 id 是否含本 modelId
+    let available = 'unknown';
+    const pr = probe?.[baseURL];
+    if (pr && typeof pr.ok === 'boolean') {
+      available = pr.ok ? (Array.isArray(pr.ids) && modelId ? (pr.ids.includes(modelId) ? 'available' : 'unlisted') : 'available') : 'unreachable';
+    }
+
+    return {
+      name,
+      modelId,
+      baseURL,
+      provider: m?.provider || 'openai',
+      location,
+      contextWindow: Number(m?.contextWindow || 0),
+      paramTotalB,
+      paramActiveB,
+      paramKnown: paramTotalB > 0,
+      modelType,
+      available,
+    };
+  });
+}
+
+/**
+ * 从模型标识/名字里启发式解析参数量（单位 B）。"9b"→9、"1.7b"→1.7、"27b"→27。
+ * 无法解析返回 0（调用方据此判 unknown，不伪造）。显式传入的数值优先。
+ */
+function parseParamCount(explicit, idLower) {
+  if (explicit !== undefined && explicit !== null && explicit !== '') return Number(explicit) || 0;
+  const mm = String(idLower).match(/(\d+(?:\.\d+)?)\s*b\b/);
+  return mm ? Number(mm[1]) : 0;
+}
+
+/** 已知公共云 provider 域名（用于把"非本机 + 已知云域名"识别为 cloud，而非 unknown）。 */
+const CLOUD_HOST_HINTS = [
+  'openai.com', 'azure.com', 'azure.net', 'anthropic.com', 'bedrock', 'aws',
+  'googleapis.com', 'vertexai', 'gemini', 'mistral', 'huggingface', 'cohere',
+  'dashscope', 'bailian', 'volcengine', 'aliyuncs.com', 'tencentcloud',
+];
+
+/**
+ * 判断端点位置：'local'（本机）/ 'cloud'（已知公共云域名）/ 'unknown'（无法确定）。
+ * 先剥离端口再比较主机；本机与已知云域名之外的（私有 IP、内网域名等）一律 unknown，不臆断。
+ */
+function baseLocation(baseURL) {
+  const host = (String(baseURL || '').replace(/^https?:\/\//, '').split('/')[0] || '').toLowerCase();
+  const bare = host.split(':')[0]; // 去掉 :port
+  if (bare === 'localhost' || bare === '127.0.0.1' || bare === '0.0.0.0' || bare === '::1') return 'local';
+  if (CLOUD_HOST_HINTS.some((h) => host.includes(h))) return 'cloud';
+  return 'unknown';
+}
+
+/** baseURL 是否指向本机（localhost / 127.0.0.1 / 0.0.0.0 / ::1）。 */
+function isLocalBase(baseURL) {
+  return baseLocation(baseURL) === 'local';
+}
+
+/**
  * 统一的模型配置解析。
  * @param {object} [opts]
  * @param {string} [opts.cliBase] 命令行传入的 base（最高优先级）

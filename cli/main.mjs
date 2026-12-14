@@ -35,7 +35,8 @@ import {
 } from '../core/competition.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
-import { resolveModelConfig, resolveModelByName } from '../runtime/model-config.mjs';
+import { resolveModelConfig, resolveModelByName, buildModelCapabilityProfile } from '../runtime/model-config.mjs';
+import { planTaskAssignment, decideReviewRisk } from '../core/adaptive.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
@@ -631,6 +632,57 @@ function cmdLog(cfg, sessionId, tail, t) {
   })}${recovered}\n`);
 }
 
+/**
+ * 【NRF-WO-066 P03】cmdPlan —— 本地优先自适应规划（只读，不产生模型调用）。
+ * 【做什么】打印：① 各模型能力档案（参数量/类型/位置/可用）② 任务难度区/风险 ③ 建议主模型与
+ *   是否建议升级云端 ④ 是否建议独立审核。纯展示，不改动任何状态、不调用任何模型。
+ * 【为什么】工作令要求"展示运行结果和选择原因即可，不堆砌开关"；本命令把 P03 的
+ *   planTaskAssignment / decideReviewRisk 决策可视化，让用户看见"为什么选这个模型"。
+ * 【与谁关联】复用 runtime/model-config 的 buildModelCapabilityProfile + probeModels（探测可用），
+ *   core/adaptive 的 planTaskAssignment/decideReviewRisk。
+ * 【不可破坏的约定】只读；探测用短超时且不因不可达而报错（可用状态如实标 unknown/unreachable）。
+ */
+async function cmdPlan(cfg, goal, opts, t) {
+  const { probeModels } = await import('../runtime/model-config.mjs');
+  const models = Array.isArray(cfg.models) ? cfg.models : [];
+
+  // 探测各端点可用性（短超时，失败不致命）
+  const probe = {};
+  const bases = [...new Set(models.map((m) => m.baseURL).filter(Boolean))];
+  await Promise.all(bases.map(async (b) => {
+    try { probe[b] = await probeModels(b, 3000); } catch { probe[b] = { ok: false, ids: [], error: 'probe error' }; }
+  }));
+
+  const profiles = buildModelCapabilityProfile({ models }, probe);
+
+  process.stdout.write('── 模型能力档案 ──\n');
+  if (profiles.length === 0) process.stdout.write('（未配置任何模型）\n');
+  for (const p of profiles) {
+    const paramTxt = p.paramKnown ? `${p.paramTotalB}B${p.modelType === 'moe' && p.paramActiveB ? ` (active ${p.paramActiveB}B)` : ''}` : 'unknown';
+    process.stdout.write(
+      `  ${p.name} [${p.location}/${p.modelType}] ${p.modelId}  参数=${paramTxt}  上下文=${p.contextWindow || '—'}  可用=${p.available}\n`,
+    );
+  }
+
+  const hints = {};
+  if (opts.risk && ['low', 'med', 'high'].includes(opts.risk)) hints.risk = opts.risk;
+  if (opts.difficulty && ['easy', 'hard'].includes(opts.difficulty)) hints.difficulty = opts.difficulty;
+  if (Number.isFinite(opts.fileCount) && opts.fileCount > 0) hints.fileCount = opts.fileCount;
+
+  const plan = planTaskAssignment({ goal, profiles, hints });
+  const review = decideReviewRisk({ zone: plan.zone, risk: plan.risk, strongModelAvailable: !!plan.cloudName });
+
+  process.stdout.write('\n── 任务规划（本地优先）──\n');
+  process.stdout.write(`  难度区: ${plan.zone}    风险: ${plan.risk}\n`);
+  process.stdout.write(`  建议主模型: ${plan.primaryName ?? '（无可用模型）'}${plan.primaryModelId ? ` (${plan.primaryModelId})` : ''}\n`);
+  process.stdout.write(`  是否建议升级云端: ${plan.upgradeToCloud ? `是 → ${plan.cloudName}` : '否'}\n`);
+  process.stdout.write(`  是否建议独立审核: ${review.needsReview ? `是${review.useStrongerModel ? '（建议更强模型复核）' : ''}` : '否'}\n`);
+  process.stdout.write('\n── 选择原因 ──\n');
+  for (const r of plan.reasons) process.stdout.write(`  · ${r}\n`);
+  if (review.needsReview) process.stdout.write(`  · ${review.reason}\n`);
+  process.stdout.write('\n（以上为本地优先建议，未调用任何模型；实际施工仍由你确认后的命令执行）\n');
+}
+
 async function cmdDoctor(cfg, t) {
   process.stdout.write(`${t('doctor.home', { path: cfg.home, source: cfg.homeSource })}\n`);
   process.stdout.write(`${t('doctor.config', {
@@ -724,6 +776,13 @@ async function main() {
     cmdLog(cfg, id, args.tail ? Number(args.tail) : undefined, t);
   } else if (cmd === 'doctor') {
     await cmdDoctor(cfg, t);
+  } else if (cmd === 'plan') {
+    // 【NRF-WO-066 P03】本地优先自适应规划：只读，不强制要求模型，不产生任何模型调用。
+    // 用法：feather plan "<goal>" [--risk low|med|high] [--difficulty easy|hard]
+    // 输出：模型能力档案 + 任务难度/风险 + 建议模型与原因 + 是否建议独立审核。
+    const goal = args._.slice(1).join(' ').trim();
+    if (!goal) { console.error('feather plan "<goal>"'); process.exit(2); }
+    await cmdPlan(cfg, goal, { risk: args.risk, difficulty: args.difficulty, fileCount: args['file-count'] ? Number(args['file-count']) : undefined }, t);
   } else {
     console.error(t('err.unknownCmd', { cmd }));
     process.exit(2);

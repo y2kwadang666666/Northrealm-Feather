@@ -37,7 +37,8 @@ import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
-import { resolveModelConfig, listConfiguredModels, resolveModelByName } from '../runtime/model-config.mjs';
+import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
+import { planTaskAssignment, decideReviewRisk, buildRunCostRecord } from '../core/adaptive.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
 import { createSessionStore } from '../storage/session.mjs';
@@ -429,6 +430,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ── /api/plan: 本地优先自适应规划（POST，只读，不产生模型调用） ──────────
+    // 【NRF-WO-066 P03】接受 { goal, risk?, difficulty?, fileCount? } → 返回模型能力档案 +
+    // 任务难度/风险 + 建议主模型与原因 + 是否建议独立审核。纯决策展示，不改动状态、不调用模型。
+    // 与 /api/dual-agent 独立：本端点只"出建议"，真正施工仍由用户确认后走 dual-agent。
+    if (pathname === '/api/plan' && req.method === 'POST') {
+      const body = await readBody(req);
+      const goal = body.goal || body.message || '';
+      if (!goal) { json(res, 400, { error: 'goal required' }); return; }
+      const hints = {};
+      if (['low', 'med', 'high'].includes(body.risk)) hints.risk = body.risk;
+      if (['easy', 'hard'].includes(body.difficulty)) hints.difficulty = body.difficulty;
+      if (Number.isFinite(Number(body.fileCount)) && Number(body.fileCount) > 0) hints.fileCount = Number(body.fileCount);
+
+      // 探测各端点可用性（短超时，失败不致命）
+      const models = Array.isArray(config.models) ? config.models : [];
+      const probe = {};
+      const bases = [...new Set(models.map((m) => m.baseURL).filter(Boolean))];
+      await Promise.all(bases.map(async (b) => {
+        try { probe[b] = await probeModels(b, 3000); } catch { probe[b] = { ok: false, ids: [], error: 'probe error' }; }
+      }));
+
+      const profiles = buildModelCapabilityProfile({ models }, probe);
+      const plan = planTaskAssignment({ goal, profiles, hints });
+      const review = decideReviewRisk({ zone: plan.zone, risk: plan.risk, strongModelAvailable: !!plan.cloudName });
+      json(res, 200, { ok: true, profiles, plan, review });
+      return;
+    }
+
     // ── /api/dual-agent: 双 Agent 编排端点（POST） ──────────────────────
     // 接受 { goal, devModel?, revModel?, champion? } → SSE 推送事件流
     // champion: true 时按比赛注入游戏介绍与真实星数（不注入则按普通双 Agent 运行）
@@ -482,6 +511,13 @@ const server = http.createServer(async (req, res) => {
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
       sseSend(res, 'started', { goal, devModel, revModel, champion: useChampion, competitionId });
       try {
+        // 【NRF-WO-066 P06】端点是否本机（localhost/127.0.0.1/0.0.0.0/::1），用于本地/云端成本归因。
+        // 纯字符串判断，不联网；剥离端口后比较。
+        const isLocalEndpoint = (baseURL) => {
+          const host = (String(baseURL || '').replace(/^https?:\/\//, '').split('/')[0] || '').toLowerCase();
+          const bare = host.split(':')[0];
+          return bare === 'localhost' || bare === '127.0.0.1' || bare === '0.0.0.0' || bare === '::1';
+        };
         // 【NRF-WO-064 P01 自由模型组合】mkCfg 按名字精确解析该角色选定的模型：
         // 命中 models[] 配置条目 → 用该模型**自己**的 baseURL/modelId/provider（支持 Dev 用
         // 端点 A + Rev 用端点 B 的不同组合）；未命中 → mdl 已是真实 modelId，沿用全局
@@ -559,6 +595,14 @@ const server = http.createServer(async (req, res) => {
           remediationExecutor: r.remediationExecutor,   // 【NRF-WO-064 P02/P04】整改执行者
           emptyShellPass: r.emptyShellPass === true,    // 【NRF-WO-064 P05】空壳 PASS 是否被降级
           usage: summarizeDualUsage(r),  // 【NRF-WO-065 P06】按角色聚合 Token（Dev/Rev 分归因）
+          // 【NRF-WO-066 P06】本地/云端 + 规划/施工/审核/整改 成本记录：
+          // devIsLocal/reviewerIsLocal 依据各角色端点是否本机（resolveModelByName 的 baseURL 判定）。
+          // 缺省按本地（灵羽本地优先）；绝不把未告知的模型当云端计费。
+          costRecord: buildRunCostRecord(r, {
+            devIsLocal: isLocalEndpoint(mkCfg(devModel).model?.baseURL),
+            reviewerIsLocal: isLocalEndpoint(mkCfg(revModel).model?.baseURL),
+            remediationExecutor: r.remediationExecutor,
+          }),
           revDelta: r.revDelta,          // 恒为 null：积分只由真实裁决改变
           _diag: r._diag || null,
           protocol: r.protocol || '3.31-v3',
