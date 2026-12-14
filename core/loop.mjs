@@ -35,6 +35,9 @@ import { chatStreamWithRetry, toOpenAITools, isRetryableCode } from '../models/g
 import { getHealthMonitor, ModelServiceState } from '../runtime/model-health.mjs';
 import { loadControllerFor, isKnownOllama, detectBackendProfile, loadExperience, experienceKey } from '../runtime/load-control.mjs';
 import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
+// 【NRF-WO-078 P01】usage 状态常量：严格区分 pending/failed/unavailable/measured，
+// 不再把"请求未发出"的零值伪标为 measured。见 core/usage.mjs 契约。
+import { emptyUsage, UsageStatus } from './usage.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -833,7 +836,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 防止纠偏本身成为无限循环的新来源。
   const maxTaskNudges = config.maxTaskNudges ?? 2;
   let taskNudges = 0;
-  const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' };
+  // 【NRF-WO-078 P01 修复】初始状态 pending（请求尚未发出），不再伪标 measured。
+  // 只有收到真实 usage 才在下方标 measured；Provider 未返回 usage 标 unavailable；
+  // 失败/取消路径保持 pending（见 catch 分支），严格区分四种状态。
+  const usageTotal = emptyUsage();
  // 把累计 usage 挂到 task（引用绑定），子任务完成后父任务可读取
  // 并累加，使"子任务 token 计入整个任务总成本"（/G25）。
   task.usage = usageTotal;
@@ -1219,8 +1225,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 推理 token（后端若提供 completion_tokens_details.reasoning_tokens 或 usage.reasoning_tokens）
         const reasoningTok = u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
         if (Number.isFinite(reasoningTok)) usageTotal.reasoning_tokens = (usageTotal.reasoning_tokens ?? 0) + reasoningTok;
+        // 【NRF-WO-078 P01】收到真实 usage → 状态从 pending 升级为 measured。
+        usageTotal.source = 'measured';
+        usageTotal.status = UsageStatus.MEASURED;
       } else {
+        // Provider 未返回 usage：请求成功但未测量，不能标 measured。
         usageTotal.source = 'unavailable';
+        usageTotal.status = UsageStatus.UNAVAILABLE;
       }
 
       emit('model.done', {
@@ -2132,10 +2143,11 @@ export async function resumeTask({ session, task, registry, config, signal, onEv
       tool: first?.name,
       danglingCalls: dangling,
     });
-    // 拒绝续作也是终态：必须挂上 metrics（此路径未执行任何步骤，用量为零）。
+    // 拒绝续作也是终态：必须挂上 metrics（此路径未执行任何步骤，没有发起模型请求）。
+    // 【NRF-WO-078 P01】未发请求不能标 measured → 用 emptyUsage()（status=pending）。
     attachTaskMetrics(
       task,
-      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, requests: 0, source: 'measured' },
+      emptyUsage(),
       { calls: 0, failures: 0, unknown: 0, writes: 0 },
       performance.now(),
     );

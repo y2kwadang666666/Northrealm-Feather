@@ -1231,18 +1231,31 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
 export function summarizeDualUsage(r) {
   const pick = (t) => {
     const u = t?.usage || {};
+    // 【NRF-WO-078 P01】保留旧字段（prompt/completion/total/requests）兼容现有消费者，
+    // 附 source/status 严格区分 measured/unavailable/pending（不把零值伪标 measured）。
+    const measured = u.source === 'measured' && Number(u.total_tokens) > 0;
     return {
       prompt: Number(u.prompt_tokens ?? 0),
       completion: Number(u.completion_tokens ?? 0),
       total: Number(u.total_tokens ?? 0),
       requests: Number(u.requests ?? 0),
+      source: measured ? 'measured' : 'unavailable',
+      status: measured ? 'measured' : (Number(u.requests) > 0 ? 'unavailable' : 'pending'),
     };
   };
-  const add = (a, b) => ({
-    prompt: a.prompt + b.prompt, completion: a.completion + b.completion,
-    total: a.total + b.total, requests: a.requests + b.requests,
-  });
-  const zero = { prompt: 0, completion: 0, total: 0, requests: 0 };
+  // 【NRF-WO-078 P01】add 合并时保留 source/status：任一来源 measured 则结果 measured；
+  // 否则有请求但无测量 → unavailable；完全无请求 → pending。
+  const add = (a, b) => {
+    const anyMeasured = a.source === 'measured' || b.source === 'measured';
+    const anyRequests = (a.requests || 0) + (b.requests || 0) > 0;
+    return {
+      prompt: a.prompt + b.prompt, completion: a.completion + b.completion,
+      total: a.total + b.total, requests: a.requests + b.requests,
+      source: anyMeasured ? 'measured' : 'unavailable',
+      status: anyMeasured ? 'measured' : (anyRequests ? 'unavailable' : 'pending'),
+    };
+  };
+  const zero = { prompt: 0, completion: 0, total: 0, requests: 0, source: 'unavailable', status: 'pending' };
   const executor = r?.remediationExecutor || 'developer';
   const devFirst = pick(r?.devFirst);
   const revAudit = pick(r?.revResult0);

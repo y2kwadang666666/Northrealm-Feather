@@ -21,6 +21,7 @@ import { runTask } from './loop.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
+import { mergeUsage } from './usage.mjs';
 
 /** 允许的裁决结论 */
 export const ARBITER_VERDICTS = Object.freeze([
@@ -216,7 +217,11 @@ export async function runArbitration({
         evidence: parsed2.evidence,
         raw: raw2,
         sessionId: session.id,
-        usage: task2?.usage ?? null,
+        // 【NRF-WO-078 P01 修复】累计首次+重试的真实请求，不只取最后一次。
+        // WO-077 边界：格式纠正重试成功时只返回 task2.usage，首次请求 Token 被丢弃 →
+        // 仲裁成本少计。mergeUsage 逐字段累加（prompt/completion/total/requests），
+        // source=measured 只在确有测量时成立；不改变 verdict/结算语义。
+        usage: mergeUsage(task?.usage, task2?.usage),
         parsed: true,
       };
     }
