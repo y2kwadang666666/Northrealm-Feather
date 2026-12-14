@@ -1,6 +1,8 @@
 # 忽略规则
 node_modules/
 *.log
+# 工作令期间的本地备份（保留在磁盘，不进入仓库与发行包）
+*.bak-wo*
 .feather/
 sessions/
 artifacts/
