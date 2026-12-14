@@ -35,7 +35,7 @@ import {
 } from '../core/competition.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
-import { resolveModelConfig } from '../runtime/model-config.mjs';
+import { resolveModelConfig, resolveModelByName } from '../runtime/model-config.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
@@ -394,11 +394,19 @@ async function cmdRun(cfg, goal, opts, t) {
   process.on('SIGINT', onSigint);
   if (opts.dualAgent) {
     const devGoal = goal;
-    // 模型角色由用户指定；未指定时回退到当前活动模型（不硬编码任何模型名）
+    // 【NRF-WO-064 P01 自由模型组合】模型角色由用户指定（--dual-model / --rev-model 传
+    // 配置条目名或真实 modelId）；未指定时回退到当前活动模型（不硬编码任何模型名）。
+    // 按名字精确解析各角色模型 → 支持 Dev/Rev 不同端点/不同 provider 的自由组合。
     const dev0 = opts.dualModel || cfg.model;
     const rev0 = opts.revModel || cfg.model;
+    const rawModels = Array.isArray(cfg.models) ? cfg.models : [];
+    const matchModel = (mdl) => rawModels.find((m) => (m.modelId || m.model || '') === mdl || (m.name || '') === mdl) || null;
+    const devResolved = matchModel(dev0);
+    const revResolved = matchModel(rev0);
     if (!opts.quiet) {
-      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${dev0} rev=${rev0}\x1b[0m\n`);
+      const dBase = devResolved?.baseURL || cfg.baseURL;
+      const rBase = revResolved?.baseURL || cfg.baseURL;
+      process.stdout.write(`\n\x1b[35m[dual-agent] dev=${dev0} (${dBase})  rev=${rev0} (${rBase})\x1b[0m\n`);
     }
 
     // 最强AI 竞赛注入（--champion）：创建/加载比赛，注入游戏介绍与真实星数
@@ -430,18 +438,24 @@ async function cmdRun(cfg, goal, opts, t) {
       }
     }
 
+    // 【NRF-WO-064 P01】每个角色的模型解析为独立连接信息（支持不同端点/provider）：
+    // 命中配置条目 → 该条目自己的 baseURL/modelId/provider；未命中 → 沿用全局端点 +
+    // 真实 modelId（不静默回退到别的模型条目）。
+    const mkRoleCfg = (mdl, resolved) => ({
+      ...buildRunConfig(cfg, workspace),
+      model: {
+        baseURL: resolved?.baseURL || cfg.baseURL,
+        model: resolved?.modelId || resolved?.model || mdl,
+        contextWindow: Number(resolved?.contextWindow || cfg.contextWindow),
+        maxOutputTokens: Number(resolved?.maxOutputTokens || cfg.maxOutputTokens),
+        provider: resolved?.provider || cfg.provider || 'ollama',
+      },
+      dataDir: cfg.dataDir,
+    });
     const r3Result = await runDualAgent({
       devGoal,
-      devConfig: {
-        ...buildRunConfig(cfg, workspace),
-        model: { baseURL: cfg.baseURL, model: dev0, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
-        dataDir: cfg.dataDir,
-      },
-      revConfig: {
-        ...buildRunConfig(cfg, workspace),
-        model: { baseURL: cfg.baseURL, model: rev0, contextWindow: cfg.contextWindow, maxOutputTokens: cfg.maxOutputTokens, provider: cfg.provider || 'ollama' },
-        dataDir: cfg.dataDir,
-      },
+      devConfig: mkRoleCfg(dev0, devResolved),
+      revConfig: mkRoleCfg(rev0, revResolved),
       signal: ac.signal,
       ...(champion ? { champion } : {}),
     });

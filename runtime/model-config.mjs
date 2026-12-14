@@ -144,6 +144,43 @@ export function listConfiguredModels(cfg) {
 }
 
 /**
+ * 【做什么】按名字精确解析单个已配置模型的完整连接信息（baseURL/modelId/apiKey/provider/
+ * contextWindow/maxOutputTokens/reasoningEffort）。
+ * 【为什么存在】双 Agent 自由模型组合（NRF-WO-064 P01）：Developer 与 Reviewer 各选不同
+ * 已配置模型（可能不同端点/不同 provider）。旧路径 `resolveModelConfig({cliName})` 仍取
+ * 全局 active 的 baseURL/model，会让"Dev 用端点 A + Rev 用端点 B"串到全局 active（P01 缺口）。
+ * 本函数按 name 精确取 models[] 条目，返回该模型**自己**的完整连接信息，不串味。
+ * 【匹配规则】name 精确匹配（区分大小写）。匹配失败返回 null（Fail-Closed，不静默回退
+ * 全局 active——调用方自行决定是否用 active 兜底并明确告知用户）。
+ * 【与谁关联】被 gui/server.mjs（/api/dual-agent 的 mkCfg）与 cli/main.mjs（--dual-agent 路径）
+ * 复用；与 /api/champion/arbitrate 的裁决模型身份解析逻辑一致。
+ * 【不可破坏的约定】
+ * - 纯解析，不发任何网络请求；不读密钥进日志。
+ * - 匹配失败返回 null（不伪造、不回退），由调用方决定兜底语义。
+ * @param {object} cfg - 解析后的 config（含 models[]）
+ * @param {string} name - 配置条目名（models[].name）
+ * @returns {object|null} 完整模型条目；未匹配到返回 null
+ */
+export function resolveModelByName(cfg, name) {
+  if (!name || !Array.isArray(cfg?.models)) return null;
+  const m = cfg.models.find((x) => (x?.name || '') === name);
+  if (!m) return null;
+  return {
+    name: m.name || 'unnamed',
+    baseURL: m.baseURL || '',
+    modelId: m.modelId || m.model || '',
+    apiKey: decryptApiKey(m.apiKey || '', cfg.workspace || ''),
+    contextWindow: Number(m.contextWindow || 32768),
+    maxOutputTokens: Number(m.maxOutputTokens || 4096),
+    temperature: Number(m.temperature ?? 0),
+    timeoutMs: Number(m.timeoutMs || 120000),
+    provider: m.provider || 'openai',
+    capabilities: m.capabilities || {},
+    reasoningEffort: m.reasoningEffort || '',
+  };
+}
+
+/**
  * 统一的模型配置解析。
  * @param {object} [opts]
  * @param {string} [opts.cliBase] 命令行传入的 base（最高优先级）

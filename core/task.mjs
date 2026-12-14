@@ -306,6 +306,78 @@ export function parseStructuredVerdict(revText, taskState = null) {
 }
 
 /**
+ * 【NRF-WO-064 P05 空壳 PASS 最小生产治理】
+ * classifyPassEvidence — 判断一个结构合法的 PASS 是否有"用户可核查的审核依据"。
+ *
+ * 【为什么存在】WO-063 P03 发现：`{"verdict":"PASS","findings":[],"checks":[]}` 结构完全
+ * 合法，parseStructuredVerdict 判为有效 PASS，但审核证据可能完全缺失（"空壳 PASS"）。
+ * 结构合法 ≠ 审核充分。本函数把 WO-063 实验侧判定（6 反例 12/12 全绿）移植到生产。
+ *
+ * 【最小策略（不自动重审/不自动加请求/不建语义裁判）】
+ * 综合三个确定性信号判断"是否给出了用户可核查的审核依据"：
+ *   1. 结构化事实：checks / evidence 数组是否含实质条目（非空/非占位符）。
+ *   2. 报告正文：human-readable 部分是否有实质内容（非空、非仅 verdict 行）。
+ *   3. 已执行的验证行为：Reviewer 是否真的调用过只读工具（read_file/verify_syntax 等）。
+ * 三者都空 → 空壳 PASS → 产品语义上降级为 INCONCLUSIVE（不足以作为交付结论）。
+ * 任一有实质依据 → 保留 PASS（合法审核，不机械拒绝）。
+ *
+ * 【硬约束（P05 边界）】
+ * - 不强制 checks 数量 / 不强制报告字数 / 不要求 Reviewer 编造 check 项。
+ * - 报告正文有依据时，不机械拒绝仅因 checks 数组为空。
+ * - Harness 只判断"证据是否存在 + 协议是否完整"，不理解代码语义。
+ * - 不自动加模型请求、不自动复审、不建复杂语义裁判。
+ *
+ * 【与谁关联】runDualAgent 在 structuredVerdict.verdict==='PASS' 时调用；
+ * 空壳 → finalVerdict 降级 INCONCLUSIVE。复用 WO-063 反例集验证。
+ *
+ * @param {object} sv parseStructuredVerdict 的返回（{verdict,findings,checks,evidence}）
+ * @param {string} revText Reviewer 报告全文
+ * @param {number} [readerToolCalls] Reviewer 实际调用的只读工具次数
+ * @returns {{classification:'valid'|'empty-shell', reasons:string[]}}
+ */
+export function classifyPassEvidence(sv, revText, readerToolCalls = 0) {
+  const countSubstantive = (arr) => {
+    if (!Array.isArray(arr)) return 0;
+    let n = 0;
+    for (const x of arr) {
+      if (typeof x !== 'string') continue;
+      const t = x.trim();
+      if (t.length >= 3 && !/^(N\/A|-|none|no\.?|na)$/i.test(t)) n++;
+    }
+    return n;
+  };
+  const evidence = {
+    checksSubstantive: countSubstantive(sv?.checks),
+    evidenceSubstantive: countSubstantive(sv?.evidence),
+  };
+  // 报告正文实质度：去掉末尾 JSON 裁决块 + 纯 verdict 标记行后的有效正文
+  let hasReportBody = false;
+  if (typeof revText === 'string' && revText.length > 0) {
+    let body = revText;
+    const start = revText.search(/\{\s*"verdict"\s*:/);
+    if (start >= 0) body = revText.slice(0, start);
+    const lines = body.split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !/^(PASS|FINDINGS|INCONCLUSIVE)[\s:：]*$/i.test(l) && !/^no (?:issues|defects|problems)/i.test(l));
+    hasReportBody = lines.join('\n').trim().length >= 40;
+  }
+  const reasons = [];
+  if (!sv || typeof sv !== 'object') return { classification: 'invalid-protocol', reasons: ['no structured verdict'] };
+  if (sv.verdict !== 'PASS') return { classification: 'not-a-pass', reasons: [`verdict=${sv.verdict}`] };
+  const didVerify = (readerToolCalls ?? 0) > 0;
+  if (evidence.checksSubstantive === 0 && evidence.evidenceSubstantive === 0 && !hasReportBody) {
+    reasons.push('no substantive checks / evidence / report body');
+    if (!didVerify) reasons.push('no read-only tool calls observed');
+    return { classification: 'empty-shell', reasons };
+  }
+  if (evidence.checksSubstantive > 0) reasons.push(`${evidence.checksSubstantive} checks`);
+  if (evidence.evidenceSubstantive > 0) reasons.push(`${evidence.evidenceSubstantive} evidence items`);
+  if (hasReportBody) reasons.push('report body has substance');
+  if (didVerify) reasons.push(`${readerToolCalls} tool calls`);
+  return { classification: 'valid', reasons };
+}
+
+/**
  * runDualAgent — 双 Agent 协作编排入口
  * 【职责】Deliverer 第一次施工 → Reviewer 独立审核 → Developer 第二次施工修复 →
  * Harness 合并三部分联合交付报告。全程确定性代码编排，零常驻调度器。
@@ -341,6 +413,10 @@ export async function runDualAgent({
   verdictCompletion = true, // 【R1 】裁决无效时是否允许一次格式补全（不重新审核）
   devReuseSession = false, // 【R1 】A/B 对照用：true=Dev 第二轮复用首轮 Session（施工连续性），默认 false=独立 Session
   reviewAllowScripts = false, // 是否给 Reviewer 开放 run_test（执行任意脚本）。默认 false=禁用（无可靠隔离）
+  remediateExecutor = 'developer', // 【NRF-WO-064 P02】整改执行者：'developer'（默认，原 Developer）
+  //   | 'reviewer'（用户授权 Reviewer 直接整改，只读角色→施工角色的显式转换）
+  remediateScope = 'findings', // 【NRF-WO-064 P02.4】整改范围：'findings'（聚焦已发现的问题，默认）
+  //   | 'all'（Reviewer 接管时全量重审；仅在 remediateExecutor='reviewer' 且有明确授权时使用）
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
@@ -587,24 +663,66 @@ export async function runDualAgent({
    isFindings = false;
    isInconclusive = true;
  }
+ // 【NRF-WO-064 P05 空壳 PASS 最小生产治理】结构合法的 PASS 若审核证据完全缺失
+ // （无 checks / 无 evidence / 无报告正文实质 / 未调用只读工具）→ 降级 INCONCLUSIVE。
+ // 不强制 checks 数量/字数，正文有依据则不机械拒绝；不自动重审、不自动加请求。
+ let emptyShellPass = false;
+ if (passVerdict) {
+   const cls = classifyPassEvidence(structuredVerdict, revText);
+   if (cls.classification === 'empty-shell') {
+     emptyShellPass = true;
+     passVerdict = false;
+     isInconclusive = true;
+   }
+ }
  if (passVerdict) {
    onEvent?.({ type: 'dual-agent:pass', data: { reason: 'review-passed', source: verdictSource, revText: revText.slice(0, 200) } });
  } else if (isInconclusive) {
-   onEvent?.({ type: 'dual-agent:inconclusive', data: { reason: completionAttempted ? 'verdict-invalid-after-completion' : 'reviewer-inconclusive', revText: revText.slice(0, 200) } });
+   onEvent?.({
+     type: 'dual-agent:inconclusive',
+     data: {
+       reason: emptyShellPass ? 'empty-shell-pass' : (completionAttempted ? 'verdict-invalid-after-completion' : 'reviewer-inconclusive'),
+       revText: revText.slice(0, 200),
+     },
+   });
  } else if (isFindings) {
    // Dev 整改使用**独立 Session**，通过 goal 注入报告 + 审核报告 + 完整源码。
-   onEvent?.({ type: 'dual-agent:findings', data: { reason: 'review-findings', findings: structuredVerdict.findings.length, source: verdictSource } });
-   devSecond = await innerDev(
-     withChampion(devSecondGoal, null, champion?.devFeedback2 ?? null),
-     devCtx,
-     {
-       ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
-       revision: true,
-     },
-     // 【R1 】默认独立 Session；devReuseSession=true 时复用首轮 Session 做施工连续性对照。
-     devReuseSession ? (devFirst?._session ?? null) : null,
-     devReasoningEffort,
-   );
+   onEvent?.({ type: 'dual-agent:findings', data: { reason: 'review-findings', findings: structuredVerdict.findings.length, source: verdictSource, executor: remediateExecutor } });
+   if (remediateExecutor === 'reviewer') {
+     // 【NRF-WO-064 P02 角色转换】用户授权 Reviewer 直接整改：
+     // Reviewer 从只读审核者转为施工者（builder），用**自己的**模型（revConfig.model），
+     // 走与 Developer 相同的 innerDev 执行路径（全量工具集），在同一个受控 workspace 内。
+     // 角色转换不授予隐式写权限——它显式复用 Developer 的施工工具机制（同一 drive 循环），
+     // 不建第三套执行器。其整改报告标注为"builder verification"而非"独立审核"。
+     onEvent?.({ type: 'dual-agent:remediation-takeover', data: { executor: 'reviewer', reason: 'user-authorized-reviewer-remediation' } });
+     const revRemediationGoal = buildReviewerRemediationGoal(devGoal, revText);
+     devSecond = await innerDev(
+       withChampion(revRemediationGoal, null, null),
+       // 使用 Reviewer 的模型与上下文（角色转换后由 Reviewer 执行施工）
+       revCtx,
+       {
+         ...revConfig, role: 'developer', maxSteps: revConfig.maxSteps ?? 20,
+         revision: true,
+       },
+       null, // 独立 Session（角色转换是新上下文，不复用审核 Session）
+       revReasoningEffort,
+     );
+     // 标记：本轮整改由 Reviewer 执行（角色转换），不是 Developer
+     devSecond._remediationExecutor = 'reviewer';
+   } else {
+     // 默认：原 Developer 整改（行为与旧版完全一致）
+     devSecond = await innerDev(
+       withChampion(devSecondGoal, null, champion?.devFeedback2 ?? null),
+       devCtx,
+       {
+         ...devConfig, role: 'developer', maxSteps: devConfig.maxSteps ?? 20,
+         revision: true,
+       },
+       devReuseSession ? (devFirst?._session ?? null) : null,
+       devReasoningEffort,
+     );
+     devSecond._remediationExecutor = 'developer';
+   }
  }
 
  /* ── R1 复审默认关闭（用户原始设计只审核一次）──
@@ -701,6 +819,8 @@ export async function runDualAgent({
     },
     // 审核后代码是否真的变化（客观事实，供联合报告/裁决使用）
     repair,
+    // 【NRF-WO-064 P05】空壳 PASS 降级取证
+    emptyShellPass,
   };
   // 【R1 】最终裁决逻辑：全程只用结构化裁决，无文本降级。
   // 有 recheck → 复审结构化裁决；复审无有效裁决 → DISPUTE（不自动 PASS）
@@ -719,7 +839,13 @@ export async function runDualAgent({
     finalVerdict = passVerdict ? 'PASS' : 'FINDINGS';
   }
 
-  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond, repair, recheck, finalVerdict);
+  // 【NRF-WO-064 P04 联合报告区分审核 vs 施工】
+  // remediationExecutor：'developer'（默认）| 'reviewer'（角色转换）。
+  // 当 Reviewer 执行整改时，其"整改报告"是 builder verification（自己改了自己验），
+  // 不是独立审核；联合报告与 _diag 据此如实区分。
+  const remediationExecutor = devSecond?._remediationExecutor || 'developer';
+
+  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond, repair, recheck, finalVerdict, remediationExecutor);
 
   return {
     devFirst, revResult0, devSecond, recheck,
@@ -730,6 +856,8 @@ export async function runDualAgent({
     reviewSourceIntegrityViolation, // 【R1 】Reviewer 阶段是否越权改了源码
     revSrcHashBefore, revSrcHashAfter,
     devReuseSession,     // 【R1 】第二轮 Session 策略（A/B 对照记录）
+    remediationExecutor, // 【NRF-WO-064 P02/P04】整改执行者：'developer'|'reviewer'
+    emptyShellPass,      // 【NRF-WO-064 P05】空壳 PASS 被降级 INCONCLUSIVE（true 时表示已降级）
     revDelta,            // 恒为 null：正式积分只由真实裁决事件改变
     repair,              // { status, changed, hashBefore/After, filesBefore/After }
     _buildSummary,
@@ -837,6 +965,51 @@ function buildDevSecondGoal(devGoal, devReport, revReport) {
 }
 
 /**
+ * buildReviewerRemediationGoal — Reviewer 授权整改目标（NRF-WO-064 P02 角色转换）
+ * 【做什么】用户授权 Reviewer 直接整改时，给它"整改者"（builder）目标：
+ * 聚焦原始需求 + 其自己的审核 findings + 现有代码，逐项 ACCEPT/FIX，输出整改报告。
+ * 【为什么】P02.3 角色转换：Reviewer 从只读审核者转为施工者时，必须明确"你现在是
+ * 整改者，只改你审核发现的问题，不动原本正确的部分"。P02.4 整改范围聚焦已发现的
+ * 未解决问题，不默认重开发整个工程、不做无意义重构。
+ * 【关键约束】
+ * - 继承原 Developer 的施工工具集（write/edit/execute），在同一个受控 workspace 内。
+ * - 不覆盖用户其他未授权的修改；保留修改证据；可取消可恢复。
+ * - 输出独立整改报告（不复用审核报告格式，明确标注"整改者验证"而非"独立审核"）。
+ * 【与谁关联】runDualAgent 在 remediateExecutor='reviewer' 时调用；复用 innerDev 执行
+ * 同一 drive 循环（不建第三套执行器）。
+ * @param {string} devGoal 原始需求
+ * @param {string} revFindingsText Reviewer 自己审核报告的全文（含 findings）
+ * @returns {string} 整改目标 prompt
+ */
+function buildReviewerRemediationGoal(devGoal, revFindingsText) {
+  return [
+    'Original requirement:', devGoal,
+    '\n\nYOUR PREVIOUS AUDIT REPORT (you are now the remediation executor for the findings you found):',
+    revFindingsText || '(no findings reported)',
+    '\n\nYOUR TASK — you have been AUTHORIZED by the user to directly remediate the findings you identified in your own audit.',
+    '\nFor EACH finding [F1, F2, ...] in your audit report:',
+    '\n  FIX:    Analyze the root cause, make the minimal sufficient fix, run relevant tests,',
+    '\n          and report what you changed (file, line, before→after).',
+    '\nRULES:',
+    '\n- ONLY modify code related to the findings you reported. Do NOT rewrite unrelated code.',
+    '\n- Do NOT re-implement from scratch. Work on the existing code.',
+    '\n- Do NOT do "show-off" refactoring — fix the specific issues, nothing else.',
+    '\n- Keep originally-correct code unchanged.',
+    '\n- Run relevant tests to verify your fixes before reporting.',
+    '\n\nREMEDIATION REPORT FORMAT (at the end of your response):',
+    '\n---REMEDIATION-REPORT---',
+    '\nF1: FIXED',
+    '\n  action: <what you changed>',
+    '\n  evidence: <code snippet / test output>',
+    '\n  files_changed: <list>',
+    '\nF2: ...',
+    '\n---END-REMEDIATION-REPORT---',
+    '\n\nNote: this report is a BUILDER VERIFICATION (you made the change). It is NOT an independent review.',
+    '\nReply DONE when finished.',
+  ].join('\n');
+}
+
+/**
  * buildRecheckGoal — 复审目标（ 阶段 D / 结构化增强）
  * 【做什么】Reviewer 第二轮审核：检查整改后的完整源码 + 整改报告。
  * 【与首轮的区别】不再传 devReport，改为传 correctionReport；要求同样结构化 JSON 裁决。
@@ -911,7 +1084,7 @@ function effectiveDevReport(task, label = 'Developer first delivery', repair = n
   return formal.trim() ? formal : makeHarnessFactSummary(task, label, repair);
 }
 
-function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null, recheck = null, finalVerdict = null) {
+function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null, recheck = null, finalVerdict = null, remediationExecutor = 'developer') {
   const t = (x, label = 'Developer') => {
     if (!x) return '(no report)';
     if (typeof x === 'string') return x;
@@ -955,9 +1128,23 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
       default: return '(skipped — reason unknown)';
     }
   })();
+  // 【NRF-WO-064 P04】P2 标题与语义随整改执行者变化：
+  // - 'developer'（默认）：Developer correction（原设计：Dev 整改自己的发现）。
+  // - 'reviewer'（角色转换）：Reviewer remediation（用户授权 Reviewer 直接整改）。
+  //   其报告是 builder verification（自己改了自己验），不是独立审核。
+  const p2Title = remediationExecutor === 'reviewer'
+    ? 'P2 (Reviewer remediation after user authorization — builder verification, NOT independent review):'
+    : 'P2 (Developer correction after review):';
+  const p2Content = devSecond
+    ? (remediationExecutor === 'reviewer'
+        ? t(devSecond, 'Reviewer remediation') + '\n[remediation note] The Reviewer was user-authorized to directly fix its own findings. '
+          + 'This report is a builder verification (the same model made and checked its own changes). '
+          + 'It does NOT constitute an independent review of the corrected artifact.'
+        : t(devSecond, 'Developer correction'))
+    : correctionSkipNote;
   return [
     'P1 (Developer first delivery):\n' + t(devFirst),
-    '\n\nP2 (Developer correction after review):\n' + (devSecond ? t(devSecond, 'Developer correction') : correctionSkipNote) + repairNote,
+    '\n\n' + p2Title + '\n' + p2Content + repairNote,
     '\n\nP3 (Reviewer original audit):\n' + t(revResult),
     ...(recheck ? ['\n\nP4 (Reviewer recheck after correction):\n' + t(recheck)] : []),
     '\n\n=== Final Verdict ===',
@@ -985,7 +1172,8 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
       }
     })(),
     '\n\n[audit facts] review rounds: 1' + (recheck ? ' + 1 recheck (explicitly enabled)' : ' (recheck disabled by default — no second review performed)')
-      + ' | developer correction rounds: ' + (devSecond ? 1 : 0)
+      + ' | correction rounds: ' + (devSecond ? 1 : 0)
+      + ' | correction executor: ' + (devSecond ? remediationExecutor : 'n/a')
       + ' | developer execution state: ' + String(devFirst?.state ?? 'UNKNOWN')
       + ' | source change observed after review: ' + (repair?.changed === true ? 'yes' : repair?.changed === false ? 'no' : 'unknown'),
   ].join('\n');

@@ -37,7 +37,7 @@ import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
-import { resolveModelConfig, listConfiguredModels } from '../runtime/model-config.mjs';
+import { resolveModelConfig, listConfiguredModels, resolveModelByName } from '../runtime/model-config.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
 import { createSessionStore } from '../storage/session.mjs';
@@ -440,23 +440,68 @@ const server = http.createServer(async (req, res) => {
       const maxSteps = body.maxSteps || config.maxSteps || 20;
       const useChampion = body.champion === true;
       const competitionId = body.competitionId || `project-${path.basename(WORKSPACE)}`;
+
+      // 【NRF-WO-064 P01.1/P07.3-12 模型服务可用性预检】validate=true 时只校验两个
+      // 角色各自端点可达性 + 模型是否在 /models 列表中，返回明确结果（可用/不可用 + 原因），
+      // 不发起真实推理、不静默替换模型。供 GUI 启动前提示"某角色模型服务不可用"。
+      if (body.validate === true) {
+        const checkRole = async (mdl) => {
+          const byName = resolveModelByName(config, mdl);
+          const base = byName?.baseURL || config.baseURL;
+          const modelId = byName?.modelId || mdl || config.model;
+          if (!base) return { ok: false, role: mdl, base, modelId, error: 'no endpoint configured' };
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 8000);
+            const resp = await fetch(`${base.replace(/\/$/, '')}/models`, { signal: ctrl.signal });
+            clearTimeout(timer);
+            if (resp.status !== 200) return { ok: false, role: mdl, base, modelId, error: `HTTP ${resp.status}` };
+            const j = await resp.json();
+            const ids = (j.data || []).map((m) => m.id);
+            return { ok: true, role: mdl, base, modelId, found: ids.includes(modelId), ids };
+          } catch (e) {
+            return { ok: false, role: mdl, base, modelId, error: e.message };
+          }
+        };
+        const [devCheck, revCheck] = await Promise.all([checkRole(devModel), checkRole(revModel)]);
+        json(res, 200, { ok: true, dev: devCheck, rev: revCheck, bothOk: devCheck.ok && revCheck.ok });
+        return;
+      }
+
       if (!goal) { json(res, 400, { error: 'goal required' }); return; }
 
       sseInit(res);
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
       sseSend(res, 'started', { goal, devModel, revModel, champion: useChampion, competitionId });
       try {
-        const mkCfg = (mdl) => ({
-          model: { baseURL: config.baseURL, model: mdl, contextWindow: config.contextWindow, maxOutputTokens: config.maxOutputTokens, provider: config.provider },
-          maxSteps,
-          temperature: config.temperature ?? 0,
-          maxOutputTokens: config.maxOutputTokens,
-          contextWindow: config.contextWindow,
-          timeoutMs: config.timeoutMs || 120000,
-          workspace: createWorkspaceGuard(WORKSPACE),
-          dataDir: DATA_DIR,
-          maxOutputChars: 8000,
-        });
+        // 【NRF-WO-064 P01 自由模型组合】mkCfg 按名字精确解析该角色选定的模型：
+        // 命中 models[] 配置条目 → 用该模型**自己**的 baseURL/modelId/provider（支持 Dev 用
+        // 端点 A + Rev 用端点 B 的不同组合）；未命中 → mdl 已是真实 modelId，沿用全局
+        // 端点连接信息（不静默回退到别的模型条目）。绝不静默落到与所选不同的模型。
+        const mkCfg = (mdl) => {
+          const byName = resolveModelByName(config, mdl);
+          const m = byName || {
+            baseURL: config.baseURL, modelId: mdl || config.model,
+            provider: config.provider,
+            contextWindow: config.contextWindow,
+            maxOutputTokens: config.maxOutputTokens,
+            timeoutMs: config.timeoutMs || 120000,
+            temperature: config.temperature ?? 0,
+            apiKey: config.apiKey || '',
+          };
+          return {
+            model: { baseURL: m.baseURL, model: m.modelId, contextWindow: m.contextWindow, maxOutputTokens: m.maxOutputTokens, provider: m.provider },
+            maxSteps,
+            temperature: m.temperature ?? 0,
+            maxOutputTokens: m.maxOutputTokens,
+            contextWindow: m.contextWindow,
+            timeoutMs: m.timeoutMs,
+            apiKey: m.apiKey,
+            workspace: createWorkspaceGuard(WORKSPACE),
+            dataDir: DATA_DIR,
+            maxOutputChars: 8000,
+          };
+        };
 
         // 最强AI：注入游戏介绍（含真实星数）+ 记录模型身份
         let champion;
@@ -483,12 +528,18 @@ const server = http.createServer(async (req, res) => {
           });
         }
 
+        // 【NRF-WO-064 P02/P07】整改执行者：'developer'（默认，原 Developer 整改）
+        // | 'reviewer'（用户授权 Reviewer 直接整改，角色转换）。GUI 通过简洁授权按钮
+        // 传入；CLI 复用同一生产核心与授权语义。
+        const remediateExecutor = body.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer';
+
         const r = await runDualAgent({
           devGoal: goal,
           devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
           revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
           devConfig: mkCfg(devModel),
           revConfig: mkCfg(revModel),
+          remediateExecutor,
           ...(champion ? { champion } : {}),
         });
         sseSend(res, 'final', {
@@ -496,6 +547,9 @@ const server = http.createServer(async (req, res) => {
           revResult: { state: r.revResult0?.state, steps: r.revResult0?.stepIndex, result: r.revResult0?.result ?? '' },
           devSecond: { state: r.devSecond?.state, steps: r.devSecond?.stepIndex, result: r.devSecond?.result ?? '' },
           finalReport: r.finalReport || '',
+          verdict: r.verdict,
+          remediationExecutor: r.remediationExecutor,   // 【NRF-WO-064 P02/P04】整改执行者
+          emptyShellPass: r.emptyShellPass === true,    // 【NRF-WO-064 P05】空壳 PASS 是否被降级
           revDelta: r.revDelta,          // 恒为 null：积分只由真实裁决改变
           _diag: r._diag || null,
           protocol: r.protocol || '3.31-v3',

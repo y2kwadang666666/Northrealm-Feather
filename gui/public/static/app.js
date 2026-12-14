@@ -3099,6 +3099,9 @@ const champion = {
   dev: { stars: 1000, model: '' },
   rev: { stars: 1000, model: '' },
   verdicts: [],
+  // 【NRF-WO-064 P02/P07】整改执行者：'developer'（默认，原 Developer 整改）
+  // | 'reviewer'（用户授权 Reviewer 直接整改，角色转换）。
+  remediateExecutor: 'developer',
 };
 
 
@@ -3295,6 +3298,8 @@ async function runChampionTask(message) {
         competitionId: champion.competitionId,
         initialStars: champion.initialStars,
         conversationId: currentSessionId || '',
+        // 【NRF-WO-064 P02】授权 Reviewer 直接整改（角色转换）
+        remediateExecutor: champion.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer',
       }),
       signal: currentAbort.signal,
     });
@@ -3527,6 +3532,17 @@ function initChampion() {
   }
   renderChampModels();
 
+  // 【NRF-WO-064 P02/P07】授权 Reviewer 直接整改：用户显式勾选后才启用角色转换。
+  // 默认不勾选（Developer 整改）。若 Reviewer 是付费云端模型，勾选会提示可能产生额外模型成本。
+  const remedToggle = champEl('champ-remediate-toggle');
+  if (remedToggle) {
+    try { remedToggle.checked = localStorage.getItem('feather-champ-remediate') === '1'; } catch { /* ignore */ }
+    remedToggle.addEventListener('change', () => {
+      champion.remediateExecutor = remedToggle.checked ? 'reviewer' : 'developer';
+      try { localStorage.setItem('feather-champ-remediate', remedToggle.checked ? '1' : '0'); } catch { /* ignore */ }
+      renderChampionBar();
+    });
+  }
   // 调度 AI 裁决入口：点击只请求结论，不自动改星（用户必须再点"采纳"）
   const arbBtn = champEl('champ-arbitrate');
   if (arbBtn) arbBtn.addEventListener('click', requestArbitration);
