@@ -195,6 +195,22 @@ test('D04: usage 缺失 → 0，不伪造数字', () => {
   assert.equal(rec.byRole.total.total, 0);
 });
 
+test('D06: 【NRF-WO-069 P02】裁决格式补全 usage 计入 review 阶段（与 byRole 一致）', () => {
+  const r = {
+    ...fakeR,
+    verdictCompletion: { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, requests: 1 } },
+  };
+  const rec = buildRunCostRecord(r, { devIsLocal: true, reviewerIsLocal: false });
+  // byRole.reviewer 与 phases.review.cloud 必须都含补全的 120 token，不能一边算一边漏
+  // executor=developer → reviewer = revResult0(280) + completion(120) + recheck(0) = 400
+  assert.equal(rec.byRole.reviewer.total, fakeR.revResult0.usage.total_tokens + 120);
+  assert.equal(rec.phases.review.cloud.total, fakeR.revResult0.usage.total_tokens + 120);
+  assert.equal(rec.cloud.total, rec.phases.review.cloud.total, '补全属云端 Reviewer → 归 review/云端');
+  // 无补全时向后兼容
+  const rec2 = buildRunCostRecord(fakeR, { devIsLocal: true, reviewerIsLocal: false });
+  assert.equal(rec2.phases.review.cloud.total, fakeR.revResult0.usage.total_tokens);
+});
+
 test('D05: 选择/升级/接管记录如实写入（有则记，无则 null）', () => {
   const plan = planTaskAssignment({ goal: 'refactor payment', profiles, hints: { risk: 'high' } });
   const rec = buildRunCostRecord(fakeR, { plan, escalation: { action: 'escalate' }, takeover: { to: 'cloud' } });

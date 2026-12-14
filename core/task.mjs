@@ -616,6 +616,11 @@ export async function runDualAgent({
  let structuredVerdict = parseStructuredVerdict(revText, revResult0.state);
  let verdictSource = structuredVerdict ? 'structured' : null;
  let completionAttempted = false;
+ // 【NRF-WO-069 P02】裁决格式补全是一次真实的 Reviewer 模型请求，但此前其 usage
+ // 只被局部 completion 变量持有、取完文本即丢弃，导致 Token 归因少算（真实任务漏计 11991）。
+ // 这里显式保存整个 task 对象，供 summarizeDualUsage / buildRunCostRecord 归入 Reviewer 审核成本。
+ // 注意：不与上方布尔参数 verdictCompletion（是否允许补全）同名，内部变量用 completionTask。
+ let completionTask = null;
 
  // 【R1 】裁决无效时的一次格式补全：不重新审核、不再次读取源码，
  // 只把已有报告交给同一 reviewer session，要求把结论规范化为唯一 JSON 裁决。
@@ -640,9 +645,10 @@ export async function runDualAgent({
        onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
        reasoningEffort: revReasoningEffort,
      });
-     const completionText = _rt(completion);
-     structuredVerdict = parseStructuredVerdict(completionText, completion.state);
-     if (structuredVerdict) verdictSource = 'structured-after-completion';
+    const completionText = _rt(completion);
+    completionTask = completion; // 【NRF-WO-069 P02】保留usage，不丢弃真实请求成本
+    structuredVerdict = parseStructuredVerdict(completionText, completion.state);
+    if (structuredVerdict) verdictSource = 'structured-after-completion';
    } catch (e) {
      onEvent?.({ type: 'dual-agent:verdict-completion-failed', data: { error: String(e?.message ?? e).slice(0, 120) } });
    }
@@ -851,6 +857,7 @@ export async function runDualAgent({
 
   return {
     devFirst, revResult0, devSecond, recheck,
+    verdictCompletion: completionTask, // 【NRF-WO-069 P02】裁决格式补全请求（含 usage），用于完整 Token 归因
     finalReport,
     verdict: finalVerdict,
     structuredVerdict,   // 首轮结构化裁决（可能为 null）
@@ -1188,7 +1195,9 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
  *   - Developer = 首轮施工(devFirst) + 整改(devSecond，仅当 remediationExecutor='developer')
  *   - Reviewer  = 独立审核(revResult0) + 复审(recheck) + 接管整改(devSecond，仅当 'reviewer')
  * 【为什么存在】云端付费成本必须能按角色追踪：Reviewer 可选云端模型，用户要能分辨
- *   "Dev 花了多少 / Rev 花了多少"。runDualAgent 本身不产生任何额外请求——本函数只做纯聚合。
+ *   "Dev 花了多少 / Rev 花了多少"。本函数只做纯聚合、不发起请求。注意 runDualAgent 在裁决
+ *   无效时会额外发起一次"格式补全"请求（verdictCompletion，用 Reviewer 模型/session），
+ *   这也是真实成本，必须归入 Reviewer，否则少算（NRF-WO-069 P02 修复）。
  * 【如何实现】纯函数读取各子任务 task.usage（drive 实测挂载；mock/env 未提供时为 0），
  *   不发起任何模型调用、不写盘、不改账本。
  * 【与谁关联】gui/server.mjs（/api/dual-agent final 事件）、cli/main.mjs（dual-agent 收尾打印）。
@@ -1214,9 +1223,11 @@ export function summarizeDualUsage(r) {
   const executor = r?.remediationExecutor || 'developer';
   const devFirst = pick(r?.devFirst);
   const revAudit = pick(r?.revResult0);
+  const completion = pick(r?.verdictCompletion); // 【NRF-WO-069 P02】格式补全=Reviewer真实请求
   const recheck = pick(r?.recheck);
   const remediation = pick(r?.devSecond);
   const developer = add(devFirst, executor === 'developer' ? remediation : zero);
-  const reviewer = add(add(revAudit, recheck), executor === 'reviewer' ? remediation : zero);
+  // Reviewer = 审核 + 裁决格式补全 + 复审 +（接管整改 when executor=reviewer）
+  const reviewer = add(add(add(revAudit, completion), recheck), executor === 'reviewer' ? remediation : zero);
   return { developer, reviewer, total: add(developer, reviewer) };
 }

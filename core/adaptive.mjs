@@ -406,8 +406,11 @@ export function buildRunCostRecord(r, meta = {}) {
   };
   // 施工（Developer 首轮）
   addPhase('build', pickUsage(r?.devFirst), devIsLocal);
-  // 审核（Reviewer 审核 + 复审）
+  // 审核（Reviewer 审核 + 裁决格式补全 + 复审）
+  // 【NRF-WO-069 P02】裁决格式补全用 Reviewer 模型/session 发起，是真实审核成本，
+  // 必须计入 review 阶段，否则与 summarizeDualUsage 的 byRole.reviewer 不一致（少算）。
   addPhase('review', pickUsage(r?.revResult0), reviewerIsLocal);
+  addPhase('review', pickUsage(r?.verdictCompletion), reviewerIsLocal);
   addPhase('review', pickUsage(r?.recheck), reviewerIsLocal);
   // 整改（devSecond，按执行者归因）
   const executor = r?.remediationExecutor || 'developer';
