@@ -219,6 +219,7 @@ const chatInput = $('#chat-input');
 const btnSend = $('#btn-send');
 const btnStop = $('#btn-stop');
 const btnPause = $('#btn-pause');
+const btnResume = $('#btn-resume'); // 【NRF-WO-071 P05】恢复按钮（此前无 UI 控件，resumeTask 无触发点）
 const modelBadge = $('#model-badge');
 const connStatus = $('#conn-status');
 const connStatusMain = $('#conn-status-main');
@@ -1920,6 +1921,8 @@ async function sendMessage() {
       if (d.action === 'pausing') {
         setTaskStatus(t('pausing'), 'warn');
         btnPause.style.display = 'none';
+        // 【NRF-WO-071 P05】暂停成功后显示恢复按钮，用户可主动继续
+        if (btnResume) btnResume.style.display = '';
         btnStop.disabled = false;
         return;
       }
@@ -1957,6 +1960,11 @@ async function runChatTask(message, attachmentIds) {
  // 同一套 Core，只是编排不同；不建设第二套 Agent Loop。
   if (champion.enabled) {
     return runChampionTask(message);
+  }
+  // 【NRF-WO-071 P02】自适应执行：走 /api/dual-agent（adaptive:true，不传 devModel/revModel，
+  // 让后端按任务难度自主决定单/双 Agent 与模型），并把 started 决策可视化。
+  if (adaptiveState.enabled) {
+    return runAdaptiveTask(message);
   }
  // 运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
@@ -2136,6 +2144,8 @@ function updateSendState() {
   btnSend.disabled = chatInput.value.trim().length === 0 && attachments.length === 0;
   btnStop.disabled = !isRunning;
   btnPause.style.display = isRunning ? '' : 'none';
+  // 【NRF-WO-071 P05】运行时隐藏恢复按钮（恢复只在暂停态出现）
+  if (btnResume) btnResume.style.display = 'none';
 }
 
 /**
@@ -2167,6 +2177,7 @@ async function stopTask() {
   updateSendState();
   btnStop.disabled = true;
   btnPause.style.display = 'none';
+  if (btnResume) btnResume.style.display = 'none'; // 【NRF-WO-071 P05】停止时隐藏恢复按钮
   currentAbort = null;
   refreshStatusPanel();
 }
@@ -2180,7 +2191,10 @@ async function pauseTask() {
     await fetch('/api/inject', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: sid, message: '__pause__' }),
+      // 【NRF-WO-071 P05 修复】此前发 '__pause__'，后端 classifyMessage 的暂停正则
+      // 只认中文/英文暂停词（message-intent.mjs:49-50），__pause__ 落入普通 TASK，
+      // 被当消息写进会话，暂停分支永不命中。改发后端可识别的整句暂停指令。
+      body: JSON.stringify({ sessionId: sid, message: '暂停' }),
     });
   } catch (e) {
     console.error('pause:', e);
@@ -2857,6 +2871,7 @@ function setupEvents() {
   btnSend.onclick = sendMessage;
   btnStop.onclick = stopTask;
   btnPause.onclick = pauseTask;
+  if (btnResume) btnResume.onclick = resumeTask; // 【NRF-WO-071 P05】恢复按钮绑定
   chatInput.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -3104,6 +3119,14 @@ const champion = {
   remediateExecutor: 'developer',
 };
 
+// 【NRF-WO-071 P02】自适应执行开关：后端已完整支持 /api/dual-agent 的 adaptive:true，
+// 但此前前端从未接线（无开关、不传参数、不消费 started 决策）。这里补最小前端状态：
+// 用户开启后，普通任务走 /api/dual-agent 由后端按任务难度自动决定单/双 Agent 与模型，
+// 并把 started 事件里的决策（mode/执行模型/审核模型/原因）可视化。与 champion 互斥。
+const adaptiveState = {
+  enabled: false,
+};
+
 
 function champEl(id) { return document.getElementById(id); }
 
@@ -3175,6 +3198,8 @@ async function ensureCompetition() {
 
 async function toggleChampion() {
   champion.enabled = !champion.enabled;
+  // 【NRF-WO-071 P02】竞争模式与自适应互斥：开启竞争时关闭自适应，避免两套决策叠加。
+  if (champion.enabled && adaptiveState.enabled) setAdaptiveEnabled(false);
   // 模式开关是用户选择，刷新后应保持（账本本身另有磁盘持久化）
   try { localStorage.setItem('feather-champion-mode', champion.enabled ? '1' : '0'); } catch { /* private mode */ }
   renderChampionBar();
@@ -3186,6 +3211,49 @@ async function toggleChampion() {
     setTaskStatus(t('champOff') || '已切回普通 Agent', '');
     setTimeout(() => setTaskStatus('', ''), 1800);
   }
+}
+
+// 【NRF-WO-071 P02】自适应开关：更新状态、按钮高亮、localStorage，刷新后可恢复。
+function setAdaptiveEnabled(on) {
+  adaptiveState.enabled = !!on;
+  const btn = $('#btn-adaptive');
+  if (btn) btn.classList.toggle('on', adaptiveState.enabled);
+  try { localStorage.setItem('feather-adaptive-mode', adaptiveState.enabled ? '1' : '0'); } catch { /* private mode */ }
+}
+function toggleAdaptive() {
+  const on = !adaptiveState.enabled;
+  if (on && champion.enabled) {
+    // 与竞争模式互斥：开启自适应时关闭竞争（竞争沿用固定双方模型，不需要自适应决策）
+    champion.enabled = false;
+    try { localStorage.setItem('feather-champion-mode', '0'); } catch { /* private mode */ }
+    renderChampionBar();
+  }
+  setAdaptiveEnabled(on);
+  setTaskStatus(on ? '自适应执行已开启：自动决定单/双 Agent 与模型' : '自适应已关闭', '');
+  setTimeout(() => setTaskStatus('', ''), 2200);
+}
+
+// 【NRF-WO-071 P02】把 started 事件里的自适应决策渲染成用户可见的徽标，
+// 让"当前单/双、Dev/Rev 实际模型、是否自适应、选择原因"可见，而非后台黑箱。
+function renderAdaptiveDecision(d) {
+  const area = $('#input-area');
+  if (!area) return;
+  let el = $('#adaptive-decision');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'adaptive-decision';
+    el.className = 'adaptive-decision';
+    area.insertBefore(el, area.firstChild);
+  }
+  if (!d || !d.adaptive) { el.hidden = true; el.textContent = ''; return; }
+  const a = d.adaptive;
+  const dev = d.devModel || a.executorName || '?';
+  const rev = d.reviewerName || '—';
+  const mode = a.mode === 'dual' ? '双 Agent' : '单 Agent';
+  const zone = a.zone ? ` · 难度区 ${a.zone}` : '';
+  const reasons = Array.isArray(a.reasons) && a.reasons.length ? ' · ' + a.reasons.join('；') : '';
+  el.hidden = false;
+  el.textContent = `自适应：${mode}${zone} · 施工=${dev} · 审核=${rev}${reasons}`;
 }
 
 /* ── 裁决面板 ── */
@@ -3272,6 +3340,72 @@ async function submitChampVerdict(kind, opts) {
     }
   } catch (e) {
     setTaskStatus('裁决请求失败：' + (e.message || e), '');
+    setTimeout(() => setTaskStatus('', ''), 3200);
+  }
+}
+
+/* ── 自适应任务执行（走 /api/dual-agent，adaptive:true） ──
+ * 【NRF-WO-071 P02】后端已实现自适应决策与 started 事件下发，这里补前端消费者：
+ * 不传 devModel/revModel（否则 server.mjs:478 的自适应条件不成立），由后端按难度决策；
+ * 消费 started.adaptive 显示"单/双 + Dev/Rev 实际模型 + 原因"，消费 delta 渲染正文。
+ * 与 runChampionTask 共用同一 /api/dual-agent 核心，只是不带 champion/账本参数。
+ */
+async function runAdaptiveTask(message) {
+  btnStop.disabled = false;
+  isRunning = true;
+  updateSendState();
+  setTaskStatus(t('running'), 'running');
+  currentAbort = new AbortController();
+  renderAdaptiveDecision(null); // 清空上次决策徽标
+  try {
+    const r = await fetch('/api/dual-agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // 关键：只传 adaptive:true，不传 devModel/revModel/dev_model/rev_model，
+      // 满足后端自适应触发条件；不带 champion → 普通双/单 Agent，不进竞赛账本。
+      body: JSON.stringify({
+        goal: message || '',
+        adaptive: true,
+        sessionId: currentSessionId || undefined,
+      }),
+      signal: currentAbort.signal,
+    });
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', content = '', assistantDiv = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        const evLine = lines[i - 1];
+        const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
+        let d = null;
+        try { d = JSON.parse(dataStr); } catch { continue; }
+        if (ev === 'started') {
+          renderAdaptiveDecision(d); // 显示本次自适应决策（单/双、模型、原因）
+        } else if (ev === 'model.delta' || ev === 'delta') {
+          const text = ev === 'delta' ? d.text : (d.type === 'text' ? d.delta : '');
+          if (text) {
+            content += text;
+            if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
+            const c = assistantDiv.querySelector('.content');
+            if (c) c.textContent = content;
+          }
+        } else if (ev === 'error') {
+          setTaskStatus('自适应执行错误：' + (d.message || ''), '');
+        }
+      }
+    }
+    if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）'); }
+  } catch (e) {
+    setTaskStatus('自适应执行失败：' + (e.message || e), '');
     setTimeout(() => setTaskStatus('', ''), 3200);
   }
 }
@@ -3497,6 +3631,9 @@ async function requestArbitration() {
 function initChampion() {
   const toggle = champEl('btn-champion');
   if (toggle) toggle.addEventListener('click', toggleChampion);
+  // 【NRF-WO-071 P02】自适应开关绑定与刷新恢复
+  const adaptiveToggle = champEl('btn-adaptive');
+  if (adaptiveToggle) adaptiveToggle.addEventListener('click', toggleAdaptive);
   const dev = champEl('champ-dev');
   const rev = champEl('champ-rev');
   if (dev) dev.addEventListener('click', openChampModal);
@@ -3517,7 +3654,22 @@ function initChampion() {
     corr.addEventListener('click', async () => {
       const last = champion.verdicts[champion.verdicts.length - 1];
       if (!last) { setTaskStatus('暂无可更正的裁决', ''); setTimeout(() => setTaskStatus('', ''), 2200); return; }
-      const flip = last.kind === 'rev-found-defect' ? 'rev-false-accusation' : 'rev-found-defect';
+      // 【NRF-WO-071 P03 修复】更正必须是对原裁决的合法反向结算（delta 相反），
+      // 与后端 competition.isValidCorrection 口径一致。零转移裁决（争议/证据不足/双方共同失误）
+      // 没有可反转的星数，禁止 flip 成转移裁决——否则凭空转移星数、破坏守恒。
+      // 只有 rev-found-defect ↔ rev-false-accusation、dev-delivered-clean ↔ rev-found-defect
+      // 这类互逆对才允许更正。
+      const CORRECTION_FLIP = {
+        'rev-found-defect': 'rev-false-accusation',
+        'rev-false-accusation': 'rev-found-defect',
+        'dev-delivered-clean': 'rev-found-defect',
+      };
+      const flip = CORRECTION_FLIP[last.kind];
+      if (!flip) {
+        setTaskStatus('该裁决不转移星星，无需更正', '');
+        setTimeout(() => setTaskStatus('', ''), 2200);
+        return;
+      }
       await submitChampVerdict(flip, { corrects: last.verdictId, reason: 'user correction of ' + last.verdictId });
     });
   }
@@ -3573,6 +3725,11 @@ function initChampion() {
       renderChampionBar();
       loadChampionState().then(renderChampionBar);
     }
+  } catch { /* private mode */ }
+  // 【NRF-WO-071 P02】恢复自适应开关；与竞争互斥（同时为 1 时以竞争优先，关闭自适应）
+  try {
+    const wasAdaptive = localStorage.getItem('feather-adaptive-mode') === '1';
+    setAdaptiveEnabled(wasAdaptive && !champion.enabled);
   } catch { /* private mode */ }
   renderChampionBar();
 }

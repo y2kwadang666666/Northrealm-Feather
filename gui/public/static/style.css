@@ -2482,6 +2482,20 @@ body.resizing *::after { transition: none !important; }
   background: color-mix(in srgb, var(--amber) 14%, transparent);
 }
 
+/* 【NRF-WO-071 P02】自适应决策徽标：显示本次 started 决策（单/双、模型、原因）。
+   沿用玻璃主题变量，不新增调色板；无决策时 hidden。 */
+.adaptive-decision {
+  margin: 0 0 6px 2px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #b9c2cf);
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 22%, transparent);
+  border-radius: 8px;
+}
+.adaptive-decision[hidden] { display: none; }
+
 
 .champion-bar {
   display: flex;

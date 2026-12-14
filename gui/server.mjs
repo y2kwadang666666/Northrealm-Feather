@@ -363,9 +363,6 @@ const server = http.createServer(async (req, res) => {
         // 都来自配置名或真实 modelId；配置名需经现有 model-config 解析成完整条目。
         const compForModel = competitionExists({ dataDir: DATA_DIR, competitionId })
           ? loadCompetition({ dataDir: DATA_DIR, competitionId }) : null;
-        const configuredModels = listConfiguredModels(config);
-        const nameSet = new Set(configuredModels.map((m) => m.name));
-        const rawModels = Array.isArray(config.models) ? config.models : [];
         const candidate = body.model
           || compForModel?.arbModel
           || compForModel?.dev?.model
@@ -380,9 +377,12 @@ const server = http.createServer(async (req, res) => {
         // 命中配置名 → 用该配置条目的完整连接信息（从 models 数组按 name 精确取，
         // 不用 resolveModelConfig({cliName})：后者仍取全局 active 的 baseURL/model，会串味）；
         // 否则 candidate 已是真实 modelId → 沿用当前端点连接信息。
-        let arbModelCfg = { baseURL: config.baseURL, model: candidate, contextWindow: config.contextWindow,
-          maxOutputTokens: config.maxOutputTokens, provider: config.provider };
-        const matched = rawModels.find((m) => (m.name || '') === candidate);
+        // 【NRF-WO-071 P04 修复】统一走 resolveModelByName（name 精确 → modelId → 歧义 null），
+        // 此前仅按 name 匹配：前端传真实 modelId（app.js:3415）时 matched=null → 落回全局
+        // baseURL + candidate，造成"模型身份正确但请求发往错误端点"。命中用条目自身 apiKey；
+        // 未命中（candidate 已是 modelId）才沿用全局端点/key，且 fail-closed 不对歧义静默取首项。
+        const matched = resolveModelByName(config, candidate);
+        let arbModelCfg;
         if (matched) {
           arbModelCfg = {
             baseURL: matched.baseURL || config.baseURL,
@@ -390,7 +390,11 @@ const server = http.createServer(async (req, res) => {
             contextWindow: Number(matched.contextWindow || config.contextWindow),
             maxOutputTokens: Number(matched.maxOutputTokens || config.maxOutputTokens),
             provider: matched.provider || config.provider,
+            apiKey: matched.apiKey || '',
           };
+        } else {
+          arbModelCfg = { baseURL: config.baseURL, model: candidate, contextWindow: config.contextWindow,
+            maxOutputTokens: config.maxOutputTokens, provider: config.provider, apiKey: config.apiKey || '' };
         }
         const wantModel = arbModelCfg.model;
         const arb = await runArbitration({
@@ -519,7 +523,15 @@ const server = http.createServer(async (req, res) => {
           }
         };
         const [devCheck, revCheck] = await Promise.all([checkRole(devModel), checkRole(revModel)]);
-        json(res, 200, { ok: true, dev: devCheck, rev: revCheck, bothOk: devCheck.ok && revCheck.ok });
+        // 【NRF-WO-071 P05 修复】bothOk 此前只看 HTTP 200（ok），忽略 found：
+        // 模型不在 /models 列表（found=false）仍被判"两端点都 OK"，与 Fail-Closed 相悖。
+        // 保留 bothOk 旧字段（向后兼容），新增 bothUsable = ok && found 作为真实可用判据。
+        const usable = (c) => c.ok === true && c.found === true;
+        json(res, 200, {
+          ok: true, dev: devCheck, rev: revCheck,
+          bothOk: devCheck.ok && revCheck.ok,
+          bothUsable: usable(devCheck) && usable(revCheck),
+        });
         return;
       }
 
@@ -1143,6 +1155,10 @@ const server = http.createServer(async (req, res) => {
             model: {
               baseURL: config.baseURL,
               model: config.model,
+              // 【NRF-WO-071 P01 修复】补 provider：gateway 依据 session.meta.model.provider
+              // 决定走 Ollama 原生 /api/chat 还是 OpenAI 兼容 /chat/completions。
+              // 此前普通聊天 session 无 provider → 恒被当 OpenAI，Ollama 原生路由被绕过。
+              provider: activeModelObj?.provider || config.provider || 'openai',
               contextWindow: config.contextWindow,
               maxOutputTokens: config.maxOutputTokens,
             },
@@ -1245,6 +1261,10 @@ const server = http.createServer(async (req, res) => {
             maxOutputTokens: config.maxOutputTokens,
             contextWindow: config.contextWindow,
             timeoutMs: config.timeoutMs || 120000,
+            // 【NRF-WO-071 P01 修复】普通聊天需带 apiKey：此前 config 字面量不含 apiKey，
+            // loop.mjs 从 config.apiKey 取 Bearer → 云端模型在普通聊天中无认证头。
+            // config.apiKey 已是 resolveModelConfig 解密后的值（明文），非 enc: 密文。
+            apiKey: config.apiKey || '',
             workspace: createWorkspaceGuard(WORKSPACE),
             // 传 dataDir 使 GUI 真实聊天路径触发
             // 归档/索引/主动召回（drive 内这些能力依赖 config.dataDir）。
