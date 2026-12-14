@@ -437,6 +437,13 @@ async function cmdRun(cfg, goal, opts, t) {
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
   process.on('SIGINT', onSigint);
+  // 【NRF-WO-071 P02 修复】--abort-after-ms 测试钩子必须在 dual 分支之前注册：
+  // 此前它位于 dual 分支 return 之后，导致 --dual-agent 时取消钩子永远不注册，
+  // 双 Agent 的自动取消无法验收。现在单/双两条路径共享同一个 AbortController 定时器。
+  let abortTimer = null;
+  if (opts.abortAfterMs && Number(opts.abortAfterMs) > 0) {
+    abortTimer = setTimeout(() => { ac.abort(); }, Number(opts.abortAfterMs));
+  }
   // 【NRF-WO-067 P03】进入双 Agent 的条件：用户显式 --dual-agent，或自适应决策判定需要协作
   // （困难区/高风险）。这是"让模型选择真正进入执行链"的关键——adaptive 不再是纯展示。
   const useDualAgent = !!opts.dualAgent || (adaptive?.mode === 'dual');
@@ -540,6 +547,7 @@ async function cmdRun(cfg, goal, opts, t) {
     }
     printSummary({ state: r3Result.devFirst?.state, stopReason: r3Result.devFirst?.stopReason }, session, t);
     process.off('SIGINT', onSigint);
+    if (abortTimer) clearTimeout(abortTimer); // 【NRF-WO-071 P02】dual 路径完成后释放取消定时器
     return { state: TaskState.COMPLETED, result: r3Result };
   }
 
@@ -547,19 +555,16 @@ async function cmdRun(cfg, goal, opts, t) {
     session: session.id, model: cfg.model, window: cfg.contextWindow, maxSteps: cfg.maxSteps,
   })}\x1b[0m\n`);
 
- // 测试钩子：--abort-after-ms N 在 N 毫秒后走同一条 AbortController 取消路径。
- // 【为什么需要】Windows 上 child.kill('SIGINT') 会直接终止进程、不触发 JS 的 SIGINT 处理器，
- // 脚本无法投递真实 Ctrl+C。此钩子让自动化测试仍能覆盖"取消 → 杀进程树 → 落 CANCELLED"整链。
-  let abortTimer = null;
-  if (opts.abortAfterMs && Number(opts.abortAfterMs) > 0) {
-    abortTimer = setTimeout(() => { ac.abort(); }, Number(opts.abortAfterMs));
-  }
-
-  // 【NRF-WO-067 P03】单 Agent 执行的 config：命中自适应选中的模型条目时，用该条目自己的
-  // apiKey（本地模型为空、云端模型有自己的 key），避免把全局 key 发到错误端点。
-  // buildRunConfig 默认取 cfg.apiKey（活动模型）；自适应切换到别的条目时显式覆盖。
+  // 测试钩子 abortTimer 已在 dual 分支前注册（见 :440）；此处不再重复注册。
+  // 【NRF-WO-071 P01 修复】单 Agent 执行的 config：只要执行模型命中了某个配置条目，
+  // 就用该条目自己的 apiKey（本地条目为空、云端条目有自己的 key），避免把全局 key 发到
+  // 错误端点 / 用户显式 --model 选云端条目却拿不到它自己的 key。
+  // 此前仅在 adaptive 分支覆盖（execResolved && adaptive），导致显式 --model 时
+  // adaptive=null，仍沿用全局 active 的 key，形成身份串扰。
+  // 语义与 dual 路径 mkRoleCfg（:507）完全一致：命中用条目自身 key（空也不回退全局），
+  // 未命中才用全局 key。
   const runCfg = buildRunConfig(cfg, workspace);
-  if (execResolved && adaptive) {
+  if (execResolved) {
     runCfg.apiKey = execResolved.apiKey || '';
   }
   const task = await runTask({

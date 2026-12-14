@@ -154,6 +154,9 @@ export async function runArbitration({
       timeoutMs: 180000,
       workspace,
       dataDir,
+      // 【NRF-WO-071 P04 修复】仲裁模型若为需认证的云端端点，必须带自己的 apiKey；
+      // gateway 从 config.apiKey 取 Bearer。此前仲裁 config 无 apiKey → 云端仲裁无认证。
+      apiKey: model.apiKey || '',
       // role=reviewer：只读角色，产出文本即完成（不要求写入证据）
       role: 'reviewer',
       mode: 'review-only',

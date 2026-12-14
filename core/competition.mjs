@@ -204,10 +204,42 @@ export function applyVerdict({
   };
 }
 
+/**
+ * 【NRF-WO-071 P03】判断一次"更正"是否构成对原裁决的合法反向结算。
+ * 【做什么】更正 kind 的名义 delta 必须恰好是原裁决名义 delta 的相反数，这样追加更正
+ *   记录后净转移为 0（真正"撤销 + 改判"），而不是在旧裁决之上凭空叠加转移。
+ * 【为什么存在】前端"更正上一条裁决"曾用 flip：rev-found-defect ↔ rev-false-accusation，
+ *   其余一律 flip 成 rev-found-defect。当原裁决是 dispute / insufficient-evidence /
+ *   both-fault（delta=0）时会被 flip 成 (-1,+1)，凭空转移星数，破坏"证据不足不结算 /
+ *   双方共同失误不结算"与总量守恒纪律。
+ * 【如何实现】用 VERDICT_RULES 的名义 delta 比较：correction.dev === -original.dev 且
+ *   correction.rev === -original.rev。零转移只能被零转移更正。
+ * 【不可破坏的约定】纯函数，不读写状态；不改 VERDICT_RULES、不改 applyVerdict 结算算法。
+ * 【与谁关联】correctVerdict 用它做 Fail-Closed 校验；前端 app.js 更正按钮遵守同一映射。
+ * @returns {boolean}
+ */
+export function isValidCorrection(originalKind, correctionKind) {
+  const original = VERDICT_RULES[originalKind];
+  const correction = VERDICT_RULES[correctionKind];
+  if (!original || !correction) return false;
+  return correction.dev === -original.dev && correction.rev === -original.rev;
+}
+
 /** 人工更正：反向结算原裁决，并追加更正记录（不覆盖历史）。 */
 export function correctVerdict({
   dataDir, competitionId, originalVerdictId, kind, reason = '', source = 'user', taskId = '',
 }) {
+  // 【NRF-WO-071 P03 Fail-Closed】更正必须是对原裁决的合法反向结算：
+  // 未知目标 或 更正 kind 与原 kind 不构成相反 delta → 拒绝，绝不写坏账本。
+  const comp = loadCompetition({ dataDir, competitionId });
+  const original = comp.verdicts.find((v) => v.verdictId === originalVerdictId);
+  if (!original) throw new Error(`correctVerdict: corrects target not found "${originalVerdictId}"`);
+  if (!isValidCorrection(original.kind, kind)) {
+    throw new Error(
+      `correctVerdict: "${kind}" is not a valid reversal of "${original.kind}" ` +
+      `(correction must carry the opposite delta; zero-transfer verdicts cannot be flipped into a transfer)`,
+    );
+  }
   return applyVerdict({
     dataDir, competitionId, kind,
     verdictId: `corrects:${originalVerdictId}`,
