@@ -79,11 +79,17 @@ export function parseArbiterAnswer(text) {
   if (verdict === 'both' || verdict === 'both-faults') verdict = 'both-fault';
   if (verdict === 'unknown' || verdict === 'cannot-decide') verdict = 'insufficient';
   const valid = Boolean(verdict && ARBITER_VERDICTS.includes(verdict) && rm);
+  // 【NRF-WO-073 P2 修复】裁决必须"结论与证据关联"：结构合法（valid）之外，
+  // 还要求 EVIDENCE 行非空（evidenceOk）。此前只校验 REASON，缺证据指针的输出也能被采纳结算。
+  // 保留既有 valid 语义（结构合法 + 结论归一化），新增 evidenceOk 供 runArbitration 做
+  // Fail-Closed 判定，不破坏 parseArbiterAnswer 现有调用与测试。
+  const evidenceOk = Boolean(em && em[1] && em[1].trim());
   return {
     verdict: valid ? verdict : null,
     reason: rm ? rm[1].trim().replace(/\s+/g, ' ').slice(0, 600) : '',
     evidence: em ? em[1].trim().slice(0, 800) : '',
     valid,
+    evidenceOk,
   };
 }
 
@@ -189,6 +195,10 @@ export async function runArbitration({
         timeoutMs: 60000,
         workspace,
         dataDir,
+        // 【NRF-WO-073 P1 修复】与首次请求保持一致：重试也必须带仲裁模型自己的 apiKey。
+        // WO-071 P04 只给首次 config 补了 key，重试遗漏 → 需认证的云端端点格式纠正时
+        // 重试无 Bearer 必失败，仲裁拿不到有效裁决。本地模型无感知，故此前未被发现。
+        apiKey: model.apiKey || '',
         role: 'reviewer',
         mode: 'review-only',
       },
@@ -197,7 +207,8 @@ export async function runArbitration({
     });
     const raw2 = typeof task2?.result === 'string' ? task2.result : '';
     const parsed2 = parseArbiterAnswer(raw2);
-    if (parsed2.valid) {
+    // 【NRF-WO-073 P2】证据缺失不算有效裁决（Fail-Closed），触发重试/保持待裁决。
+    if (parsed2.valid && parsed2.evidenceOk) {
       return {
         ok: true,
         verdict: parsed2.verdict,
@@ -210,15 +221,16 @@ export async function runArbitration({
       };
     }
   }
+  const finalOk = parsed.valid && parsed.evidenceOk; // 【NRF-WO-073 P2】无证据指针 → 不作为有效裁决
   return {
-    ok: parsed.valid,
+    ok: finalOk,
     verdict: parsed.verdict,
     reason: parsed.reason,
     evidence: parsed.evidence,
     raw,
     sessionId: session.id,
     usage: task?.usage ?? null,
-    parsed: parsed.valid,
+    parsed: finalOk,
   };
 }
 

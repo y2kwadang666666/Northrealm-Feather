@@ -540,6 +540,19 @@ const server = http.createServer(async (req, res) => {
       if (dualSessionId) { try { dualSess = store.open(dualSessionId); } catch { dualSess = null; } }
       if (dualSess) { try { dualSess.events.append('message', { message: { role: 'user', content: goal } }); } catch { /* 持久化失败不阻断 */ } }
 
+      // 【NRF-WO-073 P1 修复】双 Agent（竞争/自适应）此前无法真正取消：端点不注册
+      // runningTasks、也不向 runDualAgent 传 signal，前端 abort 只断开 SSE，服务端两个角色
+      // 继续真实执行。这里建立服务端 controller 并注册，使"停止"按钮（/api/cancel）与客户端
+      // 断连都能中止真实请求。不改 runDualAgent 内核——它本就支持 signal（CLI 已在用）。
+      const dualController = new AbortController();
+      const dualTaskKey = dualSessionId || `dual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      runningTasks.set(dualTaskKey, { controller: dualController, session: dualSess, startedAt: Date.now(), message: goal });
+      let dualFinished = false;
+      req.on('close', () => {
+        // 正常结束时 finally 已置 dualFinished；仅中途断开才中止真实任务。
+        if (!dualFinished && !dualController.signal.aborted) dualController.abort('client-closed');
+      });
+
       sseInit(res);
       const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
       sseSend(res, 'started', {
@@ -582,6 +595,10 @@ const server = http.createServer(async (req, res) => {
             contextWindow: m.contextWindow,
             timeoutMs: m.timeoutMs,
             apiKey: m.apiKey,
+            // 【NRF-WO-073 P1 修复】模型条目上配置的 reasoningEffort 此前在双 Agent 路径
+            // 完全失效：resolveModelByName 已解析该字段，但 mkCfg 未透传、runDualAgent 调用
+            // 也未传 devReasoningEffort/revReasoningEffort。补在 config 上供下方读取并传入。
+            reasoningEffort: m.reasoningEffort,
             workspace: createWorkspaceGuard(WORKSPACE),
             dataDir: DATA_DIR,
             maxOutputChars: 8000,
@@ -618,12 +635,19 @@ const server = http.createServer(async (req, res) => {
         // 传入；CLI 复用同一生产核心与授权语义。
         const remediateExecutor = body.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer';
 
+        // 【NRF-WO-073 P1 修复】各角色使用自己模型配置的推理强度（low/medium/high/xhigh），
+        // 与 maxSteps/provider 一样属于"模型身份"的一部分；不再让该配置在双 Agent 中失效。
+        const devCfg073 = mkCfg(devModel);
+        const revCfg073 = mkCfg(revModel);
         const r = await runDualAgent({
           devGoal: goal,
           devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
           revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
-          devConfig: mkCfg(devModel),
-          revConfig: mkCfg(revModel),
+          devConfig: devCfg073,
+          revConfig: revCfg073,
+          devReasoningEffort: devCfg073.reasoningEffort,
+          revReasoningEffort: revCfg073.reasoningEffort,
+          signal: dualController.signal, // 【NRF-WO-073 P1】让"停止"/断连真正中止双 Agent
           remediateExecutor,
           ...(champion ? { champion } : {}),
         });
@@ -654,6 +678,8 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         sseSend(res, 'error', { message: e.message });
       } finally {
+        dualFinished = true;
+        runningTasks.delete(dualTaskKey); // 【NRF-WO-073 P1】任务结束即注销，避免 /api/cancel 误命中
         clearInterval(heartbeat);
         res.end();
       }
@@ -1102,7 +1128,10 @@ const server = http.createServer(async (req, res) => {
  // 控制类：暂停 —— ：真实暂停（安全边界暂停）
       if (intent.kind === MessageKind.PAUSE) {
         const entry = runningTasks.get(sessionId);
-        if (entry) {
+        // 【NRF-WO-073 P0 修复】必须同时具备 controller 与 session 才可能真实暂停：
+        // 只有 session 上有 pauseRequested，drive 循环才会在 step 边界进入 PAUSED。
+        // 缺任一条件都 Fail-Closed 返回 ok:false，绝不返回假成功让前端误显示"已暂停"。
+        if (entry?.session) {
           // 设置暂停标志，drive 循环在下一个 step 边界检测到并进入 PAUSED
           entry.session.pauseRequested = true;
           broadcastModelEvent({ type: 'task.pausing', data: { sessionId, reason: 'user-pause' } });
@@ -1149,6 +1178,12 @@ const server = http.createServer(async (req, res) => {
       let sessionRef = null; // finally 里清理控制器用（session 在 try 内声明，作用域不可达）
 
       try {
+        // 【NRF-WO-073 P1 修复】activeModelObj 原在下方（vision 检测处）才用 const 声明，
+        // 但新建 session 分支的 provider 赋值会先引用它 → ReferenceError(TDZ)：
+        // 直接以不存在的 sessionId 调 /api/chat 必现 500。提到首次使用之前声明，
+        // 下方 vision/reasoningEffort 检测复用同一对象（不重复推导）。
+        const activeModelObj = (Array.isArray(config.models) &&
+          config.models.find((m) => m.name === config.name)) || null;
         let session = sessions.get(sessionId);
         if (!session) {
           session = store.create({
@@ -1176,7 +1211,11 @@ const server = http.createServer(async (req, res) => {
  // 此前 /api/chat 没有把 signal 传给 runTask，前端 abort 只断开了 SSE，
  // 服务端任务仍在继续跑（工具照常执行），停止按钮形同虚设。
         const controller = new AbortController();
-        runningTasks.set(session.id, { controller, startedAt: Date.now(), message });
+        // 【NRF-WO-073 P0 修复】暂停分支（/api/inject）通过 entry.session.pauseRequested
+        // 把标志写到 drive 循环消费的 session 对象上；此前 entry 无 session 字段 →
+        // entry.session.pauseRequested=true 抛 TypeError 被吞成 500，暂停从未真正生效，
+        // 前端却假显示"已暂停"。补上 session 引用即可打通真实暂停链（不改 loop 内核）。
+        runningTasks.set(session.id, { controller, session, startedAt: Date.now(), message });
 
  // 解析附件：从事件日志中查找 attachmentIds 对应的附件元数据
  // 修复：
@@ -1216,9 +1255,7 @@ const server = http.createServer(async (req, res) => {
         }
 
  // 视觉能力检测：模型配置中是否声明了 vision 能力
- // 能力适配：从 config 的 models 数组读取 capabilities
-        const activeModelObj = (Array.isArray(config.models) &&
-          config.models.find((m) => m.name === config.name)) || null;
+ // 能力适配：activeModelObj 已在 try 块开头声明（NRF-WO-073 P1 TDZ 修复），此处直接复用。
         const visionEnabled = !!(activeModelObj?.capabilities?.vision === true ||
           activeModelObj?.vision === true);
         // 推理强度：从模型配置读取 reasoningEffort（仅 reasoning 模型有意义）

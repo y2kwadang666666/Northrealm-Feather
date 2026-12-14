@@ -30,6 +30,26 @@
 import { summarizeDualUsage } from './task.mjs';
 
 /**
+ * 【NRF-WO-073 P0 修复】模型能力排序分（模块级共享）。
+ * 【做什么】把一个模型档案映射为可比较的能力分数：MoE 用激活参为主、Dense 用总参为主，
+ *   上下文容量与可用性作次要加权；参数 unknown 排在已知模型之后（保守，不当弱模型硬派）。
+ * 【为什么提到模块级】原实现把它定义在 planTaskAssignment 内部，却被同模块的另一个纯函数
+ *   resolveAdaptiveExecution（审核模型排序处）跨函数作用域调用 → 3 个及以上本地模型的困难任务
+ *   触发 ReferenceError: capabilityRank is not defined，自适应核心路径整体崩溃。
+ *   两处排序语义必须一致，提到模块级是最小且唯一正确的修复。
+ * 【与谁关联】planTaskAssignment::byStrength（121/147）与 resolveAdaptiveExecution（544）共用。
+ */
+const capabilityRank = (p) => {
+  if (!p) return -1;
+  const known = p.paramKnown && p.paramTotalB > 0;
+  const primaryB = !known ? -1 : (p.modelType === 'moe' ? (p.paramActiveB || 0) : p.paramTotalB);
+  const secondaryB = known ? (p.modelType === 'moe' ? p.paramTotalB : 0) : 0;
+  const ctxScore = Math.min(1, (Number(p.contextWindow) || 0) / 131072);
+  const availScore = p.available === 'available' ? 0.5 : (p.available === 'unlisted' ? 0.2 : 0);
+  return primaryB * 100 + secondaryB * 0.1 + ctxScore + availScore;
+};
+
+/**
  * 【P03】planTaskAssignment —— 本地优先的任务自适应分配。
  *
  * 【做什么】根据任务画像（目标文本、显式难度、显式风险、文件数、跨模块与否）把任务归入
@@ -108,16 +128,8 @@ export function planTaskAssignment({ goal = '', profiles = [], hints = {} } = {}
   // - 上下文容量：次要加权（长上下文处理跨模块/多文件任务更强）。
   // - 运行状态：available > unlisted > unknown，unreachable 已在池过滤阶段排除。
   // - 参数 unknown：排在所有已知参数模型之后（保守，不把 unknown 当弱模型硬派小任务）。
-  const capabilityRank = (p) => {
-    if (!p) return -1;
-    // 能力主分（B）：MoE 用激活参，Dense 用总参；unknown 用 -1 排在已知之后
-    const known = p.paramKnown && p.paramTotalB > 0;
-    const primaryB = !known ? -1 : (p.modelType === 'moe' ? (p.paramActiveB || 0) : p.paramTotalB);
-    const secondaryB = known ? (p.modelType === 'moe' ? p.paramTotalB : 0) : 0;
-    const ctxScore = Math.min(1, (Number(p.contextWindow) || 0) / 131072); // 上下文次要加权，上限 1
-    const availScore = p.available === 'available' ? 0.5 : (p.available === 'unlisted' ? 0.2 : 0);
-    return primaryB * 100 + secondaryB * 0.1 + ctxScore + availScore;
-  };
+  // 【NRF-WO-073 P0】capabilityRank 已提取为模块级共享函数（见文件顶部），供本函数与
+  //   resolveAdaptiveExecution 共用，避免跨作用域调用崩溃与两处排序语义漂移。
   const byStrength = (list) => [...list].sort((a, b) => capabilityRank(b) - capabilityRank(a));
   const localStrongest = byStrength(local)[0] || null;
   const localSmallest = byStrength(local).slice(-1)[0] || null;
@@ -539,12 +551,18 @@ export function resolveAdaptiveExecution({ goal = '', profiles = [], hints = {} 
       if (reviewer) reasons.push(`审核用云端高级模型[${plan.cloudName}]做关键判断`);
     }
     if (!reviewer) {
+      // 【NRF-WO-073 P1 修复】"独立审核模型"必须按**物理模型**判定，不能只看显示名 name。
+      // 此前仅按 name 去重：同 modelId + 同端点、仅 name 不同的两个条目（别名）会被当成
+      // 两个独立模型 → 退化为同一权重自审，架空"避免自己审自己"承诺与空壳 PASS 治理前提。
+      // 同模型判据：modelId 与 baseURL 均相同（两者都来自配置，非空时视为同一物理模型）。
+      const samePhysical = (a, b) => Boolean(a && b && a.modelId && b.modelId &&
+        a.modelId === b.modelId && a.baseURL === b.baseURL);
       const localOthers = profiles
-        .filter((p) => p.location === 'local' && p.available !== 'unreachable' && p.name !== primary?.name)
+        .filter((p) => p.location === 'local' && p.available !== 'unreachable' && !samePhysical(p, primary))
         .sort((a, b) => capabilityRank(b) - capabilityRank(a));
-      reviewer = localOthers[0] || primary; // 只有一个本地模型时退回同模型（独立 Session 审核）
+      reviewer = localOthers[0] || primary; // 只有一个物理模型时退回同模型（独立 Session 审核）
       if (reviewer && !plan.upgradeToCloud) {
-        reasons.push(reviewer && primary && reviewer.name === primary.name
+        reasons.push(samePhysical(reviewer, primary)
           ? '仅一个本地可用模型 → 审核用独立 Session + 只读工具（同模型，非同上下文）'
           : `审核用另一个本地模型[${reviewer.name}]（与施工模型不同，避免自己审自己；不调用云端）`);
       }

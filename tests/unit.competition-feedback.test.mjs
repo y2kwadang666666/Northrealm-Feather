@@ -232,3 +232,22 @@ test('C07（P05）: Reviewer 接管整改不自动计分——champion 在场时
     assert.equal(after.verdicts.length, 0, '未裁决不得写入任何裁决记录');
   } finally { await srv.close(); }
 });
+
+test('C08【NRF-WO-073 P2】: 反馈跳过更正记录，不把撤销当独立胜负', () => {
+  const comp = {
+    dev: { stars: 1000 }, rev: { stars: 1000 }, initialStars: 1000,
+    verdicts: [
+      { verdictId: 'v1', kind: 'dev-false-accusation', reason: 'rev 误判', delta: { dev: 1, rev: -1 }, starsAfter: { dev: 1001, rev: 999 } },
+      // 更正 v1：撤销惩罚，dev 回到 1000、rev 回到 1000 —— 净效果 0，不是新一轮胜利
+      { verdictId: 'v1c', corrects: 'v1', kind: 'rev-correct', reason: '撤销误判', delta: { dev: -1, rev: 1 }, starsAfter: { dev: 1000, rev: 1000 } },
+    ],
+  };
+  const fb = competitionFeedback(comp, { role: 'developer' });
+  assert.match(fb, /dev-false-accusation/, '反馈应基于原裁决');
+  assert.doesNotMatch(fb, /rev-correct/, '不得把更正记录当独立胜负');
+  assert.match(fb, /\+1 星/, '应如实反映原裁决的 +1（而非更正的 -1）');
+
+  // 全部是更正记录 → 无可反馈的独立胜负 → 空串（零注入）
+  const onlyCorrections = { ...comp, verdicts: [comp.verdicts[1]] };
+  assert.equal(competitionFeedback(onlyCorrections, { role: 'developer' }), '', '仅有更正记录时不注入反馈');
+});

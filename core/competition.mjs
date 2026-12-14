@@ -253,7 +253,12 @@ export function correctVerdict({
  * @returns {string} 无待通知内容时返回 ''
  */
 export function competitionFeedback(comp, { role = 'developer' } = {}) {
-  const last = comp.verdicts[comp.verdicts.length - 1];
+  // 【NRF-WO-073 P2 修复】更正记录（corrects）只是撤销/对冲原裁决，净效果为 0，
+  // 不是一轮独立胜负。此前直接取最后一条，若最后是更正，模型会被告知"上一轮我 +1 星"
+  // （实为撤销原 -1），把更正当胜利写入长期判断。取最后一条**非更正**裁决作为反馈依据。
+  // 若全部都是更正记录，则无可反馈的独立胜负 → 返回空串（不注入，零额外 Token）。
+  const verdicts = Array.isArray(comp?.verdicts) ? comp.verdicts : [];
+  const last = [...verdicts].reverse().find((v) => v && !v.corrects) || null;
   if (!last) return '';
   const me = role === 'developer' ? comp.dev.stars : comp.rev.stars;
   const other = role === 'developer' ? comp.rev.stars : comp.dev.stars;

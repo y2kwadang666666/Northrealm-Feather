@@ -2186,9 +2186,8 @@ async function stopTask() {
 async function pauseTask() {
   const sid = currentSessionId;
   if (!sid) return;
-  setTaskStatus(t('pausing'), 'warn');
   try {
-    await fetch('/api/inject', {
+    const r = await fetch('/api/inject', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // 【NRF-WO-071 P05 修复】此前发 '__pause__'，后端 classifyMessage 的暂停正则
@@ -2196,8 +2195,18 @@ async function pauseTask() {
       // 被当消息写进会话，暂停分支永不命中。改发后端可识别的整句暂停指令。
       body: JSON.stringify({ sessionId: sid, message: '暂停' }),
     });
+    const d = await r.json().catch(() => ({}));
+    // 【NRF-WO-073 P0 修复】此前无论后端返回什么都在请求前显示"暂停中"，
+    // 后端 no-running-task/500 时用户看到假状态（任务其实仍在跑）。
+    // 只有后端确认 ok:true 才进入暂停态，否则如实回退并显示真实原因。
+    if (d.ok === true) {
+      setTaskStatus(t('pausing'), 'warn');
+    } else {
+      setTaskStatus(t('noRunningTask') || 'no running task to pause', 'warn');
+    }
   } catch (e) {
     console.error('pause:', e);
+    setTaskStatus(t('noRunningTask') || 'pause request failed', 'warn');
   }
 }
 

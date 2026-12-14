@@ -187,3 +187,14 @@ test('A10: 裁决提示词明确标注 claim 与 rebuttal 均为主张而非事�
   assert.match(prompt, /CLAIM, not established fact/i, '必须标明主张不是既定事实');
   assert.match(prompt, /Do not invent facts/i, '必须禁止编造事实');
 });
+
+test('A11【NRF-WO-073 P2】: 裁决结构合法但缺 EVIDENCE → evidenceOk=false（Fail-Closed）', () => {
+  const withEvidence = parseArbiterAnswer('VERDICT: reviewer\nREASON: 有真实缺陷\nEVIDENCE: src/app.js:12');
+  assert.equal(withEvidence.valid, true);
+  assert.equal(withEvidence.evidenceOk, true, '有证据指针应通过');
+  const withoutEvidence = parseArbiterAnswer('VERDICT: reviewer\nREASON: 有真实缺陷');
+  assert.equal(withoutEvidence.valid, true, '结构仍合法（保持既有语义）');
+  assert.equal(withoutEvidence.evidenceOk, false, '缺证据指针必须 Fail-Closed');
+  const emptyEvidence = parseArbiterAnswer('VERDICT: reviewer\nREASON: r\nEVIDENCE:   ');
+  assert.equal(emptyEvidence.evidenceOk, false, '空证据指针必须 Fail-Closed');
+});

@@ -647,14 +647,23 @@ export async function runDualAgent({
      const completion = await runTask({
        session: revSess, goal: completionGoal,
        registry: revReg,
-       config: { ...revConfig, ...revCtxSlim, role: 'reviewer', memory: false, maxSteps: 3 },
+       // 【NRF-WO-073 P0 修复】补全请求同样受 WO-070 固定审核预算约束：budgetExtensions:0，
+       // 杜绝"首轮 12 步 + 补全 3→15 步"绕过审核上限。只规范化裁决，不重新审核/不扩展预算。
+       config: { ...revConfig, ...revCtxSlim, role: 'reviewer', memory: false, maxSteps: 3, budgetExtensions: 0 },
        signal,
        onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
        reasoningEffort: revReasoningEffort,
      });
     const completionText = _rt(completion);
     completionTask = completion; // 【NRF-WO-069 P02】保留usage，不丢弃真实请求成本
-    structuredVerdict = parseStructuredVerdict(completionText, completion.state);
+    // 【NRF-WO-073 P0 修复】Fail-Closed 击穿：首轮审核若因预算耗尽/失败被判 FAILED，
+    // 原 parseStructuredVerdict 会用 FAILED 拦截；但补全任务自身通常是 COMPLETED，
+    // 此前传 completion.state 使这道防线失效 → 未审完的报告被补全请求"洗白"成 PASS。
+    // 修复：把首轮审核状态 revResult0.state 一并传入，只要首轮 FAILED 就继续拦截。
+    const effectiveReviewState = (revResult0?.state === 'FAILED')
+      ? 'FAILED'
+      : completion.state;
+    structuredVerdict = parseStructuredVerdict(completionText, effectiveReviewState);
     if (structuredVerdict) verdictSource = 'structured-after-completion';
    } catch (e) {
      onEvent?.({ type: 'dual-agent:verdict-completion-failed', data: { error: String(e?.message ?? e).slice(0, 120) } });

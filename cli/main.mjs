@@ -512,6 +512,9 @@ async function cmdRun(cfg, goal, opts, t) {
         provider: resolved?.provider || cfg.provider || 'ollama',
       },
       apiKey: resolved ? (resolved.apiKey || '') : cfg.apiKey,
+      // 【NRF-WO-073 P1 修复】尊重模型条目上配置的 reasoningEffort（resolveModelByName 已解析），
+      // 与 GUI 双 Agent 路径保持一致；此前 CLI 双 Agent 完全忽略该字段。
+      reasoningEffort: resolved?.reasoningEffort,
       dataDir: cfg.dataDir,
     });
     // 【NRF-WO-065 P02 修复】整改执行者：'developer'（默认，原 Developer 整改）|
@@ -521,10 +524,14 @@ async function cmdRun(cfg, goal, opts, t) {
     if (!opts.quiet && remediateExecutor === 'reviewer') {
       process.stdout.write(`\x1b[35m[dual-agent] remediateExecutor=reviewer（用户授权 Reviewer 接管整改）\x1b[0m\n`);
     }
+    const devRoleCfg073 = mkRoleCfg(dev0, devResolved);
+    const revRoleCfg073 = mkRoleCfg(rev0, revResolved);
     const r3Result = await runDualAgent({
       devGoal,
-      devConfig: mkRoleCfg(dev0, devResolved),
-      revConfig: mkRoleCfg(rev0, revResolved),
+      devConfig: devRoleCfg073,
+      revConfig: revRoleCfg073,
+      devReasoningEffort: devRoleCfg073.reasoningEffort,
+      revReasoningEffort: revRoleCfg073.reasoningEffort,
       remediateExecutor,
       signal: ac.signal,
       ...(champion ? { champion } : {}),

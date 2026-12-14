@@ -225,3 +225,36 @@ test('G03: 无运行任务时注入 → no-running-task，不假装成功', asyn
     await shutdown(ctx);
   }
 });
+
+test('G04: 【NRF-WO-073 P0】运行中注入"暂停" → ok:true 且任务真实进入 PAUSED（不再 500/假状态）', async () => {
+  // 让模型持续返回工具调用（永不自行给出最终文本），loop 才会不断回到 while 顶部
+  // 的 pauseRequested 检测点；若返回文本，loop 会在同一 step 内判 COMPLETED，pause 来不及生效。
+  // 用 fn 形态无限返回 list_directory，制造稳定的运行窗口。
+  const ctx = await bootGui((i) => ({ toolCalls: [{ name: 'list_directory', arguments: { path: '.' } }] }));
+  try {
+    const created = await req(ctx.port, 'POST', '/api/sessions', {});
+    assert.equal(created.status, 201);
+    const sessionId = created.json.id;
+
+    const chat = startChat(ctx.port, sessionId, '介绍一下这个项目');
+    // 等任务进入运行（若干 step 后再注入暂停，确保 pauseRequested 在某个 step 边界被消费）
+    await new Promise((r) => setTimeout(r, 600));
+
+    const inj = await req(ctx.port, 'POST', '/api/inject', { sessionId, message: '暂停' });
+    assert.equal(inj.status, 200, `暂停请求不得 500，实际 ${inj.status}`);
+    assert.equal(inj.json.ok, true, `运行中任务暂停应成功，实际 ${JSON.stringify(inj.json)}`);
+    assert.equal(inj.json.action, 'pausing', `应识别为暂停，实际 ${JSON.stringify(inj.json)}`);
+
+    // loop 在当前 model 请求返回后、下一 step 边界检测 pauseRequested → PAUSED，
+    // 需等待第二步延迟结束（1500ms）后再给检测留余量。
+    await new Promise((r) => setTimeout(r, 3200));
+    const evFile = path.join(ctx.home, 'data', 'sessions', sessionId, 'events.jsonl');
+    const raw = fs.existsSync(evFile) ? fs.readFileSync(evFile, 'utf8') : '';
+    const sseTypes = chat.events.map((e) => e.type).join(',');
+    assert.match(raw, /"to":"PAUSED"/,
+      `事件日志应有 PAUSED 迁移（真实暂停，非假状态）；SSE=[${sseTypes}]；实际片段：${raw.slice(-500)}`);
+    await Promise.race([chat.done, new Promise((r) => setTimeout(r, 8000))]);
+  } finally {
+    await shutdown(ctx);
+  }
+});
