@@ -769,7 +769,11 @@ export async function runDualAgent({
        session: recheckSess,
        goal: buildRecheckGoal(devGoal, _rt(devSecond)),
        registry: revReg,
-       config: { ...revConfig, mode: 'review-only', role: 'reviewer', memory: false },
+       // 【NRF-WO-075 P03 修复】复审(recheck)与首轮审核同属 Reviewer，必须遵守 WO-070 固定预算：
+       // 此处未设 budgetExtensions 会回落 loop.mjs 默认 2 → 12→24→48 步动态扩展，绕过固定审核上限。
+       // 补 budgetExtensions:0 与首轮(revResult0)/补全一致，保持"有限推理 + Fail-Closed"语义。
+       // 不改 enableRecheck 默认值（默认关闭属产品决策），仅在显式开启复审时约束预算。
+       config: { ...revConfig, mode: 'review-only', role: 'reviewer', memory: false, budgetExtensions: 0 },
        signal,
        onEvent: (ev) => { revCtx?.onEvent?.(ev); onEvent?.(ev); },
        reasoningEffort: revReasoningEffort,
