@@ -416,25 +416,36 @@ const server = http.createServer(async (req, res) => {
             maxOutputTokens: config.maxOutputTokens, provider: config.provider, apiKey: config.apiKey || '' };
         }
         const wantModel = arbModelCfg.model;
-        // 【NRF-WO-076 P01】独立性判定（在 runArbitration 前计算，使用 config 的模型列表）：
-        // 仲裁模型物理身份（baseURL + modelId）与参赛者比对。
-        // 物理相同 → independent=false（如实标记，不伪造独立性）。
-        // 无法从 config 解析参赛者端点 → independent='unknown'（不静默假设独立）。
-        const devModelId = (compForModel?.dev?.model || '').toLowerCase();
-        const revModelId = (compForModel?.rev?.model || '').toLowerCase();
-        const arbModelIdLower = (wantModel || '').toLowerCase();
-        const arbBaseLower = (arbModelCfg.baseURL || '').toLowerCase().replace(/\/+$/, '');
-        const devEntry = Array.isArray(config.models) ? config.models.find((m) => (m.modelId || m.model || '').toLowerCase() === devModelId) : null;
-        const revEntry = Array.isArray(config.models) ? config.models.find((m) => (m.modelId || m.model || '').toLowerCase() === revModelId) : null;
-        const devBaseLower = (devEntry?.baseURL || '').toLowerCase().replace(/\/+$/, '');
-        const revBaseLower = (revEntry?.baseURL || '').toLowerCase().replace(/\/+$/, '');
+        // 【NRF-WO-076 P01 / NRF-WO-077 P01 修复】独立性判定（在 runArbitration 前计算）。
+        // 【做什么】按物理身份（baseURL + modelId）比对仲裁模型与两名参赛者，输出 independent。
+        // 【为什么改】WO-076 首版用 config.models.find(by modelId) 猜参赛者端点，与实际请求口径
+        // 不一致：mkCfg（:626）与仲裁解析（:403）都走 resolveModelByName（name 优先→modelId→歧义 null
+        // →回退全局 baseURL）。当"同 modelId 多端点 + activeModel 指向非首项"时，.find() 取首项端点
+        // 与实际回退端点分叉 → 真实运行中已复现"仲裁与 Dev 物理相同却报 independent=true"（Fail-Open）。
+        // 【如何实现】参赛者端点复用 resolveModelByName 同口径解析（歧义 null → 回退全局 config.baseURL，
+        // 与实际请求 mkCfg 完全一致）；仅在能确定三方物理身份时才判定 true/false，
+        // 任一身份无法确认（无参赛者配置 / 端点为空）→ 'unknown'（Fail-Closed，不伪称独立）。
+        // 【与谁关联】mkCfg(:626)、仲裁解析(:403)、core/adaptive.mjs::samePhysical(:558)、
+        //   FEATURES.md §23.4 独立性契约。
+        const physicalKey = (entry, fallbackModel) => {
+          const model = (entry?.modelId || entry?.model || fallbackModel || '').toLowerCase();
+          const base = (entry?.baseURL || config.baseURL || '').toLowerCase().replace(/\/+$/, '');
+          return { model, base };
+        };
+        const resolved = (selector) => resolveModelByName(config, selector);
+        const devSelector = compForModel?.dev?.model || '';
+        const revSelector = compForModel?.rev?.model || '';
+        const arbResolved = matched; // 仲裁用已解析的 matched（歧义时为 null，arbModelCfg 已回退全局）
+        const arbKey = physicalKey(arbResolved, wantModel);
+        const devKey = physicalKey(resolved(devSelector), devSelector);
+        const revKey = physicalKey(resolved(revSelector), revSelector);
         let independent;
-        if (devModelId || revModelId) {
-          const isSameAsDev = devModelId && arbModelIdLower === devModelId && devBaseLower && arbBaseLower === devBaseLower;
-          const isSameAsRev = revModelId && arbModelIdLower === revModelId && revBaseLower && arbBaseLower === revBaseLower;
-          independent = !(isSameAsDev || isSameAsRev);
+        if (!arbKey.base || ((devSelector && !devKey.base) || (revSelector && !revKey.base))) {
+          independent = 'unknown'; // 端点无法确认 → 不静默假设独立
         } else {
-          independent = 'unknown'; // 无法从 config 解析参赛者端点，不静默假设
+          const sameAsDev = Boolean(devKey.model && devKey.base && arbKey.model === devKey.model && arbKey.base === devKey.base);
+          const sameAsRev = Boolean(revKey.model && revKey.base && arbKey.model === revKey.model && arbKey.base === revKey.base);
+          independent = !(sameAsDev || sameAsRev);
         }
         const arb = await runArbitration({
           dataDir: DATA_DIR,
