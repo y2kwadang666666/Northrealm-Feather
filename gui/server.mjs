@@ -25,6 +25,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runTask, resumeTask } from '../core/loop.mjs';
 import { runDualAgent, summarizeDualUsage } from '../core/task.mjs';
+// 【NRF-WO-078 P01】统一 usage 展示结构（single/dual/arbitration 三路径兼容）。
+import { toDisplayUsage } from '../core/usage.mjs';
 import {
   createCompetition, loadCompetition, competitionExists, applyVerdict, correctVerdict,
   setCompetitionArbModel,
@@ -469,6 +471,9 @@ const server = http.createServer(async (req, res) => {
           settled: false,
           sessionId: arb.sessionId,
           usage: arb.usage,
+          // 【NRF-WO-078 P01】仲裁 usage 统一展示结构（camelCase + 状态），
+          // 原 snake_case usage 字段保留不变，供既有消费者使用。
+          usageDisplay: toDisplayUsage(arb.usage),
           rawHead: (arb.raw || '').slice(0, 1200),
           competitionId,
           // 真实裁决模型身份（G03 取证用）；来自显式请求或比赛选定模型，不伪造
@@ -709,7 +714,16 @@ const server = http.createServer(async (req, res) => {
             verdict: '',
             remediationExecutor: 'none',
             emptyShellPass: false,
-            usage: { developer: { total: singleTask?.usage?.total_tokens || 0, requests: 1 }, reviewer: { total: 0, requests: 0 }, total: { total: singleTask?.usage?.total_tokens || 0, requests: 1 } },
+            // 【NRF-WO-078 P01】single 分支 usage 结构与 dual(summarizeDualUsage) 对齐：
+            // 统一 {developer,reviewer,total} × {prompt,completion,total,requests}，
+            // 各角色附 source/status（严格区分 measured/unavailable/pending），
+            // 保留全部旧字段（total/requests）不破坏既有消费者。
+            usage: (() => {
+              const d = toDisplayUsage(singleTask?.usage);
+              const role = (x) => ({ prompt: x.promptTokens, completion: x.completionTokens, total: x.totalTokens, requests: x.requests, source: x.source, status: x.status });
+              const zero = role(toDisplayUsage(null));
+              return { developer: role(d), reviewer: { ...zero }, total: role(d) };
+            })(),
             revDelta: null,
             _diag: null,
             protocol: 'single-adaptive',

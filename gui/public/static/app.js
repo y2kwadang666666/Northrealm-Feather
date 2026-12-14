@@ -3541,6 +3541,24 @@ async function runChampionTask(message) {
         }
         wrap.appendChild(block);
       }
+      // 【NRF-WO-078 P01】分角色 Token 展示：Developer / Reviewer / 总计，
+      // 复用 dual-report 容器（不新增页面）。仲裁 Token 在仲裁面板单独展示。
+      // source/status 严格区分 measured/unavailable/pending，不把零值伪装为已测量。
+      const usage = finalPayload?.usage;
+      if (usage) {
+        const tok = document.createElement('div');
+        tok.className = 'dual-part';
+        tok.style.cssText = 'font-size:12px;opacity:.85;border-top:1px solid rgba(128,128,128,.25);padding-top:8px;margin-top:8px';
+        const fmt = (label, x) => {
+          const total = Number(x?.total ?? 0);
+          const req = Number(x?.requests ?? 0);
+          const st = x?.status || (x?.source === 'measured' ? 'measured' : 'unavailable');
+          const mark = st === 'measured' ? '' : ' (' + st + ')';
+          return label + ': ' + total + ' tok / ' + req + ' req' + mark;
+        };
+        tok.textContent = [fmt('Developer', usage.developer), fmt('Reviewer', usage.reviewer), fmt('总计', usage.total)].join('  ·  ');
+        wrap.appendChild(tok);
+      }
       if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
       assistantDiv.querySelector('.content').innerHTML = '';
       assistantDiv.querySelector('.content').appendChild(wrap);
@@ -3658,6 +3676,13 @@ async function requestArbitration() {
       // 【NRF-WO-076 P01】显示独立性标记
       if (d.independent === false) {
         lines.push('⚠ 仲裁模型与参赛者物理相同（非独立裁决）');
+      }
+      // 【NRF-WO-078 P01】仲裁 Token 独立展示（与 Dev/Rev 分列，不入参赛者归因）
+      const ud = d.usageDisplay;
+      if (ud) {
+        const st = ud.status || ud.source || 'unavailable';
+        lines.push('仲裁 Token：' + ud.totalTokens + ' tok / ' + ud.requests + ' req'
+          + (st === 'measured' ? '' : ' (' + st + ')'));
       }
       lines.push('');
       lines.push('（未自动结算，需你确认后才改变星数）');
