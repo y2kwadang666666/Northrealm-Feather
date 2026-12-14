@@ -3119,6 +3119,7 @@ const champion = {
   competitionId: '',
   devModel: '',
   revModel: '',
+  arbModel: '',
   initialStars: 1000,
   dev: { stars: 1000, model: '' },
   rev: { stars: 1000, model: '' },
@@ -3169,6 +3170,7 @@ async function loadChampionState() {
     champion.initialStars = d.initialStars;
     champion.dev = { stars: d.dev.stars, model: d.dev.model };
     champion.rev = { stars: d.rev.stars, model: d.rev.model };
+    if (d.arbModel !== undefined) champion.arbModel = d.arbModel;
     champion.verdicts = d.verdicts || [];
     renderChampionBar();
     return d;
@@ -3187,6 +3189,7 @@ async function ensureCompetition() {
     initialStars: champion.initialStars || 1000,
     devModel: champion.devModel || activeModelId,
     revModel: champion.revModel || activeModelId,
+    arbModel: champion.arbModel || '',
     conversationId: currentSessionId || '',
   };
   const r = await fetch('/api/champion/create', {
@@ -3200,6 +3203,7 @@ async function ensureCompetition() {
     champion.initialStars = d.initialStars;
     champion.dev = { stars: d.dev.stars, model: d.dev.model };
     champion.rev = { stars: d.rev.stars, model: d.rev.model };
+    if (d.arbModel !== undefined) champion.arbModel = d.arbModel;
     renderChampionBar();
   }
   return d;
@@ -3553,12 +3557,15 @@ async function runChampionTask(message) {
 }
 
 /**
- * renderChampModels — 填充双方模型下拉（来自真实已配置模型，不硬编码）
- * 允许同一模型复用：两个角色各持独立 Session，模型复用 ≠ 上下文复用。
+ * renderChampModels — 填充三方模型下拉（来自真实已配置模型，不硬编码）
+ * 允许同一模型复用：各角色各持独立 Session，模型复用 ≠ 上下文复用。
+ * 【NRF-WO-076 P01】新增仲裁模型 select：用户从已配置模型列表中选定独立仲裁模型，
+ * 持久化到 localStorage + 比赛账本（via /api/champion/arb-model），刷新后恢复。
  */
 function renderChampModels() {
   const ds = champEl('champ-dev-model-select');
   const rs = champEl('champ-rev-model-select');
+  const ab = champEl('champ-arb-model-select');
   if (!ds || !rs) return;
   const opts = modelsCache.map((m) => {
     // 配置条目的真实模型 id 在 modelId（早期版本可能用 model）
@@ -3568,8 +3575,10 @@ function renderChampModels() {
   if (!opts) return;
   ds.innerHTML = opts;
   rs.innerHTML = opts;
+  if (ab) ab.innerHTML = opts;
   if (champion.devModel) ds.value = champion.devModel;
   if (champion.revModel) rs.value = champion.revModel;
+  if (ab && champion.arbModel) ab.value = champion.arbModel;
   if (!ds.dataset.bound) {
     ds.dataset.bound = '1';
     ds.addEventListener('change', () => {
@@ -3585,6 +3594,25 @@ function renderChampModels() {
       try { localStorage.setItem('feather-champ-rev-model', rs.value); } catch { /* ignore */ }
       renderChampionBar();
       loadChampionState().then(renderChampionBar);
+    });
+  }
+  // 【NRF-WO-076 P01】仲裁模型变更：持久化到 localStorage + 比赛账本
+  if (ab && !ab.dataset.bound) {
+    ab.dataset.bound = '1';
+    ab.addEventListener('change', async () => {
+      champion.arbModel = ab.value;
+      try { localStorage.setItem('feather-champ-arb-model', ab.value); } catch { /* ignore */ }
+      renderChampionBar();
+      // 持久化到比赛账本（已有比赛时）
+      if (champion.competitionId) {
+        try {
+          await fetch('/api/champion/arb-model', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ competitionId: champion.competitionId, arbModel: ab.value }),
+          });
+        } catch { /* 账本写入失败不阻塞 UI，下次 create 会补 */ }
+      }
     });
   }
 }
@@ -3603,8 +3631,9 @@ async function requestArbitration() {
 
   const payload = {
     competitionId: champion.competitionId,
-    // 裁决模型 = 本场比赛选定的 Developer 模型；不静默使用全局 activeModel。
-    model: champion.devModel || undefined,
+    // 【NRF-WO-076 P01】裁决模型 = 用户选定的仲裁模型（独立于参赛者）；
+    // 未设定时回退 Developer 模型（后端会标记 independent=false）。
+    model: champion.arbModel || champion.devModel || undefined,
     requirement: lastDual.goal || '',
     reviewerClaim: lastDual.revReport || '',
     developerRebuttal: lastDual.devReport || '',
@@ -3626,6 +3655,10 @@ async function requestArbitration() {
         '依据：' + (d.reason || '(none)'),
       ];
       if (d.evidence) lines.push('证据：' + d.evidence);
+      // 【NRF-WO-076 P01】显示独立性标记
+      if (d.independent === false) {
+        lines.push('⚠ 仲裁模型与参赛者物理相同（非独立裁决）');
+      }
       lines.push('');
       lines.push('（未自动结算，需你确认后才改变星数）');
       bodyEl.textContent = lines.join('\n');
@@ -3696,6 +3729,8 @@ function initChampion() {
   try {
     champion.devModel = localStorage.getItem('feather-champ-dev-model') || champion.devModel || actId;
     champion.revModel = localStorage.getItem('feather-champ-rev-model') || champion.revModel || actId;
+    // 【NRF-WO-076 P01】恢复仲裁模型选择（未设定时为空，仲裁回退 Developer 并标记 non-independent）
+    champion.arbModel = localStorage.getItem('feather-champ-arb-model') || champion.arbModel || '';
   } catch {
     if (!champion.devModel) champion.devModel = actId;
     if (!champion.revModel) champion.revModel = actId;

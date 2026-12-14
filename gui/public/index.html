@@ -158,6 +158,10 @@
             <span>Reviewer 模型</span>
             <select id="champ-rev-model-select" class="champ-select"></select>
           </label>
+          <label class="champ-model-row">
+            <span>仲裁模型</span>
+            <select id="champ-arb-model-select" class="champ-select"></select>
+          </label>
         </div>
         <div class="champ-modal-actions">
           <button type="button" class="champ-btn champ-btn-dev" data-verdict="dev-delivered-clean" data-side="dev">Developer 正确</button>
@@ -472,13 +476,6 @@
             <label data-i18n="general.workspace">当前工作区</label>
             <span id="sc-workspace" class="sc-mono sc-readonly"></span>
           </div>
-          <div class="setting-row">
-            <label data-i18n="general.sessRestore">会话恢复策略</label>
-            <select id="sc-sess-restore" class="select">
-              <option value="auto" data-i18n="general.restoreAuto">自动恢复等待中任务</option>
-              <option value="manual" data-i18n="general.restoreManual">仅手动恢复</option>
-            </select>
-          </div>
         </div>
       </div>
 
@@ -529,10 +526,6 @@
               <option value="dark" data-i18n="pref.dark">深色</option>
               <option value="system" data-i18n="pref.system">跟随系统</option>
             </select>
-          </div>
-          <div class="setting-row">
-            <label data-i18n="personal.anim">动画</label>
-            <label class="switch"><input type="checkbox" id="sc-anim" checked><span class="switch-track"></span></label>
           </div>
         </div>
         <div class="sc-card">
