@@ -605,6 +605,61 @@ const server = http.createServer(async (req, res) => {
           };
         };
 
+        // 【NRF-WO-075 P01 修复】自适应 single 模式真正单执行：此前 GUI 无论 adaptive 决策是
+        // single/dual 都无条件 runDualAgent（启动 Developer + Reviewer 两个模型），与 CLI
+        // （main.mjs::useDualAgent = adaptive.mode === 'dual'）不一致：简单任务被无意义地
+        // 启动审核、SSE 显示"单 Agent"却实际双模型调用，违背"省成本"承诺（adaptive.mjs 契约）。
+        // 最小修复：single 且非竞赛（竞赛必须双模型对抗）时，复用现有 runTask + mkCfg(devModel)
+        // 走单模型执行，SSE 契约（started 已发 / final / done）与前端保持一致，不重建内核。
+        // 与谁关联：core/adaptive.mjs(resolveAdaptiveExecution::mode)、cli/main.mjs(useDualAgent)、
+        //   core/task.mjs(runDualAgent)、gui/public/static/app.js(runAdaptiveTask 消费 final/done)。
+        if (adaptiveDecision?.mode === 'single' && !useChampion) {
+          const singleCfg = mkCfg(devModel); // 自适应选中的执行者（已含 apiKey/reasoningEffort）
+          let singleSess = dualSess;
+          if (!singleSess) {
+            singleSess = store.create({
+              workspace: WORKSPACE,
+              model: { baseURL: singleCfg.model.baseURL, model: singleCfg.model.model, provider: singleCfg.model.provider || config.provider || 'openai',
+                contextWindow: singleCfg.contextWindow, maxOutputTokens: singleCfg.maxOutputTokens },
+            });
+            singleSess.artifactDir = store.artifactDirOf(singleSess.id);
+            sessions.set(singleSess.id, singleSess);
+          }
+          const singleRegistry = createRegistry();
+          sseSend(res, 'session', { id: singleSess.id });
+          const singleTask = await runTask({
+            session: singleSess,
+            goal,
+            registry: singleRegistry,
+            signal: dualController.signal,
+            config: { ...singleCfg, persona: config.persona || '', taskIntent: undefined },
+            reasoningEffort: singleCfg.reasoningEffort,
+            onEvent: (e) => {
+              sseSend(res, e.type, e.data);
+              if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') {
+                sseSend(res, 'delta', { text: e.data.delta });
+              }
+            },
+          });
+          const singleText = String(singleTask?.result ?? '');
+          // final 契约与 dual 路径一致：devFirst 承载单任务结果，其余留空；前端按 finalReport 渲染。
+          sseSend(res, 'final', {
+            devFirst: { state: singleTask?.state, steps: singleTask?.stepIndex, result: singleText },
+            revResult: { state: 'SKIPPED', steps: 0, result: '' },
+            devSecond: { state: 'SKIPPED', steps: 0, result: '' },
+            finalReport: singleText,
+            verdict: '',
+            remediationExecutor: 'none',
+            emptyShellPass: false,
+            usage: { developer: { total: singleTask?.usage?.total_tokens || 0, requests: 1 }, reviewer: { total: 0, requests: 0 }, total: { total: singleTask?.usage?.total_tokens || 0, requests: 1 } },
+            revDelta: null,
+            _diag: null,
+            protocol: 'single-adaptive',
+            adaptive: { mode: 'single', executorName: devModel },
+          });
+          if (singleSess) { try { singleSess.events.append('message', { message: { role: 'assistant', content: singleText } }); } catch { /* 持久化失败不阻断 */ } }
+          sseSend(res, 'done', { ok: true, mode: 'single' });
+        } else {
         // 最强AI：注入游戏介绍（含真实星数）+ 记录模型身份
         let champion;
         if (useChampion) {
@@ -675,6 +730,7 @@ const server = http.createServer(async (req, res) => {
         // 任务报告写入会话（供刷新恢复）
         if (dualSess) { try { dualSess.events.append('message', { message: { role: 'assistant', content: String(r.finalReport || '') } }); } catch { /* 持久化失败不阻断 */ } }
         sseSend(res, 'done', { ok: true });
+        } // end if(single)/else(dual) —— NRF-WO-075 P01
       } catch (e) {
         sseSend(res, 'error', { message: e.message });
       } finally {
@@ -791,6 +847,7 @@ const server = http.createServer(async (req, res) => {
  // API: 合并导入配置（设置中心"数据"分类）
  // 安全：只合并 models 数组（按 name 去重，已存在则更新）、activeModel/maxSteps/language 可选覆盖；
  // 不接受任意顶层字段，避免注入非预期配置项。导入前校验 JSON 结构与模型字段完整性。
+ // 【NRF-WO-075 P04】导入的明文 apiKey 落盘前必须加密（与 save-model 同口径），杜绝明文落盘。
     if (pathname === '/api/config/import' && req.method === 'POST') {
       const body = await readBody(req);
       const data = body?.data;
@@ -824,6 +881,18 @@ const server = http.createServer(async (req, res) => {
       if (data.activeModel && byName.has(data.activeModel)) cfg.activeModel = data.activeModel;
       if (Number.isInteger(data.maxSteps) && data.maxSteps >= 1 && data.maxSteps <= 200) cfg.maxSteps = data.maxSteps;
       if (data.language === 'zh' || data.language === 'en') cfg.language = data.language;
+      // 【NRF-WO-075 P04 修复】导入路径此前直接落盘 models，若导入文件携带明文 apiKey
+      // 则明文写入 feather.json，违反"落盘必加密"不变量（save-model 路径已加密，二者不一致）。
+      // 最小修复：复用与 save-model 相同的加密口径——只加密本次新提交的明文 key（非 enc:），
+      // 写入 credentialWorkspace 绑定；已有 enc: 密文保持原绑定不重加密（防破坏历史凭据）。
+      // 与谁关联：gui/server.mjs::encryptApiKey、save-model 端点、runtime/model-config.mjs::decryptApiKey。
+      const wsImport = WORKSPACE || HP.configFile;
+      for (const m of cfg.models) {
+        if (m.apiKey && !m.apiKey.startsWith('enc:')) {
+          m.apiKey = encryptApiKey(m.apiKey, wsImport);
+          m.credentialWorkspace = wsImport;
+        }
+      }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({ cliName: cfg.activeModel || undefined });
       json(res, 200, { ok: true, added, updated, activeModel: cfg.activeModel });
@@ -847,6 +916,35 @@ const server = http.createServer(async (req, res) => {
         }
  // 步骤预算来自当前配置（不在事件里），由服务端补齐，前端不自行猜测
         json(res, 200, { ...snap, stepBudget: config.maxSteps || 20 });
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
+ // API: 导出会话（设置中心"会话导出"按钮）
+ // 【NRF-WO-075 P0 修复】此前前端 exportSession() 请求 /api/sessions/:id/export，
+ // 后端无专门路由 → 落入下方通用 GET 分支被当 session id='export' → 404 死按钮。
+ // 最小接线：只读导出当前会话消息与最后任务状态，结构复用通用 GET 的 messages 口径；
+ // 不新增存储层、不改会话数据、不导出任何 apiKey（会话事件本就不含凭据）。
+    if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/export') && req.method === 'GET') {
+      const id = pathname.slice('/api/sessions/'.length, -'/export'.length);
+      if (!id) { json(res, 400, { error: 'session id required' }); return; }
+      try {
+        const opened = store.open(id);
+        if (!opened) { json(res, 404, { error: 'session not found' }); return; }
+        const messages = opened.messages.map((m) => ({
+          role: m.role || 'assistant',
+          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          ...(m.intent ? { intent: m.intent } : {}),
+          ...(m._source ? { source: m._source } : {}),
+        }));
+        json(res, 200, {
+          format: 'feather-session', version: 1, id: opened.id,
+          exportedAt: new Date().toISOString(),
+          messages,
+          lastTask: opened.lastTask ? { id: opened.lastTask.id, state: opened.lastTask.state, stopReason: opened.lastTask.stopReason || '' } : null,
+        });
       } catch (e) {
         json(res, 500, { error: e.message });
       }
