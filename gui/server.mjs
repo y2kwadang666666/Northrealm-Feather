@@ -55,19 +55,14 @@ try {
   APP_VERSION = pkg.version || '0.0.0';
 } catch { /* fallback */ }
 
-// ── API Key 轻量加密（AES-256-GCM，密钥派生自 workspace 路径） ──────────
+// ── API Key 轻量加密（AES-256-GCM，密钥派生自配置文件保存时的 workspace 绑定） ──────────
 // 目的：feather.json 里不存明文 apiKey，但无需外部密钥文件（便携绿色要求）。
 // 强度：防"翻文件看到明文"，非防"拿到机器 + 知道算法的人"。
+// 【NRF-WO-072 P01】加密必须使用真实保存上下文 WORKSPACE，并把该绑定写进 credentialWorkspace；
+// 这样程序重启或进程工作目录变化后，解密端仍能用配置内绑定恢复原 Key。
 const _keyDerive = (workspace) => {
   const material = 'feather::' + path.resolve(workspace || '');
   return crypto.scryptSync(material, 'feather-salt-v1', 32);
-};
-const _encKey = (ws) => {
-  const key = _keyDerive(ws);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(process.env.FEATHER_KEY_PLACEHOLDER || '', 'utf8'), cipher.final()]);
-  return { iv: iv.toString('base64'), ct: enc.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
 };
 function encryptApiKey(plain, workspace) {
   if (!plain) return '';
@@ -77,13 +72,13 @@ function encryptApiKey(plain, workspace) {
   const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   return `enc:${iv.toString('base64')}:${ct.toString('base64')}:${cipher.getAuthTag().toString('base64')}`;
 }
-function decryptApiKey(stored, workspace) {
+function decryptApiKey(stored, credentialWorkspace, cfgWorkspace) {
   if (!stored) return '';
   if (!stored.startsWith('enc:')) return stored; // 旧明文 → 原样返回（兼容）
   const parts = stored.split(':');
   if (parts.length < 4) return '';
   try {
-    const key = _keyDerive(workspace);
+    const key = _keyDerive(credentialWorkspace || cfgWorkspace || '');
     const iv = Buffer.from(parts[1], 'base64');
     const ct = Buffer.from(parts[2], 'base64');
     const tag = Buffer.from(parts[3], 'base64');
@@ -881,11 +876,12 @@ const server = http.createServer(async (req, res) => {
  // API: 模型配置
     if (pathname === '/api/config' && req.method === 'GET') {
       const cfg = JSON.parse(fs.readFileSync(HP.configFile, 'utf8') || '{}');
-      const models = listConfiguredModels(cfg).map((m) => {
- // 安全：不向前端明文返回 apiKey（仅保留是否有密钥的布尔标记）
-        const { apiKey, ...rest } = m;
-        return { ...rest, hasKey: Boolean(apiKey) };
-      });
+      // 【NRF-WO-072 P02】模型列表不回显任何 Key/密文；hasKey 直接看原始存储值是否非空。
+      const rawBy = (sel) => (Array.isArray(cfg.models) ? cfg.models.find((m) => m?.name === sel || m?.modelId === sel || m?.model === sel) : null);
+      const models = listConfiguredModels(cfg).map((m) => ({
+        ...m,
+        hasKey: Boolean(rawBy(m.name)?.apiKey || (m.name === 'default' ? cfg.apiKey : '')),
+      }));
       // GET 返回全局设置（maxSteps 默认 20、language、persona），供设置中心回填。
       json(res, 200, {
         models,
@@ -1000,9 +996,14 @@ const server = http.createServer(async (req, res) => {
         cfg.models.push(model);
       }
       // 加密 apiKey（防明文落盘）
+      // 【NRF-WO-072 P01】只加密用户本次提交的明文 key；已有 enc: 值保持原绑定，
+      // 不因进程工作区变化或重复保存而重新加密成无法恢复的密文。
       const ws = WORKSPACE || HP.configFile;
       for (const m of cfg.models) {
-        if (m.apiKey && !m.apiKey.startsWith('enc:')) m.apiKey = encryptApiKey(m.apiKey, ws);
+        if (m.apiKey && !m.apiKey.startsWith('enc:')) {
+          m.apiKey = encryptApiKey(m.apiKey, ws);
+          m.credentialWorkspace = ws;
+        }
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
  // 刷新进程内 config

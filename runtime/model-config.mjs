@@ -28,13 +28,16 @@ import crypto from 'node:crypto';
 import { homePaths, resolveHome } from './appRoot.mjs';
 
 // ── API Key 轻量解密（与 gui/server.mjs 的 encryptApiKey 配对） ──────────
-// 格式：enc:<iv-b64>:<ct-b64>:<tag-b64>，密钥派生自 workspace 路径。
+// 格式：enc:<iv-b64>:<ct-b64>:<tag-b64>，密钥派生自配置文件保存时的 workspace 绑定。
 // 兼容旧明文：不以 "enc:" 开头则原样返回。
-function decryptApiKey(stored, workspace) {
+// 【NRF-WO-072 P01】解密优先使用模型条目上的 credentialWorkspace（保存时写入），
+// 再回退 cfg.workspace；不再用当前进程目录猜测，避免工作目录变化导致历史凭据无法恢复。
+function decryptApiKey(stored, credentialWorkspace, cfgWorkspace) {
   if (!stored || !stored.startsWith('enc:')) return stored || '';
   const parts = stored.split(':');
   if (parts.length < 4) return '';
   try {
+    const workspace = credentialWorkspace || cfgWorkspace || '';
     const material = 'feather::' + path.resolve(workspace || '');
     const key = crypto.scryptSync(material, 'feather-salt-v1', 32);
     const iv = Buffer.from(parts[1], 'base64');
@@ -88,7 +91,7 @@ function extractActiveModel(cfg) {
         name: m.name || 'unnamed',
         baseURL: m.baseURL || '',
         modelId: m.modelId || m.model || '',
-        apiKey: decryptApiKey(m.apiKey || '', cfg.workspace || ''),
+        apiKey: decryptApiKey(m.apiKey || '', m.credentialWorkspace || '', cfg.workspace || ''),
         contextWindow: Number(m.contextWindow || 32768),
         maxOutputTokens: Number(m.maxOutputTokens || 4096),
         temperature: Number(m.temperature ?? 0),
@@ -108,7 +111,7 @@ function extractActiveModel(cfg) {
       name: 'default',
       baseURL: cfg.baseURL || '',
       modelId: cfg.model || '',
-      apiKey: decryptApiKey(cfg.apiKey || '', cfg.workspace || ''),
+      apiKey: decryptApiKey(cfg.apiKey || '', cfg.credentialWorkspace || '', cfg.workspace || ''),
       contextWindow: Number(cfg.contextWindow || 32768),
       maxOutputTokens: Number(cfg.maxOutputTokens || 4096),
       temperature: Number(cfg.temperature ?? 0),
@@ -187,7 +190,7 @@ export function resolveModelByName(cfg, selector) {
     name: m.name || 'unnamed',
     baseURL: m.baseURL || '',
     modelId: m.modelId || m.model || '',
-    apiKey: decryptApiKey(m.apiKey || '', cfg.workspace || ''),
+    apiKey: decryptApiKey(m.apiKey || '', m.credentialWorkspace || '', cfg.workspace || ''),
     contextWindow: Number(m.contextWindow || 32768),
     maxOutputTokens: Number(m.maxOutputTokens || 4096),
     temperature: Number(m.temperature ?? 0),
