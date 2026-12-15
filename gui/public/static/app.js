@@ -2184,6 +2184,58 @@ async function runChatTask(message, attachmentIds) {
     // 这里把 reasoning 累积成一个「思考过程」折叠块：实时可见、默认收起、点击展开。
     let reasoningText = '';
     let thinkingBlock = null;
+    // 工具调用分组：连续 tool.call/tool.result 收进一个可折叠组
+    let toolGroup = null;
+    let toolGroupCount = 0;
+    function ensureToolGroup() {
+      if (!toolGroup) {
+        toolGroup = document.createElement('div');
+        toolGroup.className = 'tool-group';
+        const header = document.createElement('div');
+        header.className = 'tool-group-header';
+        header.innerHTML = `<span class="tool-group-icon">⚙</span><span class="tool-group-label"></span>`;
+        const body = document.createElement('div');
+        body.className = 'tool-group-body';
+        toolGroup.appendChild(header);
+        toolGroup.appendChild(body);
+        header.addEventListener('click', () => toolGroup.classList.toggle('open'));
+        chatScroll.appendChild(toolGroup);
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+      }
+      return toolGroup;
+    }
+    function closeToolGroup() {
+      if (toolGroup) {
+        toolGroup.querySelector('.tool-group-label').textContent =
+          `${toolGroupCount} ${lang === 'zh' ? '次工具调用' : 'tool calls'}`;
+        toolGroup = null;
+        toolGroupCount = 0;
+      }
+    }
+    function addToolMsg(text, toolInfo) {
+      const g = ensureToolGroup();
+      toolGroupCount++;
+      g.querySelector('.tool-group-label').textContent =
+        `${toolGroupCount} ${lang === 'zh' ? '次工具调用' : 'tool calls'}`;
+      const div = document.createElement('div');
+      div.className = 'msg tool tool-grouped';
+      const contentSpan = document.createElement('div');
+      contentSpan.className = 'content';
+      if (text && text.startsWith('&#')) contentSpan.innerHTML = text;
+      else contentSpan.textContent = text;
+      div.appendChild(contentSpan);
+      if (toolInfo && toolInfo.filePath) {
+        const btn = document.createElement('button');
+        btn.className = 'file-open-btn';
+        btn.textContent = t('openFile');
+        btn.title = toolInfo.filePath;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); openFileTab(toolInfo.filePath, toolInfo.displayName); });
+        div.appendChild(btn);
+      }
+      g.querySelector('.tool-group-body').appendChild(div);
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+      return div;
+    }
 
     while (true) {
       const { done, value } = await reader.read();
@@ -2224,6 +2276,7 @@ async function runChatTask(message, attachmentIds) {
               }
               break;
             case 'delta':
+              closeToolGroup();
               if (d.text) {
                 showEmptyState(false);
                 if (!assistantDiv) assistantDiv = addMessage('assistant', '');
@@ -2237,7 +2290,7 @@ async function runChatTask(message, attachmentIds) {
               showEmptyState(false);
               {
                 const fp = extractFilePath(d.name, d.arguments);
-                addMessage('tool', `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`, null,
+                addToolMsg(`&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`,
                   fp ? { filePath: fp, displayName: fp.split('/').pop() } : null);
  // 联动左栏：read_file=read（高亮），write_file/edit_file=write（闪烁+红点）
                 if (fp) trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
@@ -2256,7 +2309,7 @@ async function runChatTask(message, attachmentIds) {
                   const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
                   if (m) resultFp = m[1];
                 }
-                addMessage('tool', `&#128196; ${esc((d.content || '').slice(0, 300))}`, null,
+                addToolMsg(`&#128196; ${esc((d.content || '').slice(0, 300))}`,
                   resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null);
  // 联动左栏：write 成功才点亮红点（失败不标脏），read 结果确认路径
                 if (resultFp) trackActiveFile(resultFp, 'read');
@@ -2284,6 +2337,7 @@ async function runChatTask(message, attachmentIds) {
               setTaskStatus(t('running'), 'running');
               break;
             case 'done':
+              closeToolGroup();
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）

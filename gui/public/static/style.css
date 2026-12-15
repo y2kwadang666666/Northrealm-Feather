@@ -893,6 +893,55 @@ body.resizing *::after { transition: none !important; }
 .msg.tool.expanded .content { max-height: none; }
 .msg.tool.expanded .content::after { display: none; }
 
+/* Tool-call group: consecutive tool messages collapsed into one block */
+.tool-group {
+  margin: 8px 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--bubble-tool);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+.tool-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--bubble-tool-text);
+  user-select: none;
+}
+.tool-group-header:hover { background: rgba(128,128,128,.08); }
+.tool-group-icon { font-size: 12px; opacity: 0.6; }
+.tool-group-label { font-size: 11px; opacity: 0.75; }
+.tool-group-body {
+  display: none;
+  padding: 4px 8px 8px;
+  border-top: 1px solid var(--hairline);
+}
+.tool-group.open .tool-group-body { display: block; }
+.tool-group.open .tool-group-icon { transform: rotate(90deg); }
+.tool-group .msg.tool.tool-grouped {
+  margin: 4px 0;
+  padding: 6px 10px;
+  max-width: 100%;
+  border: none;
+  border-radius: 4px;
+  font-size: var(--fs-sm);
+}
+.tool-group .msg.tool.tool-grouped .content {
+  max-height: 5em;
+  overflow: hidden;
+  position: relative;
+}
+.tool-group .msg.tool.tool-grouped:hover .content {
+  max-height: none;
+  overflow: visible;
+}
+
 /* System + waiting pills */
 .msg.system {
   width: fit-content;

@@ -161,6 +161,42 @@ function createRegistry() {
   return registry;
 }
 
+/**
+ * createArenaRegistry — 为指定工作区创建独立工具注册表（AI 大师跑分用）。
+ * 与 createRegistry 相同结构，但工作区隔离到参数指定的 ws。
+ */
+function createArenaRegistry(ws) {
+  const registry = createToolRegistry({
+    maxOutputChars: 8000,
+    artifactDir: path.join(DATA_DIR, 'artifacts', '_arena'),
+  });
+  registry.setDataDir(DATA_DIR);
+  registerFsTools(registry, createWorkspaceGuard(ws));
+  registerDocumentTools(registry);
+  registerDocumentCreateTools(registry, createWorkspaceGuard(ws));
+  registerTerminalTools(registry, createWorkspaceGuard(ws));
+  return registry;
+}
+
+/**
+ * collectArenaFiles — 收集工作区内的产出文件（排除隐藏目录和 node_modules）。
+ */
+function collectArenaFiles(dir) {
+  const files = [];
+  try {
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+        const full = path.join(d, e.name);
+        if (e.isDirectory()) walk(full);
+        else files.push(path.relative(dir, full));
+      }
+    };
+    walk(dir);
+  } catch {}
+  return files;
+}
+
 // 安全：Host + Origin 校验（ 加固）
 // 【为什么】localhost 上的其他服务（任意端口）不应能调用本地 Agent API。
 // DNS Rebinding 防护：Host 头必须精确匹配 127.0.0.1:PORT 或 localhost:PORT。
@@ -809,6 +845,166 @@ const server = http.createServer(async (req, res) => {
         dualFinished = true;
         runningTasks.delete(dualTaskKey); // 【NRF-WO-073 P1】任务结束即注销，避免 /api/cancel 误命中
         clearInterval(heartbeat);
+        res.end();
+      }
+      return;
+    }
+
+ // ── /api/arena: AI 大师跑分（双 Developer 并行竞赛） ──────────────────
+ // 接受 { task, modelA?, modelB?, timeoutMs? } → SSE 推送事件流
+ // 两个 Developer 在独立 Session / 独立工作区 / 独立上下文中并行执行同一任务，
+ // 完成后由第三方 AI 盲评（100 分制），输出对比报告。
+    if (pathname === '/api/arena' && req.method === 'POST') {
+      const body = await readBody(req);
+      const taskPrompt = body.task || body.goal || '';
+      if (!taskPrompt) { json(res, 400, { error: 'task required' }); return; }
+
+      const modelA = body.modelA || body.devModel || config.name;
+      const modelB = body.modelB || body.revModel || config.name;
+      const timeoutMs = Math.min(body.timeoutMs || 600000, 900000); // 最大 15min
+      const maxSteps = body.maxSteps || 40;
+
+      const arenaController = new AbortController();
+      const arenaKey = `arena-${Date.now()}`;
+      runningTasks.set(arenaKey, { controller: arenaController, startedAt: Date.now(), message: taskPrompt });
+      let arenaFinished = false;
+      req.on('close', () => {
+        if (!arenaFinished && !arenaController.signal.aborted) arenaController.abort('client-closed');
+      });
+
+      sseInit(res);
+      const hb = setInterval(() => res.write(': keepalive\n\n'), 15000);
+      sseSend(res, 'started', { modelA, modelB, timeoutMs, maxSteps, task: taskPrompt.slice(0, 200) });
+
+      // 独立工作区：data/arena/arena-A-<ts> / arena-B-<ts>
+      const ts = Date.now();
+      const wsA = path.join(DATA_DIR, 'arena', `A-${ts}`);
+      const wsB = path.join(DATA_DIR, 'arena', `B-${ts}`);
+      fs.mkdirSync(wsA, { recursive: true });
+      fs.mkdirSync(wsB, { recursive: true });
+
+      const mkArenaCfg = (mdl, ws) => {
+        const byName = resolveModelByName(config, mdl);
+        const m = byName || { baseURL: config.baseURL, modelId: mdl || config.model, provider: config.provider };
+        return {
+          model: { baseURL: m.baseURL, model: m.modelId, contextWindow: m.contextWindow || 32768, maxOutputTokens: m.maxOutputTokens || 4096, provider: m.provider || config.provider || 'openai' },
+          maxSteps,
+          temperature: m.temperature ?? 0,
+          maxOutputTokens: m.maxOutputTokens || 4096,
+          contextWindow: m.contextWindow || 32768,
+          timeoutMs: m.timeoutMs || 120000,
+          apiKey: m.apiKey || '',
+          workspace: createWorkspaceGuard(ws),
+          dataDir: DATA_DIR,
+          maxOutputChars: 8000,
+        };
+      };
+
+      const runOneDev = async (label, mdl, ws) => {
+        const t0 = Date.now();
+        sseSend(res, 'dev-start', { label, model: mdl, workspace: ws });
+        try {
+          const cfg = mkArenaCfg(mdl, ws);
+          const sess = store.create({
+            workspace: ws,
+            model: { baseURL: cfg.model.baseURL, model: cfg.model.model, provider: cfg.model.provider },
+            createdBy: 'arena',
+          });
+          sess.artifactDir = store.artifactDirOf(sess.id);
+          const reg = createArenaRegistry(ws);
+          const task = await runTask({
+            session: sess,
+            goal: taskPrompt,
+            registry: reg,
+            signal: arenaController.signal,
+            config: { ...cfg, persona: '', taskIntent: undefined },
+            onEvent: (e) => {
+              if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') {
+                sseSend(res, 'dev-delta', { label, text: e.data.delta });
+              }
+              if (['tool.call', 'tool.result', 'task.state'].includes(e.type)) {
+                sseSend(res, e.type, { label, ...e.data });
+              }
+            },
+          });
+          const durationMs = Date.now() - t0;
+          const files = collectArenaFiles(ws);
+          const m = task.metrics || {};
+          sseSend(res, 'dev-done', {
+            label, model: mdl, state: task.state, durationMs,
+            steps: m.steps, tools: m.calls, files,
+            stopReason: task.stopReason || null,
+          });
+          return { label, model: mdl, state: task.state, durationMs, steps: m.steps, tools: m.calls, files, result: String(task.result || ''), stopReason: task.stopReason };
+        } catch (err) {
+          const durationMs = Date.now() - t0;
+          sseSend(res, 'dev-done', { label, model: mdl, state: 'ERROR', durationMs, error: err.message });
+          return { label, model: mdl, state: 'ERROR', durationMs, error: err.message, files: [], result: '' };
+        }
+      };
+
+      try {
+        // 并行执行两个 Developer
+        const [resultA, resultB] = await Promise.all([
+          runOneDev('A', modelA, wsA),
+          runOneDev('B', modelB, wsB),
+        ]);
+
+        sseSend(res, 'comparison', { A: resultA, B: resultB });
+
+        // 第三方 AI 盲评（可选：如果配置了评判模型）
+        const judgeModel = body.judgeModel || config.name;
+        if (judgeModel && judgeModel !== modelA && judgeModel !== modelB) {
+          sseSend(res, 'judging', { judge: judgeModel });
+          try {
+            const judgeCfg = mkArenaCfg(judgeModel, wsA);
+            const judgeSess = store.create({
+              workspace: wsA,
+              model: { baseURL: judgeCfg.model.baseURL, model: judgeCfg.model.model, provider: judgeCfg.model.provider },
+              createdBy: 'arena-judge',
+            });
+            judgeSess.artifactDir = store.artifactDirOf(judgeSess.id);
+            const judgeReg = createArenaRegistry(wsA);
+            const judgeGoal = [
+              'You are an impartial engineering judge. Score each developer\'s work on a 100-point scale.',
+              `Task: ${taskPrompt}`,
+              '',
+              `Developer A (${resultA.model}): state=${resultA.state}, steps=${resultA.steps}, files=${resultA.files.join(', ') || 'none'}`,
+              resultA.result?.slice(0, 2000) || '',
+              '',
+              `Developer B (${resultB.model}): state=${resultB.state}, steps=${resultB.steps}, files=${resultB.files.join(', ') || 'none'}`,
+              resultB.result?.slice(0, 2000) || '',
+              '',
+              'Score each on: correctness(40), completeness(30), code quality(20), efficiency(10).',
+              'Respond with JSON: {"A":{"total":N,"correctness":N,"completeness":N,"quality":N,"efficiency":N},"B":{"total":N,"correctness":N,"completeness":N,"quality":N,"efficiency":N},"winner":"A|B|tie","reasoning":"..."}',
+            ].join('\n');
+            const judgeTask = await runTask({
+              session: judgeSess,
+              goal: judgeGoal,
+              registry: judgeReg,
+              signal: arenaController.signal,
+              config: { ...judgeCfg, persona: '', maxSteps: 5 },
+            });
+            const judgeText = String(judgeTask.result || '');
+            let scores = null;
+            try { scores = JSON.parse(judgeText.match(/\{[\s\S]*\}/)?.[0] || 'null'); } catch { /* non-JSON */ }
+            sseSend(res, 'verdict', { A: resultA, B: resultB, scores, raw: judgeText.slice(0, 3000) });
+          } catch (e) {
+            sseSend(res, 'verdict', { A: resultA, B: resultB, scores: null, error: e.message });
+          }
+        } else {
+          // 同一模型对跑 → 无盲评，直接对比
+          sseSend(res, 'verdict', { A: resultA, B: resultB, scores: null, note: 'same-model race' });
+        }
+
+        sseSend(res, 'done', { ok: true });
+      } catch (err) {
+        sseSend(res, 'error', { message: err.message });
+        sseSend(res, 'done', { ok: false });
+      } finally {
+        arenaFinished = true;
+        runningTasks.delete(arenaKey);
+        clearInterval(hb);
         res.end();
       }
       return;
