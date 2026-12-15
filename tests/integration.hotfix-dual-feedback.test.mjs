@@ -211,7 +211,7 @@ runner('Dual-Agent 最强AI：发送即显示实时状态，底部统计持续�
     assert.equal(immediately.durHidden, false, '发送后底部耗时应立即可见');
     assert.equal(immediately.stepHidden, false, '发送后底部步数应立即可见');
     assert.equal(immediately.toolHidden, false, '发送后底部工具/请求统计应立即可见');
-    assert.equal(immediately.detailState, 'RUNNING', '状态详情应立刻显示运行中');
+    assert.equal(immediately.detailState, '运行中', '状态详情应立刻显示中文运行中');
     assert.equal(immediately.detailGoal, 'build a tiny page', '状态详情目标应显示本次任务');
 
     const snaps = [immediately];
@@ -226,7 +226,25 @@ runner('Dual-Agent 最强AI：发送即显示实时状态，底部统计持续�
     assert.equal(final.running, false, '任务应正常结束');
     assert.equal(final.live, null, '任务结束后实时状态条应移除');
     assert.ok(final.report > 0, '应渲染三部分联合报告');
-    assert.match(await evaluate("document.querySelector('#chat-messages .dual-report').textContent"), /P1|DEV first report/);
+    const reportText = await evaluate("document.querySelector('#chat-messages .dual-report').textContent");
+    assert.match(reportText, /P1（开发者首次交付）/);
+    assert.match(reportText, /=== 最终裁决 ===/);
+    assert.match(reportText, /已跳过 — 审核通过/);
+    assert.ok(!/P1 \(Developer first delivery\)|=== Final Verdict ===|skipped — review passed/.test(reportText), `中文界面报告不应残留英文模板：${reportText.slice(0, 300)}`);
+    assert.ok(!/\btok \/|\breq\b/.test(reportText), `中文界面 Token 行不应混英文单位：${reportText.slice(-200)}`);
+    const sysPrompt = String(srv.requests?.[0]?.body?.messages?.[0]?.content || '');
+    assert.match(sysPrompt, /Simplified Chinese/, '模型系统提示应包含中文回复语言约束');
+
+    // 旧会话中已保存的英文报告在中文界面回放时也应显示中文（不改写磁盘原文）。
+    const legacyText = 'P1 (Developer first delivery):\n[HARNESS FACT SUMMARY — Developer first delivery; NOT a Developer formal report]\ntask.state = FAILED\nsteps executed = 10\n\nP2 (Developer correction after review):\n(skipped — review passed)\n\n=== Final Verdict ===\nINCONCLUSIVE — reviewer produced no valid structured verdict after format completion. Not auto-passed; submitted for human decision.\n\n[audit facts] review rounds: 1 (recheck disabled by default — no second review performed) | correction rounds: 0 | correction executor: n/a | developer execution state: FAILED | source change observed after review: unknown';
+    const legacyLocalized = await evaluate(`localizeDualReportText(${JSON.stringify(legacyText)})`);
+    assert.match(legacyLocalized, /P1（开发者首次交付）：/);
+    assert.match(legacyLocalized, /系统事实摘要 — 开发者首次交付/);
+    assert.match(legacyLocalized, /=== 最终裁决 ===/);
+    assert.match(legacyLocalized, /INCONCLUSIVE — 审核者补全格式后仍未给出有效结构化裁决/);
+    assert.match(legacyLocalized, /\[审核事实\] 审核轮次：1/);
+    assert.ok(!/HARNESS FACT SUMMARY|Final Verdict|skipped —|\[audit facts\]|task\.state =/.test(legacyLocalized),
+      `旧英文报告的显示翻译不完整：${legacyLocalized}`);
 
     const liveTexts = snaps.map((s) => s.live).filter(Boolean);
     assert.ok(liveTexts.some((t) => /开发者/.test(t) && /正在执行工具|write_file/.test(t)),
@@ -235,16 +253,21 @@ runner('Dual-Agent 最强AI：发送即显示实时状态，底部统计持续�
       `应出现审核者阶段状态：${liveTexts.join(' | ')}`);
     assert.ok(liveTexts.some((t) => /正在生成内容|正在思考|等待模型响应/.test(t)),
       `应出现思考/生成/等待模型状态：${liveTexts.join(' | ')}`);
+    assert.ok(liveTexts.every((t) => !/\bStep \d+\b/.test(t)), `中文界面实时状态不应显示英文 Step：${liveTexts.join(' | ')}`);
+    assert.ok(liveTexts.some((t) => /第 \d+ 步/.test(t)), `中文界面实时状态应显示中文步数：${liveTexts.join(' | ')}`);
 
     const steps = [...new Set(snaps.map((s) => s.step).filter((v) => /1\s*步/.test(v)))];
     assert.ok(steps.length > 0, `底部步数应更新为 1 步：${snaps.map((s) => s.step).join(',')}`);
     const tools = [...new Set(snaps.map((s) => s.tool))];
     assert.ok(tools.some((v) => /工具 1\/1/.test(v)), `底部工具统计应更新为 1/1：${tools.join(' | ')}`);
-    const reqNums = tools.map((v) => Number((v.match(/req (\d+)/) || [])[1] || 0));
+    const reqNums = tools.map((v) => Number((v.match(/请求 (\d+)/) || [])[1] || 0));
+    assert.ok(tools.every((v) => !/\breq\b/.test(v || '')), `中文界面底部统计不应显示英文 req：${tools.join(' | ')}`);
     assert.ok(Math.max(...reqNums) >= 2, `底部请求数应随真实 model.request 增长：${tools.join(' | ')}`);
+    const liveToolSnaps = snaps.map((s) => s.tool).filter(Boolean);
+    assert.ok(liveToolSnaps.some((v) => /请求 \d+/.test(v)), `底部工具统计应显示中文请求数：${liveToolSnaps.join(' | ')}`);
     const durs = [...new Set(snaps.map((s) => s.dur).filter((v) => v && v !== '—'))];
     assert.ok(durs.length >= 2, `底部耗时应持续跳动而非静止：${durs.join(',')}`);
-    assert.ok(snaps.some((s) => s.detailState === 'RUNNING' && s.detailStep === '1'),
+    assert.ok(snaps.some((s) => s.detailState === '运行中' && s.detailStep === '1'),
       `状态详情应显示运行中与步骤：${JSON.stringify(snaps.map((s) => [s.detailState, s.detailStep]))}`);
     assert.ok(snaps.some((s) => s.detailTool && s.detailTool !== '—' && (/write_file|开发者|审核者/.test(s.detailTool))),
       `状态详情当前工具/阶段应显示真实进展：${[...new Set(snaps.map((s) => s.detailTool))].join(' | ')}`);
@@ -254,6 +277,45 @@ runner('Dual-Agent 最强AI：发送即显示实时状态，底部统计持续�
     assert.deepEqual(browser.errors, [], `浏览器不应出现 JS 异常：${browser.errors.join(' | ')}`);
   } finally {
     if (browser) { try { browser.ws.close(); } catch {} stop(browser.proc); }
+    stop(gui.proc);
+    srv.close?.();
+    await removeTemp(home);
+  }
+});
+
+test('普通聊天：中文界面请求携带 language=zh，系统提示要求中文回复', async () => {
+  const srv = await startMockModel([{ text: '中文回答示例' }]);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hotfix-chat-zh-'));
+  const workspace = path.join(home, 'workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.mkdirSync(path.join(home, 'config'), { recursive: true });
+  const configPath = path.join(home, 'config', 'feather.json');
+  fs.writeFileSync(configPath, JSON.stringify({
+    activeModel: 'mock',
+    models: [{
+      name: 'mock', baseURL: srv.baseURL, modelId: 'mock-model', provider: 'openai',
+      contextWindow: 16384, maxOutputTokens: 2048,
+    }],
+    workspace,
+    maxSteps: 8,
+    language: 'zh',
+  }, null, 2), 'utf8');
+  const port = await freePort();
+  const gui = await startGui({ home, configPath, workspace, port });
+  try {
+    const created = await (await fetch(`${gui.base}/api/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+    const resp = await fetch(`${gui.base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: created.id, message: '你好', language: 'zh' }),
+    });
+    assert.equal(resp.status, 200);
+    const text = await resp.text();
+    assert.match(text, /中文回答示例/);
+    const sys = String(srv.requests?.[0]?.body?.messages?.[0]?.content || '');
+    assert.match(sys, /Simplified Chinese/, '普通聊天系统提示应包含中文回复语言约束');
+    assert.match(sys, /Response language:/);
+  } finally {
     stop(gui.proc);
     srv.close?.();
     await removeTemp(home);
