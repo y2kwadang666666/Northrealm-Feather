@@ -42,7 +42,7 @@ const I18N = {
     typeMsg: '输入消息…（Enter 发送，Shift+Enter 换行）',
     champOn: '最强AI 已开启：每位选手 1000 颗星',
     champOff: '已切回普通 Agent',
-    champRunning: '最强AI 协作中：Developer → Reviewer → Developer',
+    champRunning: '最强AI 协作中：开发者 → 审核者 → 开发者',
     champTitle: '最强AI',
     modelSettings: '设置', activeModel: '当前模型', testConn: '测试连接',
     testing: '检测中…', close: '关闭',
@@ -117,6 +117,42 @@ const I18N = {
           streaming: '流式 (Streaming)', reasoningEffort: '推理强度',
           effDefault: '默认（不发送）', effLow: '低 (low)', effMed: '中 (medium)', effHigh: '高 (high)', effXhigh: '极高 (xhigh)' },
     memory: { editPh: 'AGENTS.md 内容（可编辑）' },
+    // 【NRF-WO-081】最强AI 竞争/裁决面板文案（中文界面全中文；角色名不再混用 Developer/Reviewer）。
+    // 与 index.html 的 data-i18n / data-i18n-title 以及 app.js 动态渲染函数配套；en 词条同步存在。
+    champ: {
+      barTitle: '最强AI · 竞赛', modalTitle: '最强AI · 裁决',
+      roleDev: '开发者', roleRev: '审核者', vs: '对阵', openPanelTitle: '点击查看裁决面板',
+      remediate: '授权审核者整改',
+      remediateTitle: '授权审核者直接整改：发现审核问题后，由审核者直接修复（而非交回开发者）。仅在有授权时产生额外模型调用。',
+      toggleTitle: '最强AI 模式（双 Agent 竞赛）', adaptiveTitle: '自适应执行（自动决定单/双 Agent 与模型）',
+      devModel: '开发者模型', revModel: '审核者模型', arbModel: '仲裁模型',
+      verdictDev: '开发者正确', verdictRev: '审核者正确', verdictBoth: '双方均有问题',
+      verdictInsufficient: '证据不足', verdictDispute: '暂不裁决',
+      correct: '更正上一条裁决', arbitrate: '委托调度 AI 裁决',
+      arbBoxTitle: '调度 AI 裁决依据', arbAdopt: '采纳并结算', arbIgnore: '不采纳（保持待裁决）',
+      historyTitle: '裁决历史', historyEmpty: '暂无裁决记录', scoreTotal: '总分守恒：',
+      verdictKind: {
+        'dev-delivered-clean': '开发者正确', 'rev-found-defect': '审核者正确',
+        'rev-false-accusation': '审核者误判', 'both-fault': '双方均有问题',
+        'insufficient-evidence': '证据不足', 'dispute': '暂不裁决',
+      },
+      arbVerdict: { developer: '开发者正确', reviewer: '审核者正确', 'both-fault': '双方均有问题', insufficient: '证据不足' },
+      source: { user: '人工', 'scheduler-ai': '调度 AI', 'objective-evidence': '客观证据' },
+      corrected: '（更正 {id}）',
+      investigating: '调度 AI 正在独立调查…（只读源码，不参与比赛）',
+      verdictLabel: '结论：', reasonLabel: '依据：', evidenceLabel: '证据：', none: '（无）',
+      nonIndependent: '⚠ 仲裁模型与参赛者物理相同（非独立裁决）',
+      arbToken: '仲裁 Token：', tokStatus: { measured: '已测量', unavailable: '未测量', pending: '等待', failed: '失败', partial: '部分测量' },
+      notSettled: '（未自动结算，需你确认后才改变星数）',
+      noVerdict: '调度 AI 未给出有效结论，保持待裁决状态。',
+      cause: '原因：', reqFailed: '裁决请求失败：',
+      errNeedMaterial: '缺少裁决材料：请先执行一次最强AI 协作（刷新页面后需重新执行），再委托裁决。',
+      errNoArbiterModel: '未指定仲裁模型：请在上方选择仲裁模型，并确认模型配置可用。',
+      verdictFailed: '裁决失败：', verdictReqFailed: '裁决请求失败：',
+      noVerdictToCorrect: '暂无可更正的裁决', noTransferNeeded: '该裁决不转移星星，无需更正',
+      errorPrefix: '最强AI 错误：', failPrefix: '最强AI 失败：',
+      tokDev: '开发者', tokRev: '审核者', tokTotal: '总计',
+    },
   },
   en: {
     newChat: 'New Chat', search: 'Search sessions…', settings: 'Settings', theme: 'Toggle Theme',
@@ -208,6 +244,41 @@ const I18N = {
           streaming: 'Streaming', reasoningEffort: 'Reasoning Effort',
           effDefault: 'Default (not sent)', effLow: 'Low', effMed: 'Medium', effHigh: 'High', effXhigh: 'X-High' },
     memory: { editPh: 'AGENTS.md content (editable)' },
+    // 【NRF-WO-081】AI Champion UI strings (English UI fully English), mirrors the zh.champ keys.
+    champ: {
+      barTitle: 'AI Champion', modalTitle: 'AI Champion · Verdict',
+      roleDev: 'Developer', roleRev: 'Reviewer', vs: 'vs', openPanelTitle: 'Open verdict panel',
+      remediate: 'Authorize reviewer remediation',
+      remediateTitle: 'Authorize the Reviewer to fix issues directly instead of handing them back to the Developer. Extra model calls happen only when authorized.',
+      toggleTitle: 'AI Champion mode (dual-agent contest)', adaptiveTitle: 'Adaptive execution (auto single/dual agent and models)',
+      devModel: 'Developer model', revModel: 'Reviewer model', arbModel: 'Arbiter model',
+      verdictDev: 'Developer is correct', verdictRev: 'Reviewer is correct', verdictBoth: 'Both at fault',
+      verdictInsufficient: 'Insufficient evidence', verdictDispute: 'No verdict yet',
+      correct: 'Correct last verdict', arbitrate: 'Ask arbiter AI for verdict',
+      arbBoxTitle: 'Arbiter AI verdict basis', arbAdopt: 'Adopt and settle', arbIgnore: 'Reject (keep pending)',
+      historyTitle: 'Verdict history', historyEmpty: 'No verdicts yet', scoreTotal: 'Total conserved: ',
+      verdictKind: {
+        'dev-delivered-clean': 'Developer correct', 'rev-found-defect': 'Reviewer correct',
+        'rev-false-accusation': 'Reviewer false accusation', 'both-fault': 'Both at fault',
+        'insufficient-evidence': 'Insufficient evidence', 'dispute': 'No verdict',
+      },
+      arbVerdict: { developer: 'Developer correct', reviewer: 'Reviewer correct', 'both-fault': 'Both at fault', insufficient: 'Insufficient evidence' },
+      source: { user: 'User', 'scheduler-ai': 'Arbiter AI', 'objective-evidence': 'Objective evidence' },
+      corrected: '(corrects {id})',
+      investigating: 'Arbiter AI is investigating independently… (read-only source, outside the contest)',
+      verdictLabel: 'Verdict: ', reasonLabel: 'Reason: ', evidenceLabel: 'Evidence: ', none: '(none)',
+      nonIndependent: '⚠ Arbiter model is physically identical to a participant (not independent)',
+      arbToken: 'Arbiter tokens: ', tokStatus: { measured: 'measured', unavailable: 'unavailable', pending: 'pending', failed: 'failed', partial: 'partial' },
+      notSettled: '(Not settled automatically; stars change only after you confirm)',
+      noVerdict: 'Arbiter AI returned no valid verdict; keeping pending state.',
+      cause: 'Cause: ', reqFailed: 'Arbitration request failed: ',
+      errNeedMaterial: 'Missing verdict material: run an AI Champion task first (after a page refresh, run it again), then request arbitration.',
+      errNoArbiterModel: 'No arbiter model selected: choose one above and make sure the model config is usable.',
+      verdictFailed: 'Verdict failed: ', verdictReqFailed: 'Verdict request failed: ',
+      noVerdictToCorrect: 'No verdict to correct', noTransferNeeded: 'This verdict does not transfer stars; no correction needed',
+      errorPrefix: 'AI Champion error: ', failPrefix: 'AI Champion failed: ',
+      tokDev: 'Developer', tokRev: 'Reviewer', tokTotal: 'Total',
+    },
   },
 };
 
@@ -280,6 +351,11 @@ function applyI18n() {
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => {
     const v = t(el.dataset.i18nPh);
     if (typeof v === 'string') el.placeholder = v;
+  });
+  // 【NRF-WO-081】title 提示也按语言翻译（最强AI 模块的 data-i18n-title）
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const v = t(el.dataset.i18nTitle);
+    if (typeof v === 'string') el.title = v;
   });
  // 状态面板标签
   const panelLabelMap = {
@@ -356,6 +432,13 @@ function applyI18n() {
     btnAttach.style.opacity = '';
     btnAttach.style.cursor = '';
     btnAttach.onclick = () => fileInput.click();
+  }
+ // 最强AI：动态文案（状态条 / 裁决面板 / 已展示的仲裁依据）随语言切换重渲染（NRF-WO-081）
+  if (typeof renderChampionBar === 'function') renderChampionBar();
+  if (typeof renderChampModal === 'function') renderChampModal();
+  const champArbBox = document.getElementById('champ-arbiter-box');
+  if (champArbBox && !champArbBox.hidden && typeof renderArbitrationBody === 'function') {
+    renderArbitrationBody(lastArbitration || null);
   }
  // Re-render sessions with i18n
   loadSessions();
@@ -3276,26 +3359,35 @@ function renderAdaptiveDecision(d) {
   el.textContent = `自适应：${mode}${zone} · 施工=${dev} · 审核=${rev}${reasons}`;
 }
 
-/* ── 裁决面板 ── */
+/* ── 裁决面板 ──
+ * 【做什么】渲染裁决面板的比分与裁决历史；所有可见文案按当前界面语言（zh/en）输出。
+ * 【为什么】WO-081：中文界面原混有 Developer/Reviewer/Dev/Rev 等英文及内部 kind 标识。
+ * 【如何实现】角色名/历史记录/类型/source 从 I18N champ 词条映射，未知值回退原始字段。
+ * 【与谁关联】index.html #champ-modal（data-i18n）、I18N.champ、applyI18n（语言切换时重渲染）。
+ */
 function renderChampModal() {
   const score = champEl('champ-modal-score');
   if (score) {
     score.innerHTML = ''
-      + '<div><span class="hl">Developer</span> ' + champion.dev.stars + ' ★'
-      + ' &nbsp;·&nbsp; <span class="hl">Reviewer</span> ' + champion.rev.stars + ' ★</div>'
-      + '<div style="color:var(--text-3);margin-top:4px">总分守恒：'
+      + '<div><span class="hl">' + esc(t('champ.roleDev')) + '</span> ' + champion.dev.stars + ' ★'
+      + ' &nbsp;·&nbsp; <span class="hl">' + esc(t('champ.roleRev')) + '</span> ' + champion.rev.stars + ' ★</div>'
+      + '<div style="color:var(--text-3);margin-top:4px">' + esc(t('champ.scoreTotal'))
       + (champion.dev.stars + champion.rev.stars) + ' / ' + (champion.initialStars * 2) + '</div>';
   }
   const list = champEl('champ-hist-list');
   if (list) {
     if (!champion.verdicts.length) {
-      list.innerHTML = '<div class="champ-hist-item">暂无裁决记录</div>';
+      list.innerHTML = '<div class="champ-hist-item">' + esc(t('champ.historyEmpty')) + '</div>';
     } else {
+      const kindMap = t('champ.verdictKind') || {};
+      const srcMap = t('champ.source') || {};
+      const corrTpl = t('champ.corrected');
       list.innerHTML = champion.verdicts.slice().reverse().slice(0, 12).map((v) => {
-        const dd = v.delta ? ('Dev ' + (v.delta.dev > 0 ? '+' : '') + v.delta.dev + ' / Rev ' + (v.delta.rev > 0 ? '+' : '') + v.delta.rev) : '';
-        const corr = v.corrects ? '（更正 ' + esc(v.corrects) + '）' : '';
-        return '<div class="champ-hist-item"><span class="hl">' + esc(v.kind) + '</span> '
-          + corr + ' · ' + esc(dd) + ' · ' + esc(v.source || '')
+        const dd = v.delta ? (t('champ.roleDev') + ' ' + (v.delta.dev > 0 ? '+' : '') + v.delta.dev + ' / '
+          + t('champ.roleRev') + ' ' + (v.delta.rev > 0 ? '+' : '') + v.delta.rev) : '';
+        const corr = v.corrects ? corrTpl.replace('{id}', () => esc(v.corrects)) : '';
+        return '<div class="champ-hist-item"><span class="hl">' + esc(kindMap[v.kind] || v.kind) + '</span> '
+          + corr + ' · ' + esc(dd) + ' · ' + esc(srcMap[v.source] || v.source || '')
           + (v.reason ? '<br>' + esc(String(v.reason).slice(0, 160)) : '') + '</div>';
       }).join('');
     }
@@ -3362,11 +3454,11 @@ async function submitChampVerdict(kind, opts) {
       await loadChampionState();
       renderChampModal();
     } else if (d.error) {
-      setTaskStatus('裁决失败：' + (d.message || d.error), '');
+      setTaskStatus(t('champ.verdictFailed') + (d.message || d.error), '');
       setTimeout(() => setTaskStatus('', ''), 3200);
     }
   } catch (e) {
-    setTaskStatus('裁决请求失败：' + (e.message || e), '');
+    setTaskStatus(t('champ.verdictReqFailed') + (e.message || e), '');
     setTimeout(() => setTaskStatus('', ''), 3200);
   }
 }
@@ -3442,7 +3534,7 @@ async function runChampionTask(message) {
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
-  setTaskStatus(t('champRunning') || '最强AI 协作中：Developer → Reviewer → Developer', 'running');
+  setTaskStatus(t('champRunning') || '最强AI 协作中：开发者 → 审核者 → 开发者', 'running');
   currentAbort = new AbortController();
 
   if (!champion.competitionId) await ensureCompetition();
@@ -3512,7 +3604,7 @@ async function runChampionTask(message) {
         } else if (ev === 'final') {
           finalPayload = d;
         } else if (ev === 'error') {
-          setTaskStatus('最强AI 错误：' + (d.message || ''), '');
+          setTaskStatus(t('champ.errorPrefix') + (d.message || ''), '');
         }
       }
     }
@@ -3556,14 +3648,15 @@ async function runChampionTask(message) {
         const tok = document.createElement('div');
         tok.className = 'dual-part';
         tok.style.cssText = 'font-size:12px;opacity:.85;border-top:1px solid rgba(128,128,128,.25);padding-top:8px;margin-top:8px';
+        const stMap = t('champ.tokStatus') || {};
         const fmt = (label, x) => {
           const total = Number(x?.total ?? 0);
           const req = Number(x?.requests ?? 0);
           const st = x?.status || (x?.source === 'measured' ? 'measured' : 'unavailable');
-          const mark = st === 'measured' ? '' : ' (' + st + ')';
+          const mark = st === 'measured' ? '' : ' (' + (stMap[st] || st) + ')';
           return label + ': ' + total + ' tok / ' + req + ' req' + mark;
         };
-        tok.textContent = [fmt('Developer', usage.developer), fmt('Reviewer', usage.reviewer), fmt('总计', usage.total)].join('  ·  ');
+        tok.textContent = [fmt(t('champ.tokDev'), usage.developer), fmt(t('champ.tokRev'), usage.reviewer), fmt(t('champ.tokTotal'), usage.total)].join('  ·  ');
         wrap.appendChild(tok);
       }
       if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
@@ -3572,7 +3665,7 @@ async function runChampionTask(message) {
       await loadChampionState();
     }
   } catch (e) {
-    if (e.name !== 'AbortError') setTaskStatus('最强AI 失败：' + e.message, '');
+    if (e.name !== 'AbortError') setTaskStatus(t('champ.failPrefix') + e.message, '');
   } finally {
     isRunning = false;
     updateSendState();
@@ -3644,6 +3737,55 @@ function renderChampModels() {
 
 let lastArbitration = null;
 
+/* ── 仲裁面板渲染（NRF-WO-081 本地化）──
+ * 【做什么】把 /api/champion/arbitrate 的结果渲染到裁决依据面板；所有可见文案走 I18N champ。
+ * 【为什么】中文界面原混排 "结论：developer"、"reviewerClaim 或 developerRebuttal required" 等英文/内部标识；
+ *           语言切换时也需要按新语言重渲染同一结果（不重新调用模型）。
+ * 【如何实现】仲裁错误按 error 码映射为可操作的中文/英文提示（未知错误保留原始 message）；
+ *           verdict 内部值（developer/reviewer/both-fault/insufficient）映射为角色结论文案。
+ * 【与谁关联】requestArbitration、applyI18n、gui/server.mjs /api/champion/arbitrate 响应字段。
+ */
+function arbitrationErrorText(d) {
+  if (d.error === 'need_material') return t('champ.errNeedMaterial');
+  if (d.error === 'no_arbiter_model') return t('champ.errNoArbiterModel');
+  return d.message || d.error || '';
+}
+
+function renderArbitrationBody(d) {
+  const bodyEl = champEl('champ-arbiter-body');
+  if (!bodyEl) return;
+  if (!d) { bodyEl.textContent = t('champ.investigating'); return; }
+  const adopt = champEl('champ-arbiter-adopt');
+  if (d.ok && d.verdict) {
+    const vMap = t('champ.arbVerdict') || {};
+    const stMap = t('champ.tokStatus') || {};
+    const lines = [
+      t('champ.verdictLabel') + (vMap[d.verdict] || d.verdict),
+      t('champ.reasonLabel') + (d.reason || t('champ.none')),
+    ];
+    if (d.evidence) lines.push(t('champ.evidenceLabel') + d.evidence);
+    // 【NRF-WO-076 P01】显示独立性标记
+    if (d.independent === false) lines.push(t('champ.nonIndependent'));
+    // 【NRF-WO-078 P01】仲裁 Token 独立展示（与 Dev/Rev 分列，不入参赛者归因）
+    const ud = d.usageDisplay;
+    if (ud) {
+      const st = ud.status || ud.source || 'unavailable';
+      lines.push(t('champ.arbToken') + ud.totalTokens + ' tok / ' + ud.requests + ' req'
+        + (st === 'measured' ? '' : ' (' + (stMap[st] || st) + ')'));
+    }
+    lines.push('');
+    lines.push(t('champ.notSettled'));
+    bodyEl.textContent = lines.join('\n');
+    if (adopt) adopt.hidden = false;
+  } else {
+    const msg = [t('champ.noVerdict')];
+    const cause = arbitrationErrorText(d);
+    if (cause) msg.push(t('champ.cause') + cause);
+    bodyEl.textContent = msg.join('\n');
+    if (adopt) adopt.hidden = true;
+  }
+}
+
 /**
  * requestArbitration — 委托调度 AI 独立裁决（不自动改星）
  * 只把工程材料送过去：不给任何一方星数，避免排名影响判断。
@@ -3652,7 +3794,7 @@ async function requestArbitration() {
   const box = champEl('champ-arbiter-box');
   const bodyEl = champEl('champ-arbiter-body');
   if (box) box.hidden = false;
-  if (bodyEl) bodyEl.textContent = '调度 AI 正在独立调查…（只读源码，不参与比赛）';
+  renderArbitrationBody(null);
 
   const payload = {
     competitionId: champion.competitionId,
@@ -3674,37 +3816,9 @@ async function requestArbitration() {
     const d = await r.json();
     lastArbitration = d;
     if (!bodyEl) return;
-    if (d.ok && d.verdict) {
-      const lines = [
-        '结论：' + d.verdict,
-        '依据：' + (d.reason || '(none)'),
-      ];
-      if (d.evidence) lines.push('证据：' + d.evidence);
-      // 【NRF-WO-076 P01】显示独立性标记
-      if (d.independent === false) {
-        lines.push('⚠ 仲裁模型与参赛者物理相同（非独立裁决）');
-      }
-      // 【NRF-WO-078 P01】仲裁 Token 独立展示（与 Dev/Rev 分列，不入参赛者归因）
-      const ud = d.usageDisplay;
-      if (ud) {
-        const st = ud.status || ud.source || 'unavailable';
-        lines.push('仲裁 Token：' + ud.totalTokens + ' tok / ' + ud.requests + ' req'
-          + (st === 'measured' ? '' : ' (' + st + ')'));
-      }
-      lines.push('');
-      lines.push('（未自动结算，需你确认后才改变星数）');
-      bodyEl.textContent = lines.join('\n');
-      const adopt = champEl('champ-arbiter-adopt');
-      if (adopt) adopt.hidden = false;
-    } else {
-      const msg = ['调度 AI 未给出有效结论，保持待裁决状态。'];
-      if (d.message) msg.push('原因：' + d.message);
-      bodyEl.textContent = msg.join('\n');
-      const adopt = champEl('champ-arbiter-adopt');
-      if (adopt) adopt.hidden = true;
-    }
+    renderArbitrationBody(d);
   } catch (e) {
-    if (bodyEl) bodyEl.textContent = '裁决请求失败：' + (e.message || e);
+    if (bodyEl) bodyEl.textContent = t('champ.reqFailed') + (e.message || e);
     lastArbitration = null;
   }
 }
@@ -3727,14 +3841,16 @@ function initChampion() {
   if (actions) {
     actions.addEventListener('click', (e) => {
       const b = e.target.closest('[data-verdict]');
-      if (b) submitChampVerdict(b.dataset.verdict, { reason: b.textContent.trim() });
+      // 【NRF-WO-081】reason 取 data-reason 的稳定原文（不随界面语言变化），
+      // 避免同一裁决按钮在切换语言后生成不同 verdictId 造成重复结算；无 data-reason 时回退可见文本。
+      if (b) submitChampVerdict(b.dataset.verdict, { reason: b.dataset.reason || b.textContent.trim() });
     });
   }
   const corr = champEl('champ-correct');
   if (corr) {
     corr.addEventListener('click', async () => {
       const last = champion.verdicts[champion.verdicts.length - 1];
-      if (!last) { setTaskStatus('暂无可更正的裁决', ''); setTimeout(() => setTaskStatus('', ''), 2200); return; }
+      if (!last) { setTaskStatus(t('champ.noVerdictToCorrect'), ''); setTimeout(() => setTaskStatus('', ''), 2200); return; }
       // 【NRF-WO-071 P03 修复】更正必须是对原裁决的合法反向结算（delta 相反），
       // 与后端 competition.isValidCorrection 口径一致。零转移裁决（争议/证据不足/双方共同失误）
       // 没有可反转的星数，禁止 flip 成转移裁决——否则凭空转移星数、破坏守恒。
@@ -3747,7 +3863,7 @@ function initChampion() {
       };
       const flip = CORRECTION_FLIP[last.kind];
       if (!flip) {
-        setTaskStatus('该裁决不转移星星，无需更正', '');
+        setTaskStatus(t('champ.noTransferNeeded'), '');
         setTimeout(() => setTaskStatus('', ''), 2200);
         return;
       }

@@ -120,71 +120,73 @@
 
     <div id="task-status" class="task-status"></div>
 
-    <!-- 最强AI（AI Champion）比赛状态条：默认隐藏，启用最强AI模式后显示 -->
+    <!-- 最强AI（AI Champion）比赛状态条：默认隐藏，启用最强AI模式后显示。
+         文案由 app.js I18N 按当前语言填充（data-i18n 文本 / data-i18n-title 提示），中文界面全中文。 -->
     <div id="champion-bar" class="champion-bar" hidden>
-      <span class="champ-title" id="champ-title">最强AI · AI Champion</span>
-      <button type="button" class="champ-side" id="champ-dev" title="点击查看裁决面板">
-        <span class="champ-role">Developer</span>
+      <span class="champ-title" id="champ-title" data-i18n="champ.barTitle">最强AI · 竞赛</span>
+      <button type="button" class="champ-side" id="champ-dev" title="点击查看裁决面板" data-i18n-title="champ.openPanelTitle">
+        <span class="champ-role" data-i18n="champ.roleDev">开发者</span>
         <span class="champ-model" id="champ-dev-model">—</span>
         <span class="champ-stars" id="champ-dev-stars">★ 1000</span>
       </button>
-      <span class="champ-vs">vs</span>
-      <button type="button" class="champ-side" id="champ-rev" title="点击查看裁决面板">
-        <span class="champ-role">Reviewer</span>
+      <span class="champ-vs" data-i18n="champ.vs">对阵</span>
+      <button type="button" class="champ-side" id="champ-rev" title="点击查看裁决面板" data-i18n-title="champ.openPanelTitle">
+        <span class="champ-role" data-i18n="champ.roleRev">审核者</span>
         <span class="champ-model" id="champ-rev-model">—</span>
         <span class="champ-stars" id="champ-rev-stars">★ 1000</span>
       </button>
       <span class="champ-pending" id="champ-pending" hidden></span>
-      <label class="champ-remediate" title="授权 Reviewer 直接整改：发现审核问题后，由 Reviewer 直接修复（而非交回 Developer）。仅在有授权时产生额外模型调用。">
+      <label class="champ-remediate" title="授权审核者直接整改：发现审核问题后，由审核者直接修复（而非交回开发者）。仅在有授权时产生额外模型调用。" data-i18n-title="champ.remediateTitle">
         <input type="checkbox" id="champ-remediate-toggle">
-        <span>授权 Reviewer 整改</span>
+        <span data-i18n="champ.remediate">授权审核者整改</span>
       </label>
     </div>
 
-    <!-- 裁决面板：点击任一方星星打开 -->
+    <!-- 裁决面板：点击任一方星星打开。静态文案走 data-i18n；
+         裁决按钮另有 data-reason（稳定原文，不随界面语言变化）用于生成确定性 verdictId，避免切换语言后重复结算。 -->
     <div id="champ-modal" class="champ-modal" hidden>
       <div class="champ-modal-box" role="dialog" aria-modal="true" aria-labelledby="champ-modal-title">
         <div class="champ-modal-head">
-          <span id="champ-modal-title">最强AI · 裁决</span>
+          <span id="champ-modal-title" data-i18n="champ.modalTitle">最强AI · 裁决</span>
           <button type="button" class="champ-x" id="champ-close" aria-label="关闭">×</button>
         </div>
         <div class="champ-modal-score" id="champ-modal-score"></div>
         <div class="champ-modal-models">
           <label class="champ-model-row">
-            <span>Developer 模型</span>
+            <span data-i18n="champ.devModel">开发者模型</span>
             <select id="champ-dev-model-select" class="champ-select"></select>
           </label>
           <label class="champ-model-row">
-            <span>Reviewer 模型</span>
+            <span data-i18n="champ.revModel">审核者模型</span>
             <select id="champ-rev-model-select" class="champ-select"></select>
           </label>
           <label class="champ-model-row">
-            <span>仲裁模型</span>
+            <span data-i18n="champ.arbModel">仲裁模型</span>
             <select id="champ-arb-model-select" class="champ-select"></select>
           </label>
         </div>
         <div class="champ-modal-actions">
-          <button type="button" class="champ-btn champ-btn-dev" data-verdict="dev-delivered-clean" data-side="dev">Developer 正确</button>
-          <button type="button" class="champ-btn champ-btn-rev" data-verdict="rev-found-defect" data-side="rev">Reviewer 正确</button>
-          <button type="button" class="champ-btn" data-verdict="both-fault" data-side="both">双方均有问题</button>
-          <button type="button" class="champ-btn" data-verdict="insufficient-evidence" data-side="both">证据不足</button>
-          <button type="button" class="champ-btn champ-btn-ghost" data-verdict="dispute" data-side="both">暂不裁决</button>
-          <button type="button" class="champ-btn champ-btn-ghost" id="champ-correct">更正上一条裁决</button>
-          <button type="button" class="champ-btn champ-btn-ai" id="champ-arbitrate">委托调度 AI 裁决</button>
+          <button type="button" class="champ-btn champ-btn-dev" data-verdict="dev-delivered-clean" data-reason="Developer 正确" data-side="dev" data-i18n="champ.verdictDev">开发者正确</button>
+          <button type="button" class="champ-btn champ-btn-rev" data-verdict="rev-found-defect" data-reason="Reviewer 正确" data-side="rev" data-i18n="champ.verdictRev">审核者正确</button>
+          <button type="button" class="champ-btn" data-verdict="both-fault" data-reason="双方均有问题" data-side="both" data-i18n="champ.verdictBoth">双方均有问题</button>
+          <button type="button" class="champ-btn" data-verdict="insufficient-evidence" data-reason="证据不足" data-side="both" data-i18n="champ.verdictInsufficient">证据不足</button>
+          <button type="button" class="champ-btn champ-btn-ghost" data-verdict="dispute" data-reason="暂不裁决" data-side="both" data-i18n="champ.verdictDispute">暂不裁决</button>
+          <button type="button" class="champ-btn champ-btn-ghost" id="champ-correct" data-i18n="champ.correct">更正上一条裁决</button>
+          <button type="button" class="champ-btn champ-btn-ai" id="champ-arbitrate" data-i18n="champ.arbitrate">委托调度 AI 裁决</button>
         </div>
         <div id="champ-arbiter-box" class="champ-arbiter-box" hidden>
           <div class="champ-arbiter-head">
-            <span id="champ-arbiter-title">调度 AI 裁决依据</span>
+            <span id="champ-arbiter-title" data-i18n="champ.arbBoxTitle">调度 AI 裁决依据</span>
             <button type="button" class="champ-x" id="champ-arbiter-close" aria-label="关闭">×</button>
           </div>
           <div id="champ-arbiter-body" class="champ-arbiter-body"></div>
           <div class="champ-arbiter-actions">
-            <button type="button" class="champ-btn champ-btn-dev" id="champ-arbiter-adopt">采纳并结算</button>
-            <button type="button" class="champ-btn champ-btn-ghost" id="champ-arbiter-ignore">不采纳（保持待裁决）</button>
+            <button type="button" class="champ-btn champ-btn-dev" id="champ-arbiter-adopt" data-i18n="champ.arbAdopt">采纳并结算</button>
+            <button type="button" class="champ-btn champ-btn-ghost" id="champ-arbiter-ignore" data-i18n="champ.arbIgnore">不采纳（保持待裁决）</button>
           </div>
         </div>
         <div class="champ-modal-history">
-          <div class="champ-hist-title">裁决历史</div>
+          <div class="champ-hist-title" data-i18n="champ.historyTitle">裁决历史</div>
           <div id="champ-hist-list" class="champ-hist-list"></div>
         </div>
       </div>
@@ -220,14 +222,14 @@
                 <path d="M10.5 5L5.7 9.8a1.9 1.9 0 0 0 2.7 2.7l5.4-5.4a3.2 3.2 0 0 0-4.5-4.5L3.6 8.3a4.6 4.6 0 0 0 6.5 6.5l3.4-3.4"/>
               </svg>
             </button>
-            <button id="btn-champion" class="icon-btn champ-toggle" title="最强AI 模式（双 Agent 竞赛）" aria-label="最强AI 模式">
+            <button id="btn-champion" class="icon-btn champ-toggle" title="最强AI 模式（双 Agent 竞赛）" data-i18n-title="champ.toggleTitle" aria-label="最强AI 模式">
               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
                    stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 12.5h10M4 12.5V7l-1.6-.8a.4.4 0 0 1-.1-.63L3.6 3.4a.4.4 0 0 1 .64-.13L6.5 5.4h3l2.26-2.13a.4.4 0 0 1 .64.13l1.3 2.17a.4.4 0 0 1-.1.63L12 7v5.5"/>
                 <path d="M6.5 8.6h3"/>
               </svg>
             </button>
-            <button id="btn-adaptive" class="icon-btn champ-toggle" title="自适应执行（自动决定单/双 Agent 与模型）" aria-label="自适应执行">
+            <button id="btn-adaptive" class="icon-btn champ-toggle" title="自适应执行（自动决定单/双 Agent 与模型）" data-i18n-title="champ.adaptiveTitle" aria-label="自适应执行">
               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
                    stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M2 11.5l3-4 2.5 2.5L12 4.5"/>
