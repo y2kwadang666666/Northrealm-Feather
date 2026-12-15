@@ -19,6 +19,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import * as httpModule from 'node:http';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import { TaskState } from '../core/contracts.mjs';
 import { createSessionStore } from '../storage/session.mjs';
 import { createEventStore } from '../core/events.mjs';
@@ -29,36 +30,74 @@ const GUI_SERVER = path.join(ROOT, 'gui', 'server.mjs');
 const APP_JS = path.join(ROOT, 'gui', 'public', 'static', 'app.js');
 const SESSION_MJS = path.join(ROOT, 'storage', 'session.mjs');
 const GUI_SERVER_MJS = path.join(ROOT, 'gui', 'server.mjs');
-const PORT = 3099; // 避免与默认 3000 冲突
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
 
+let PORT = 0;
+let TEST_HOME = '';
+let TEST_WORKSPACE = '';
 let serverProc = null;
 
-function startServer() {
+function cleanTestEnv() {
+  const env = {
+    ...process.env,
+    FEATHER_HOME: TEST_HOME,
+    FEATHER_WORKSPACE: TEST_WORKSPACE,
+    FEATHER_GUI_PORT: String(PORT),
+    FEATHER_MODEL: '',
+    FEATHER_BASE: '',
+    FEATHER_KEY: '',
+  };
+  delete env.FEATHER_CONFIG;
+  return env;
+}
+
+async function startServer() {
+  PORT = await getFreePort();
   return new Promise((resolve, reject) => {
     serverProc = spawn(process.execPath, [GUI_SERVER], {
-      env: { ...process.env, FEATHER_HOME: ROOT, FEATHER_GUI_PORT: String(PORT) },
+      env: cleanTestEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: ROOT,
     });
     let output = '';
+    const finish = (err) => {
+      clearTimeout(timer);
+      if (err) reject(err); else resolve();
+    };
+    const timer = setTimeout(() => {
+      finish(new Error('Server start timeout: ' + output.slice(0, 500)));
+    }, 10000);
     serverProc.stdout.on('data', (d) => {
       output += d.toString();
-      if (output.includes(`http://127.0.0.1:${PORT}`) || output.includes('Feather GUI')) {
-        resolve();
-      }
+      if (output.includes(`http://127.0.0.1:${PORT}`) || output.includes('Feather GUI')) finish();
     });
     serverProc.stderr.on('data', (d) => {
       output += d.toString();
     });
-    setTimeout(() => reject(new Error('Server start timeout: ' + output.slice(0, 500))), 10000);
+    serverProc.once('exit', (code) => {
+      if (code !== 0) finish(new Error(`Server exited early (${code}): ${output.slice(0, 500)}`));
+    });
   });
 }
 
 function stopServer() {
-  if (serverProc) {
-    serverProc.kill('SIGTERM');
+  return new Promise((resolve) => {
+    const proc = serverProc;
     serverProc = null;
-  }
+    if (!proc || proc.exitCode !== null) return resolve();
+    const timer = setTimeout(() => { try { proc.kill(); } catch {} resolve(); }, 2000);
+    proc.once('exit', () => { clearTimeout(timer); resolve(); });
+    try { proc.kill(); } catch { clearTimeout(timer); resolve(); }
+  });
 }
 
 async function http(method, urlPath, body) {
@@ -87,11 +126,38 @@ async function http(method, urlPath, body) {
 
 describe('GUI P0/P1 Regression', () => {
   before(async () => {
+    // 隔离 HOME/配置，不读取也不改写仓库或用户真实 config/feather.json。
+    TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-gui-regression-'));
+    TEST_WORKSPACE = path.join(TEST_HOME, 'workspace');
+    fs.mkdirSync(path.join(TEST_HOME, 'config'), { recursive: true });
+    fs.mkdirSync(TEST_WORKSPACE, { recursive: true });
+    fs.writeFileSync(path.join(TEST_HOME, 'config', 'feather.json'), JSON.stringify({
+      activeModel: 'regression-model',
+      models: [{
+        name: 'regression-model',
+        baseURL: 'http://127.0.0.1:1/v1',
+        model: 'regression-model',
+        modelId: 'regression-model',
+        provider: 'openai',
+        contextWindow: 4096,
+        maxOutputTokens: 1024,
+      }],
+      maxSteps: 20,
+      port: 3000,
+      language: 'auto',
+      commandPolicy: { mode: 'deny-list', allow: [] },
+    }, null, 2));
     await startServer();
   });
 
-  after(() => {
-    stopServer();
+  after(async () => {
+    await stopServer();
+    if (TEST_HOME) {
+      for (let i = 0; i < 10; i += 1) {
+        try { fs.rmSync(TEST_HOME, { recursive: true, force: true }); break; }
+        catch (e) { if (e.code !== 'EBUSY' && e.code !== 'EPERM') break; }
+      }
+    }
   });
 
  //  P0-1: 模型切换后 config 刷新
@@ -136,7 +202,7 @@ describe('GUI P0/P1 Regression', () => {
     assert.equal(inj.data.ok, true);
 
  // 验证 events.jsonl 包含该消息
-    const evFile = path.join(ROOT, 'data', 'sessions', sid, 'events.jsonl');
+    const evFile = path.join(TEST_HOME, 'data', 'sessions', sid, 'events.jsonl');
     assert.ok(fs.existsSync(evFile), 'events.jsonl should exist');
     const content = fs.readFileSync(evFile, 'utf8');
     assert.ok(content.includes(msg), 'events.jsonl should contain the injected message');
