@@ -968,6 +968,7 @@ async function newSession() {
     const searchInput = $('#session-search');
     if (searchInput) searchInput.value = '';
     currentSessionId = data.id;
+    clearSessionPreviewState();
     chatMessages.innerHTML = '';
     showEmptyState(true);
     sessionTitle.textContent = t('newChat');
@@ -987,6 +988,7 @@ function rememberSession(id) {
 
 async function selectSession(id) {
   currentSessionId = id;
+  clearSessionPreviewState();
   chatMessages.innerHTML = '';
   showEmptyState(true);
   highlightSession(id);
@@ -1429,6 +1431,23 @@ function showPreviewEmpty() {
   docContent.className = 'doc-content markdown-body';
   docContent.innerHTML = `<div class="doc-empty">${esc(t('docEmpty'))}</div>`;
   syncPreviewChrome();
+}
+
+/** 切换会话时清空上一会话的预览与活跃文件，避免显示不属于当前会话的作品。 */
+function clearSessionPreviewState() {
+  openFiles.clear();
+  activeFiles.clear();
+  currentDocPath = null;
+  previewOpen = false;
+  applyPanelState();
+  renderPreviewTabs();
+  renderActiveFiles();
+  showPreviewEmpty();
+}
+
+/** 只有既有预览能力支持的文件才自动呈现；其它产物仍可手动打开。 */
+function isAutoPreviewable(path) {
+  return /\.(svg|html?|png|jpe?g|webp|gif|bmp|ico|avif|md|txt|json|xml)$/i.test(String(path || ''));
 }
 
 /** 根据是否有当前文件，同步标签条与操作条的显隐 */
@@ -2251,6 +2270,7 @@ async function runChatTask(message, attachmentIds) {
     let toolGroup = null;
     const toolCallIds = new Set();
     const toolMsgById = new Map();
+    const toolPathById = new Map();
     let toolOk = 0;
     let toolFail = 0;
     let toolRunning = 0;
@@ -2424,6 +2444,7 @@ async function runChatTask(message, attachmentIds) {
               });
               {
                 const fp = extractFilePath(d.name, d.arguments);
+                if (fp && d.id) toolPathById.set(d.id, fp);
                 if (d.id && !toolCallIds.has(d.id)) {
                   toolCallIds.add(d.id);
                   toolRunning += 1;
@@ -2479,6 +2500,13 @@ async function runChatTask(message, attachmentIds) {
                     }
                     renderActiveFiles();
                   }
+                }
+                // 文件自动预览：仅在预览为空时打开新的可预览作品；用户已选择的文件不被抢占。
+                // 当前预览文件被再次写入时，直接刷新内容。
+                const productPath = toolPathById.get(d.id) || resultFp;
+                if (ok && productPath && isAutoPreviewable(productPath)) {
+                  if (currentDocPath === productPath) loadDocContent(productPath);
+                  else if (!currentDocPath) openFileTab(productPath);
                 }
               }
               break;
