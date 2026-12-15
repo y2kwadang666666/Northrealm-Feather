@@ -5261,3 +5261,344 @@ I08 配置磁盘持久化、I09 关闭重启后配置恢复、I10 竞争入口�
 - 浏览器对不完整 SVG（如缺少闭合标签 `</svg>`）有容错解析能力，不一定触发 `onerror`——真正的回退触发条件是**完全空文件**或**完全无法解析的内容**。这是浏览器行为，非代码缺陷。
 - HTML 预览的 sandbox iframe 保留 `allow-scripts`（既有设计），CSP `script-src 'self'` 对 iframe srcdoc 不生效（srcdoc 继承宿主 CSP 但 'self' 对 srcdoc 语义不同）——这是既有设计边界，本轮未改。
 - 未推送、未发布。等待总工人工验收。
+
+---
+
+## 29. 0.9.1 会话管理与会话切换稳定性
+
+### 29.1 功能定义
+用户新建对话时，左侧历史会话列表必须继续显示已有会话；快速新建、切换、删除或刷新页面时，
+列表与聊天区只能反映当前选中会话。创建失败或列表请求失败时不得清空已有历史。
+该修复面向 0.9 正式版本用户，不引入 1.0 新能力。
+
+### 29.2 涉及模块
+- `gui/public/static/app.js` — `loadSessions()`、`newSession()`、`selectSession()`、
+  `deleteSession()`、`runChatTask()` 与预览状态清理
+- `gui/server.mjs`、`storage/session.mjs` — 既有会话存储与列表接口，协议未改
+- `tests/integration.hotfix-session-list.test.mjs` — 真实浏览器回归 S01–S12
+- `tests/integration.hotfix-exceptions.test.mjs` — 异常与跨会话竞态回归
+
+### 29.3 实现原理
+- `newSession()` 在 `POST /api/sessions` 成功并确认返回 `id` 后清空 `#session-search`，
+  再 `await loadSessions()`；创建失败在修改界面状态前抛出，历史列表保持不变。
+- `loadSessions()` 为每次请求分配递增序号 `sessionsLoadSeq`，并在发起请求时固定搜索过滤词；
+  响应返回时若序号不是最新则丢弃。只有 HTTP 2xx 才构建 `DocumentFragment` 并原子替换列表，
+  非 2xx 或网络异常保持现有 DOM，不按空列表处理。
+- 新建、切换、删除当前会话时递增 `sessionViewEpoch`；旧会话的聊天 SSE 会读完事件流以避免影响
+  服务端任务，但代次不一致时不再写入新会话界面；迟到的旧会话历史响应同样按代次丢弃。
+- 任务结束清理（实时状态条、焦点、错误提示）也按发起时视图代次判断，避免旧任务复位新会话 UI。
+- 页面初始化时先完成事件绑定与首屏会话恢复，再允许自动化按精确计数操作列表。
+
+### 29.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`tests/integration.hotfix-session-list.test.mjs`、本节文档
+- 接口：无后端协议变化；`newSession()` 行为契约明确为成功后清除搜索过滤并等待列表刷新
+- 修复的 Bug：
+  - 搜索过滤条件残留时新建对话，历史列表被按旧过滤条件重渲染为空；
+  - 连续列表请求乱序返回时旧响应覆盖新列表；列表接口非 2xx 时按空结果覆盖侧栏；
+  - 切换或新建会话后旧聊天 SSE / 旧历史响应继续写入当前会话 DOM。
+- 风险预警：未改变会话创建、删除与持久化协议；未新增权限面。
+- 测试证据：
+  - `tests/integration.hotfix-session-list.test.mjs` 1/1 PASS：S01 新建保留历史、S02 连续新建、
+    S03 切换旧会话、S04 刷新恢复、S05 重启 GUI 保持、S06 创建失败保留列表、S07 任务状态存在时新建、
+    S08 中文标题、S09 空/有内容会话并存、S10 磁盘会话与内容完整、S11 迟到旧响应丢弃、
+    S12 HTTP 500 不清空已有历史。
+  - `tests/integration.hotfix-exceptions.test.mjs` 1/1 PASS：新建会话后迟到 SSE 不写入新会话；
+    历史响应乱序时最终选中会话正确；缺失文件预览显示错误并可恢复；聊天网络失败后界面恢复可操作。
+  - 并发负载回归：4 份会话列表浏览器测试并发运行 4/4 PASS（修复测试在首屏会话恢复完成前读取
+    初始计数导致的精确计数误超时；产品侧初始化事件绑定顺序与列表刷新逻辑见 29.3）。
+
+---
+
+## 30. 0.9.1 思考内容与工具调用折叠
+
+### 30.1 功能定义
+模型思考内容与连续工具调用默认折叠、可手动展开与再次折叠；工具调用按真实 `tool_call_id` 计数，
+`tool.call` 与 `tool.result` 不重复计数；折叠摘要直接显示成功、失败与执行中数量；
+界面成败只依据结构化状态，不根据输出文本措辞猜测；没有返回思考内容的模型不伪造思考块。
+
+### 30.2 涉及模块
+- `gui/public/static/app.js` — 工具分组、思考块、失败统计与展开/收起交互
+- `gui/public/static/style.css` — 工具组与状态样式
+- `core/loop.mjs`、`gui/server.mjs` — `tool.result` SSE 事件补充真实 `content`
+- `tools/fs.mjs` — 文件工具明确失败的结构化 `outcome` 与错误码
+- `tests/integration.hotfix-tool-status.test.mjs`、`tests/unit.tools.test.mjs`
+
+### 30.3 实现原理
+- 任务运行期间以 `tool_call_id` 维护调用映射；`tool.call` 登记执行中，`tool.result` 更新同一记录；
+  工具组标题显示 `工具调用 · N次 · 成功X · 失败Y · 执行中Z`，失败数量高亮。
+- 折叠状态下摘要保持可见；展开后显示工具名、参数、真实输出、错误、状态与耗时。
+- 失败判定：`d.error` 存在或 `String(d.outcome).toUpperCase() !== 'COMPLETED'` 即为失败，
+  成功输出即使包含“文件不存在”“错误”等词也不误判；失败输出包含“正常”等词也仍计为失败。
+- 文件工具对明确失败返回 `outcome: FAILED` 与错误码：`FILE_NOT_FOUND`、`NOT_A_FILE`、
+  `FILE_TOO_LARGE`、`NOT_A_DIRECTORY`、`INVALID_ARGS`、`PATH_FORBIDDEN`、`ARTIFACT_NOT_FOUND`、
+  `ARTIFACT_STORE_DISABLED`。既有 `edit_file` 未匹配的 `COMPLETED` 契约保持不变。
+- `tool.result` 事件携带真实 `content`；GUI 仅在后端未提供内容时按 `tool_call_id` 从会话事件补取，
+  不覆盖后端已提供的内容。
+
+### 30.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`gui/public/static/style.css`、`core/loop.mjs`、
+  `gui/server.mjs`、`tools/fs.mjs`、`tests/unit.tools.test.mjs`、本节文档
+- 接口：`tool.result` 事件新增 `content`；文件工具明确失败新增结构化错误码
+- 修复的 Bug：工具调用无分组、不可折叠；依赖自然语言关键词误计成功/失败；`tool.result` 缺少输出；
+  GUI 兜底反向覆盖后端内容；工具组标题点击闭包失效
+- 风险预警：历史会话中缺少 `outcome/error` 的旧 `tool.result` 事件会按非成功计数；
+  当前运行链路的事件均由后端结构化生成
+- 测试证据：
+  - `tests/integration.hotfix-tool-status.test.mjs` 1/1 PASS：`outcome=COMPLETED` 且 content 含
+    “文件不存在”计成功；`outcome=FAILED` 且 content 含“一切正常”计失败；摘要为
+    `工具调用 · 2次 · 成功1 · 失败1 · 执行中0`，折叠/展开与耗时显示正常。
+  - `tests/unit.tools.test.mjs` 17/17 PASS，含 `read_file` 缺失文件断言
+    `outcome=FAILED`、`error.code=FILE_NOT_FOUND`。
+
+---
+
+## 31. 0.9.1 编程过程实时可见
+
+### 31.1 功能定义
+模型开始工作后，聊天区持续显示真实执行状态：连接模型、等待响应、思考、生成工具参数、
+执行工具、等待服务恢复、生成回答。状态来自真实 SSE 事件，不使用定时器伪造 Token 或完成百分比；
+没有数据时不声称正在生成。
+
+### 31.2 涉及模块
+- `models/gateway.mjs` — `tool_delta` 事件增加真实参数增量长度 `argsDelta`
+- `gui/public/static/app.js` — 聊天区实时状态条与 SSE 事件接线
+- `gui/public/static/style.css` — 实时状态样式
+- `tests/integration.hotfix-real-model.test.mjs` — 显式启用真实模型的浏览器验收
+
+### 31.3 实现原理
+- `startLiveStatus()` 在任务开始时创建状态条；`updateLiveStatus()` 合并真实事件字段；
+  `renderLiveStatus()` 刷新真实耗时与距最后事件时间，不生成虚构进度。
+- 事件映射：`step.started`→步骤；`model.request`→等待响应；`model.delta(reasoning)`→思考；
+  `model.delta(tool_delta)`→生成工具参数；`tool.call`→执行工具；`tool.result`→工具完成；
+  `task.waiting`→等待恢复；`model.recovered`→继续执行。
+- 字符数只统计真实思考增量、文本增量与工具参数增量（`argsDelta`）；字符数不作为 Token 展示。
+- `done`、`error` 或任务退出时移除状态条；刷新后不伪造运行中状态。
+
+### 31.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`models/gateway.mjs`、`gui/public/static/app.js`、`gui/public/static/style.css`、本节文档
+- 接口：`tool_delta` 事件新增 `argsDelta`
+- 修复的 Bug：工具参数生成与长工具执行期间聊天区无状态反馈
+- 风险预警：字符数不是 Token 数，界面不将其换算或展示为 Token 用量
+- 测试证据：
+  - 真实浏览器与带可控延迟的模型服务采样到连续状态：`正在连接模型…`、`等待模型响应…`、
+    `正在思考…`、`正在生成工具参数…`、`正在执行工具…`，任务完成后状态条消失。
+  - `tests/integration.hotfix-real-model.test.mjs` 在显式设置 `FEATHER_LIVE_MODEL` 时 1/1 PASS：
+    普通本地 CHAT 模型经真实浏览器输入调用 `write_file` 生成 320×200 SVG 文件，
+    运行中采样到实时状态与底部统计变化，工具组计数正确，右侧自动预览非空；
+    未设置该环境变量时测试默认跳过，不依赖外部模型。
+
+---
+
+## 32. 0.9.1 文件自动预览与预览一致性
+
+### 32.1 功能定义
+Agent 生成可预览文件后，若右侧预览为空则自动打开主要作品；用户已手动选择其它文件时不抢占；
+当前预览文件被修改后自动刷新；切换文件、进入空态或新建会话时必须清理上一文件的预览状态，
+迟到的读取响应不得覆盖当前预览。
+
+### 32.2 涉及模块
+- `gui/public/static/app.js` — `trackActiveFile()`、`openFileTab()`、`loadDocContent()`、
+  `tool.result` 产物接线、会话切换清理
+- `gui/public/static/style.css` — 预览切换按钮与错误态样式
+- `tests/integration.hotfix-preview.test.mjs` — 预览完整性浏览器回归
+
+### 32.3 实现原理
+- 工具调用阶段按 `tool_call_id` 记录真实产物路径；工具成功且路径可预览时：预览为空则打开；
+  当前预览就是该文件则刷新；用户已选择其它文件则仅在活跃文件区标记。
+- 可预览类型沿用 0.9 既有能力：SVG、HTML、图片、Markdown、文本/JSON/XML。
+- `loadDocContent()` 递增请求序号 `docLoadSeq`；进入加载先清空旧 HTML/SVG 源码、撤销 SVG Blob URL、
+  隐藏源码/预览切换按钮；每个 `await` 后校验序号，空态与新建会话同样递增序号使在途读取失效。
+- HTML 预览 sandbox 保持 `allow-scripts allow-forms allow-popups allow-modals`，不加入 `allow-same-origin`。
+- 新建或切换会话清空打开文件列表、活跃文件标记与当前预览。
+
+### 32.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`tests/integration.hotfix-preview.test.mjs`、本节文档
+- 接口：无后端协议变化；`loadDocContent()` 增加 `docLoadSeq` 竞态保护
+- 修复的 Bug：生成文件后预览空白；会话切换残留其它会话作品；图片预览残留上一 HTML/SVG 源码与切换按钮；
+  快速切换文件时慢响应覆盖最新预览
+- 风险预警：自动打开只在预览为空时发生；未放宽 sandbox 权限
+- 测试证据：`tests/integration.hotfix-preview.test.mjs` 1/1 PASS——HTML sandbox 校验通过；
+  图片预览后旧源码为 null 且切换按钮隐藏；慢 `slow.md` 延迟 700ms 后打开 `fast.md` 保持
+  `fast.md / FAST_OK`；新建会话清空预览路径与标签条。
+
+---
+
+## 33. 0.9.1 预览最大化与布局恢复
+
+### 33.1 功能定义
+右侧预览面板提供应用内最大化与恢复；最大化时预览占满可用视口，聊天区与分隔带隐藏；
+恢复后保持原布局、当前会话、当前预览文件与任务状态。
+
+### 33.2 涉及模块
+- `gui/public/index.html` — 预览栏头部最大化按钮
+- `gui/public/static/style.css` — `body.preview-maximized` 布局规则
+- `gui/public/static/app.js` — 最大化切换、按钮状态与 ESC 恢复
+- 预览最大化真实浏览器验收与手动体验
+
+### 33.3 实现原理
+- 只切换 `body.preview-maximized` 类，不修改并持久化原侧栏/预览宽度；
+  最大化时预览面板固定铺满视口，主工作区与拖拽分隔带隐藏。
+- iframe sandbox、源码/预览切换、文件标签在最大化期间继续可用；ESC 或再次点击按钮恢复。
+- 不使用浏览器 Fullscreen API，不改变浏览器权限边界。
+
+### 33.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/index.html`、`gui/public/static/style.css`、`gui/public/static/app.js`、本节文档
+- 接口：新增 `#btn-maximize-preview` 与 `setPreviewMaximized()`
+- 修复的 Bug：预览无法最大化查看
+- 风险预警：应用内最大化不等于浏览器全屏；不取消 iframe 安全限制
+- 测试证据：真实浏览器生成 SVG 并自动预览后最大化，预览区域尺寸等于视口、主区隐藏；
+  ESC 恢复后主区可见且当前文件与图片尺寸保持；新建会话仍清空预览。
+
+---
+
+## 34. 0.9.1 底部统计与 Token 口径
+
+### 34.1 功能定义
+底部状态条在任务运行期间显示真实耗时、当前步数、工具调用/完成/失败次数、模型请求次数与
+后端已报告的 Token 用量；缺失或不完整的 Token 测量不得显示为已确认的 `0 tok`。
+
+### 34.2 涉及模块
+- `storage/session.mjs` — `statusOf()` 快照统计运行中步骤、工具计数、请求计数与 usage 透传口径
+- `gui/public/index.html` — 底部状态条工具计数分组
+- `gui/public/static/app.js` — 1 秒轮询与关键 SSE 事件即时刷新
+- `tests/unit.hotfix-status-token.test.mjs`
+
+### 34.3 实现原理
+- `statusOf()` 从事件流统计：`step.started` 更新步骤；`tool.call` 登记调用；
+  `tool.result` 按真实调用 ID 累计完成/失败；`model.request` 累计请求数。
+- 运行中 `durationMs` 为空时前端用后端真实 `startedAt` 与当前时间计算实时耗时；结束后使用终值。
+- Token 仅在 `usage.source === 'measured'`、`status` 为 `measured`/`partial` 或
+  `total_tokens > 0` 时透传；不可用占位 `0` 返回 `null`，界面隐藏 Token 组、详情显示 `—`。
+- 请求次数仍按真实请求事件保留；字符数不作为 Token，不做估算或完成百分比。
+- 切换会话通过 `selectSession()` 立即刷新，不沿用上一会话统计。
+
+### 34.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`storage/session.mjs`、`gui/public/index.html`、`gui/public/static/app.js`、
+  `tests/unit.hotfix-status-token.test.mjs`、本节文档
+- 接口：status 快照提供 `task.toolCompleted`、`task.toolCalls`、`task.toolFailures`、
+  `runtime.requests` 等运行中字段
+- 修复的 Bug：运行中步数/耗时/工具与请求次数不更新；缺失 usage 时界面显示 `0 tok`
+- 风险预警：运行中耗时是前端按后端时间戳计算的时间差；Token 绝不估算
+- 测试证据：
+  - `tests/unit.hotfix-status-token.test.mjs` 2/2 PASS：不可用 usage（0/0/0）快照的
+    `promptTokens`、`completionTokens`、`totalTokens`、`tokenSource` 全为 null，`requests=1` 保留；
+    实测 usage（10/5/15）正常返回 15/10/5 与 `measured`。
+  - 真实浏览器采样到底部状态条步数、耗时、工具计数与请求数随事件变化，未显示虚构 Token 或百分比。
+
+---
+
+## 35. 0.9.1 发行构建与包内容治理
+
+### 35.1 功能定义
+以 0.9.1 已提交源码为基线生成可离线解压运行的 Windows x64 绿色发行包：
+`package.json`、`package-lock.json`、CLI/GUI 版本、manifest、README 与 CHANGELOG 一致；
+构建自检使用操作系统分配的空闲端口并能在 GUI 子进程提前退出时立即失败；
+发行包只包含运行所需组件，不包含无关依赖、模型权重、用户数据或凭据。
+
+### 35.2 涉及模块
+- `package.json`、`package-lock.json` — 版本号 0.9.1
+- `scripts/build-release.mjs` — 既有构建与 7 项自检、OS 空闲端口分配、子进程提前退出检测
+- `scripts/release-safety-check.mjs` — 发行包内容安全检查
+- `docs/RELEASE.md` — 发布前检查清单与人工发行验收纪律
+- `CHANGELOG.md`、`README*.md` — 0.9.1 发行说明与下载徽章
+
+### 35.3 实现原理
+- 版本号以 `package.json` 为唯一来源，CLI/GUI/manifest 读取同一字段；锁文件同步。
+- `node scripts/build-release.mjs` 复制运行目录 `cli/core/models/tools/storage/runtime/gui`、
+  文档依赖与启动脚本，内置 Node 运行时，生成空白 `config/data/logs/licenses` 与
+  `release-manifest.json`；执行运行时版本、CLI、doctor、便携标记、cmd 中文、数据目录、
+  GUI 绿色启动 7 项自检，任一失败非零退出。
+- GUI 自检通过 `net.createServer().listen(0, '127.0.0.1')` 取得系统分配的空闲端口后关闭再启动子进程；
+  监听子进程 `exit`/`error` 与超时，提前退出时立即报告退出码与 stderr；正常或异常结束均清理子进程。
+- 构建输入只包含声明依赖 `docx`、`exceljs`、`pptxgenjs`；`npm ls --depth=0` 确认无 extraneous 包。
+- 候选 ZIP 使用纯 ASCII 文件名并生成 `.sha256` 校验文件；manifest 记录真实 `gitHead`、
+  含 manifest 自身的文件数与字节数及全部自检结果。
+
+### 35.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`scripts/build-release.mjs`、`package.json`、`package-lock.json`、`CHANGELOG.md`、
+  `README*.md`、`docs/FEATURES.md`、`docs/RELEASE.md`
+- 接口：构建脚本新增内部 `getFreePort()`；GUI 自检增加早退/错误检测与进程清理
+- 修复的 Bug：
+  - 构建自检随机端口段可能与其他本地进程冲突而误报超时；
+  - 发行包曾误打包未声明依赖 `three`（约 27.4 MB 未压缩），导致 ZIP 体积异常增长；
+  - 回归测试依赖失效注释标记、仓库根真实配置或首屏初始化时序造成环境相关失败。
+- 风险预警：
+  - `Start-GUI.cmd` / `Stop-GUI.cmd` 依赖系统 PowerShell 读取配置端口，缺少该组件的非标准环境
+    会回退默认端口或停止失败；
+  - 运行期会在工作区生成 `.feather/project/INDEX.md` 项目记忆索引，不修改用户原有工作区文件；
+  - 构建前需保持 `node_modules` 与锁文件一致（未声明的本地依赖会被原样打包）。
+- 测试证据：
+  - `tests/unit.build-release.test.mjs` + `tests/unit.release-safety.test.mjs` 17/17 PASS。
+  - `tests/unit.gui-champion-i18n.test.mjs` 定位改为真实 DOM 节点边界后通过；
+    真实浏览器中英文配置下界面文案切换正确（英文含 `AI Champion · Verdict`、`Developer is correct`，
+    中文含 `最强AI · 裁决`、`开发者正确`，不混排）。
+  - `tests/unit.gui-regression.test.mjs` 使用临时 HOME 隔离配置后 8/8 PASS，不读取真实配置。
+  - 发行包体积增量归因：候选包增量来自 extraneous `three` 依赖（27,476,113 bytes 未压缩，
+    源码零引用），清理后重新构建恢复正常体积；无内部文档、测试临时文件、模型文件或凭据进入包。
+
+---
+
+## 36. 0.9.1 升级兼容与独立 ZIP 验收
+
+### 36.1 功能定义
+0.9.0 用户升级到 0.9.1 时，模型配置、个性化设置、会话历史、工作区文件与日志必须逐字节保留，
+升级后可继续使用旧配置与旧会话对话；全新解压 0.9.1 候选 ZIP 后可在空白配置下启动 GUI、
+打开首页并正常停止。
+
+### 36.2 涉及模块
+- 发行入口：`Start-GUI.cmd`、`Stop-GUI.cmd`、`app/gui/server.mjs`、`app/cli/main.mjs`
+- 数据目录：`config/`、`data/`、`workspace/`、`logs/`
+- 独立验收脚本与报告（隔离副本，不触碰真实安装与用户配置）
+
+### 36.3 实现原理
+- 使用上一正式版官方发行包生成真实用户数据：配置本地模型端点、个性化设置、会话与消息、
+  中文工作区文件与日志，记录逐文件 SHA-256。
+- 将 0.9.1 候选 ZIP 解压到全新目录并迁入旧版 `config/data/workspace/logs`，逐文件比对哈希；
+  启动后核对 CLI/GUI 版本、便携标记、`doctor`、配置与会话 API、旧会话历史与工作区文件。
+- 使用旧配置与旧会话调用真实本地模型完成一次对话，确认消息写入而配置与用户工作区文件哈希不变。
+- 从候选 ZIP 全新解压独立目录，核对文件数/字节数与 manifest 一致、空白配置与空数据目录，
+  通过 `Start-GUI.cmd` 启动、真实浏览器加载首页、`Stop-GUI.cmd` 停止并确认端口释放。
+
+### 36.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：无生产代码改动；验收记录与本节文档
+- 接口：无
+- 修复的 Bug：无（升级与独立包链路验证未发现数据破坏）
+- 风险预警：升级前建议备份配置、历史会话与工作区文件；真实模型验收显式启用，不自动下载或改写用户模型配置
+- 测试证据：
+  - 0.9.1 候选包升级验收 28/28 PASS：旧版数据 6 个文件迁入后 SHA-256 全等；
+    CLI 与 `/api/env` 报告版本 0.9.1；`doctor` 识别 portable-marker 与旧配置；
+    旧会话、消息、工作区文件与日志全部保留；旧会话 + 旧配置调用真实模型返回完成事件且配置/工作区哈希不变。
+  - 独立 ZIP 验收 PASS：解压文件数与字节数与 manifest 完全一致；空白配置 `models=[]`、`data/` 无文件；
+    `Start-GUI.cmd` 启动后首页与静态资源 HTTP 200，真实浏览器检测到 `id="app"` 与产品中文名；
+    `Stop-GUI.cmd` 退出码 0 且端口不再监听。
+  - 手动体验要求：发行前按 `docs/RELEASE.md` 第 7 节使用最终 ZIP 完成真实界面体验，
+    历史会话列表、新建/切换会话、真实模型对话、工具折叠、自动预览与最大化恢复均需实际确认。
+
+---
+
+## 37. 0.9.1 发行纪律与公开内容保护
+
+### 37.1 功能定义
+正式发行只使用干净已提交源码构建的最终 ZIP，完成构建自检、独立解压体验与人工验收记录；
+公开仓库与发行说明不包含内部研发日志、本机绝对路径、个人环境信息、API Key、会话内容或模型凭据。
+
+### 37.2 涉及模块
+- `docs/RELEASE.md` — 发布前检查清单第 6 项与第 7 节人工发行验收纪律
+- `docs/FEATURES.md` — 本节及 0.9.1 功能记录
+- `CHANGELOG.md`、`README*.md` — 公开发行说明与版本徽章
+
+### 37.3 实现原理
+- 每次正式发行必须保留：候选版本、ZIP 文件名与 SHA-256、验收日期、步骤结果、失败项与放行判定；
+  未完成人工验收或存在阻断项时不得创建正式版本标签或发布 Release。
+- 标签 `v0.9.1` 指向经过验证的发行源码提交；Release 非 prerelease，上传 ZIP 与 `.sha256`；
+  发布后以公开下载文件重新计算哈希核对。
+- 公开提交审计覆盖全部待推送新增提交：清理本机绝对路径、内部临时目录引用与个人环境细节；
+  已公开历史不重写。
+
+### 37.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`docs/RELEASE.md`、`docs/FEATURES.md`、`CHANGELOG.md`、`README*.md`
+- 接口：无
+- 修复的 Bug：无
+- 风险预警：后续功能提交需继续遵守公开内容审计与人工发行验收纪律
+- 测试证据：公开发行说明与 10 个语言 README 下载徽章一致为 0.9.1；
+  待推送新增提交敏感内容审计通过（无本机绝对路径、API Key、会话内容与模型凭据）。
