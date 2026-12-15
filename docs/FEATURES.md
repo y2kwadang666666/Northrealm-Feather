@@ -5912,3 +5912,67 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
       模型系统提示含 `Simplified Chinese`；旧英文报告显示翻译包含中文标题/事实摘要/裁决/审核事实且无英文残留。
     - 普通聊天中文请求：Mock 模型真实收到含 `Response language` 与 `Simplified Chinese` 的系统提示，回复正常返回。
   - 界面/双 Agent 定向回归 25/25 PASS；双 Agent 核心与报告完整性 60/60 PASS（英文默认路径无回归）。
+
+---
+
+## 43. 0.9.1 输出滚动跟随、产物预览联动与文件跳转
+
+### 43.1 功能定义
+- **输出不锁底**：聊天流式输出与工具事件只在用户位于底部附近（≤64px）时自动跟随；
+  用户向上翻看历史后，新文本/状态更新不得把页面拽回底部；回到底部或发送新消息后恢复跟随。
+- **产物自动进右侧预览**：最强AI/自适应双 Agent 执行 `write_file` / `edit_file` 成功后，
+  文件进入左栏“活跃文件”并展开；右侧预览为空时自动打开首个可预览作品，同一文件再次写入则刷新；
+  用户已手动选择其它文件时不抢占。
+- **文件可点击**：助手回复与联合报告中真实存在于工作区的文件路径显示为可点击链接，
+  点击在右侧预览打开；同时登记到左栏活跃文件。不存在的路径、URL、绝对路径与目录穿越保持普通文本。
+- **预览向左拖拽全屏**：右侧预览分隔带向左拖动可超过原 640px 上限并排加宽；
+  继续拖到窗口左缘（或接近全宽）进入应用内全屏预览；松开保持全屏，ESC/按钮恢复；
+  右侧分隔带双击可切换最大化/恢复；全屏宽度不写入并排宽度记忆。
+
+### 43.2 涉及模块
+- `gui/public/static/app.js` — `chatAutoFollow/scrollChatToBottom`、`observeDualToolEvent`、
+  `enhanceFileLinksIn`、`observeDualToolEvent` 接线、`runChatTask` 完成时链接化、
+  `initResizeHandles` 预览拖拽加宽与拖到左缘全屏
+- `gui/public/static/style.css` — `.file-link` 样式、拖拽说明更新
+- `gui/public/index.html` — 右侧分隔带提示文案（拖到左缘全屏、双击最大化）
+- `gui/server.mjs` — `GET /api/file?meta=1&path=...` 轻量存在性/元数据查询（同一 workspace 守卫）
+- `tests/integration.hotfix-dual-feedback.test.mjs`、`tests/integration.hotfix-scroll-preview-drag.test.mjs`
+- 本节文档
+
+### 43.3 实现原理
+- `chatAutoFollow` 初始为 true，`chatMessages` 滚动事件按 `scrollHeight - scrollTop - clientHeight <= 64`
+  更新；`scrollChatToBottom()` 仅在跟随状态滚动。`addMessage/addToolMsg/addSystemMessage` 与双 Agent
+  `keepLiveStatusVisible()` 均改用该函数；用户发送消息、新建/切换/删除会话时复位为 true。
+- 双 Agent SSE 新增 `observeDualToolEvent()`：`tool.call` 用既有 `extractFilePath()` 记录 `toolPathById`
+  并 `trackActiveFile()`；`tool.result` 成功且可预览时，预览为空 `openFileTab()`、当前同文件 `loadDocContent()`。
+- `enhanceFileLinksIn()`：从助手文本提取常见文件扩展名的相对路径（排除 URL、`..`、盘符/绝对路径），
+  以 `/api/file?meta=1` 验证真实存在（短缓存，写入成功时失效）；用 DOM TreeWalker 只拆分文本节点插入
+  `button.file-link`，不使用 innerHTML；校验结果登记到 `activeFiles`。新完成回答/报告在预览为空时自动
+  打开首个可预览文件；历史回放只登记与加链接，不抢占预览。
+- 预览拖拽：`previewInlineMaxWidth()` 按视口减侧栏与中栏最小 180px 计算并排上限，允许超过 640px；
+  拖动过程中 `ev.clientX <= 24` 或原始宽度接近全宽即调用 `setPreviewMaximized(true)`，松开保持；
+  CSS 变量保持原并排宽度，ESC/按钮恢复时得到可用的并排布局；双击分隔带切换同一状态。
+
+### 43.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`gui/public/static/style.css`、`gui/public/index.html`、
+  `gui/server.mjs`、`tests/integration.hotfix-dual-feedback.test.mjs`、
+  `tests/integration.hotfix-scroll-preview-drag.test.mjs`、本节文档
+- 接口：新增 `GET /api/file?meta=1&path=...`（返回 exists/path/name/size/mtime，不返回内容）；
+  其它 API 与事件协议不变
+- 修复的 Bug：流式输出/状态条事件强制滚底导致无法向上阅读；双 Agent 生成文件不进入左栏活跃文件、
+  不自动打开右侧预览；助手/报告中的文件路径不可点击；预览被限制在 640px 无法向左拖到全屏
+- 风险预警：
+  - 文件链接只覆盖常见文件扩展名；真正不存在或位于工作区外的路径不会生成链接；
+  - 双 Agent 旧历史中，回放只补链接/活跃文件，不自动打开预览；用户点击链接即可在右侧预览
+  - 拖拽到左缘触发的全屏只保留拖拽中已形成的并排宽度，不把全屏宽度写入本地记忆
+  - 文件存在性查询有短缓存（写入成功时主动失效），外部程序删除文件后最长约 8 秒内旧链接仍可点击
+    并得到后端 404 预览错误，不伪造内容
+- 测试证据：
+  - `tests/integration.hotfix-scroll-preview-drag.test.mjs` 1/1 PASS：真实浏览器流式输出增长时，
+    用户上滚到 scrollTop≈40 后追加 24 行内容，scrollTop 保持 ≤80 且 gap>100；回到底部后新输出恢复
+    跟随（gap≤80）；预览拖拽加宽超过 640px，拖到左缘进入 `body.preview-maximized` 且尺寸≥视口，
+    松开保持、不写入全屏宽度，ESC 恢复并回到并排宽度且当前文件保持。
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：新增断言最强AI工具 `write_file`
+    生成 `live-check.html` 后，右侧自动渲染该 HTML、左栏活跃文件展开且计数为 1、报告中
+    `.file-link[data-path="live-check.html"]` 可点击并保持右侧预览。
+  - 界面/预览/异常/国际化/模型状态/双 Agent 定向回归 26/26 PASS。
