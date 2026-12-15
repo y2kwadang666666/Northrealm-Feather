@@ -187,7 +187,10 @@ runner('S01-S10: 新建对话后历史列表保持完整并显示中文会话', 
 
     // S05 重启 GUI 后历史会话仍在磁盘并可列表恢复。
     stop(server.proc);
-    await sleep(400);
+    await waitFor(async () => {
+      try { await fetch(`${server.base}/api/sessions`); return false; }
+      catch { return true; }
+    }, 'old GUI port released');
     server = await startServer(home, workspace, port);
     await send('Page.reload', { ignoreCache: true });
     await waitFor(() => evaluate("document.readyState === 'complete'"), 'restart reload ready');
