@@ -518,21 +518,21 @@ async function init() {
 
 /**
  * 右侧预览栏展开/收起。
- * 宽屏 >1400px：默认常驻（挤压布局，右侧 340px）。
- * 窄屏 ≤1400px：默认收起，打开文件时以 .expanded 挤压展开。
- * 用户手动开合后 previewOpen 覆盖默认值（null = 跟随视口）。
+ * 默认收起（宽度 0，不占聊天区宽度）；打开文件或用户手动展开后 previewOpen = true。
+ * 窄屏展开时以 .expanded 挤压布局；宽屏展开时使用 --preview-w 正常并排。
+ * 用户手动开合后 previewOpen 覆盖默认值。
  */
 function applyPanelState() {
   if (!previewPanel) return;
   const narrow = window.matchMedia('(max-width: 1400px)').matches;
-  const open = previewOpen === null ? !narrow : previewOpen === true;
+  const open = previewOpen === true;
   previewPanel.classList.remove('collapsed', 'expanded');
-  if (narrow) {
-    if (open) previewPanel.classList.add('expanded');
-  } else if (!open) {
+  if (open) {
+    if (narrow) previewPanel.classList.add('expanded');
+  } else {
     previewPanel.classList.add('collapsed');
   }
- // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
+  // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
   const btn = $('#btn-toggle-panel');
   if (btn) btn.style.transform = open ? '' : 'rotate(180deg)';
 }
@@ -715,6 +715,16 @@ async function loadConfig() {
       typeof data.contextWindow === 'number' ? `${fmtTokens(data.contextWindow)} tok` : null);
  // 能力标识（来自配置字段，不靠模型名猜测）
     renderCapabilityBadges(data);
+    // 模型配置可能被设置中心增删改后重新加载；同步最强AI模型选项与当前有效模型。
+    if (champEl('champion-bar')) {
+      const devResolved = resolveChampionModelId('dev');
+      const revResolved = resolveChampionModelId('rev');
+      champion.devModel = devResolved;
+      champion.revModel = revResolved;
+      if (champion.arbModel && !configuredModelIds().includes(champion.arbModel)) champion.arbModel = '';
+      renderChampModels();
+      renderChampionBar();
+    }
   } catch (e) {
     console.error('loadConfig:', e);
   }
@@ -3646,6 +3656,45 @@ const adaptiveState = {
 
 function champEl(id) { return document.getElementById(id); }
 
+/** 当前配置中可用的真实模型 id（与最强AI下拉选项同口径，避免把失效历史值当成当前可用模型）。 */
+function configuredModelIds() {
+  return modelsCache.map((m) => m.modelId || m.model || m.name).filter(Boolean);
+}
+
+/** 当前活动模型的真实 id（activeModel 是配置条目名，真正模型 id 在 modelId/model）。 */
+function activeConfiguredModelId() {
+  const entryName = modelIndicatorText?.dataset.activeModel || '';
+  const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
+  return entry.modelId || entry.model || entry.name || '';
+}
+
+/**
+ * 解析最强AI角色（dev/rev）的当前模型：
+ * - 已保存的选择必须在当前配置模型中，否则视为失效历史值；
+ * - 失效时回退当前活动模型；
+ * - 未配置任何模型时返回空串，界面显示“未配置模型”，不把历史竞赛模型名显示为可用模型。
+ */
+function resolveChampionModelId(side) {
+  const ids = new Set(configuredModelIds());
+  const stored = side === 'dev' ? champion.devModel : champion.revModel;
+  if (stored && ids.has(stored)) return stored;
+  const active = activeConfiguredModelId();
+  if (active && ids.has(active)) return active;
+  return '';
+}
+
+/** 最强AI模型标签：无可用配置时明确显示“未配置模型”，历史记录仅在提示中说明。 */
+function championModelView(side) {
+  const id = resolveChampionModelId(side);
+  if (id) return { text: id, title: id };
+  const historical = side === 'dev' ? champion.dev?.model : champion.rev?.model;
+  const text = t('noModel');
+  const title = historical
+    ? (lang === 'zh' ? `历史竞赛模型：${historical}（当前未配置）` : `Previous contest model: ${historical} (not configured)`)
+    : text;
+  return { text, title };
+}
+
 function renderChampionBar() {
   const bar = champEl('champion-bar');
   if (!bar) return;
@@ -3656,9 +3705,10 @@ function renderChampionBar() {
   if (rs) rs.textContent = '★ ' + champion.rev.stars;
   const dm = champEl('champ-dev-model');
   const rm = champEl('champ-rev-model');
-  // 前端配置的真实模型 id 优先（后端记录的是创建时的模型身份，可能为旧值）
-  if (dm) dm.textContent = champion.devModel || champion.dev.model || '—';
-  if (rm) rm.textContent = champion.revModel || champion.rev.model || '—';
+  const devView = championModelView('dev');
+  const revView = championModelView('rev');
+  if (dm) { dm.textContent = devView.text; dm.title = devView.title; }
+  if (rm) { rm.textContent = revView.text; rm.title = revView.title; }
   const btn = champEl('btn-champion');
   if (btn) btn.classList.toggle('on', champion.enabled);
 }
@@ -3686,16 +3736,16 @@ async function loadChampionState() {
 }
 
 async function ensureCompetition() {
-  // 取真实模型 id：activeModel 是配置条目名（如 "ollama"），真正的模型 id 在条目 .model 里
-  const entryName = modelIndicatorText?.dataset.activeModel || '';
-  const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
-  const activeModelId = entry.modelId || entry.model || entry.name || '';
+  // 取真实模型 id：仅使用当前配置中有效的模型；无配置时不伪造模型名。
+  const devModel = resolveChampionModelId('dev');
+  const revModel = resolveChampionModelId('rev');
+  const arbModel = configuredModelIds().includes(champion.arbModel) ? champion.arbModel : '';
   const body = {
     competitionId: champion.competitionId || undefined,
     initialStars: champion.initialStars || 1000,
-    devModel: champion.devModel || activeModelId,
-    revModel: champion.revModel || activeModelId,
-    arbModel: champion.arbModel || '',
+    devModel: devModel || undefined,
+    revModel: revModel || undefined,
+    arbModel,
     conversationId: currentSessionId || '',
   };
   const r = await fetch('/api/champion/create', {
@@ -3961,8 +4011,8 @@ async function runChampionTask(message) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         goal: message || '',
-        devModel: champion.devModel || undefined,
-        revModel: champion.revModel || undefined,
+        devModel: resolveChampionModelId('dev') || undefined,
+        revModel: resolveChampionModelId('rev') || undefined,
         champion: true,
         competitionId: champion.competitionId,
         initialStars: champion.initialStars,
@@ -4106,13 +4156,31 @@ function renderChampModels() {
     const id = m.modelId || m.model || m.name;
     return `<option value="${esc(id)}">${esc(id)}</option>`;
   }).join('');
-  if (!opts) return;
-  ds.innerHTML = opts;
-  rs.innerHTML = opts;
-  if (ab) ab.innerHTML = opts;
-  if (champion.devModel) ds.value = champion.devModel;
-  if (champion.revModel) rs.value = champion.revModel;
-  if (ab && champion.arbModel) ab.value = champion.arbModel;
+  if (!opts) {
+    // 无已配置模型：显式清空旧选项并禁用，避免残留历史模型看起来仍可选择/执行。
+    const placeholder = `<option value="">${esc(t('noModel'))}</option>`;
+    ds.innerHTML = placeholder;
+    rs.innerHTML = placeholder;
+    if (ab) ab.innerHTML = placeholder;
+    ds.disabled = true;
+    rs.disabled = true;
+    if (ab) ab.disabled = true;
+  } else {
+    ds.disabled = false;
+    rs.disabled = false;
+    if (ab) ab.disabled = false;
+    ds.innerHTML = opts;
+    rs.innerHTML = opts;
+    if (ab) ab.innerHTML = opts;
+    const devId = resolveChampionModelId('dev');
+    const revId = resolveChampionModelId('rev');
+    if (devId) ds.value = devId;
+    if (revId) rs.value = revId;
+    if (ab) {
+      if (!configuredModelIds().includes(champion.arbModel)) champion.arbModel = '';
+      if (champion.arbModel) ab.value = champion.arbModel;
+    }
+  }
   if (!ds.dataset.bound) {
     ds.dataset.bound = '1';
     ds.addEventListener('change', () => {
@@ -4215,7 +4283,7 @@ async function requestArbitration() {
   const payload = {
     competitionId: champion.competitionId,
     // 【NRF-WO-076 P01】裁决模型 = 用户选定的仲裁模型（独立于参赛者）；
-    // 未设定时回退 Developer 模型（后端会标记 independent=false）。
+    // 未设定时回退当前有效的 Developer 模型（后端会标记 independent=false）。
     model: champion.arbModel || champion.devModel || undefined,
     requirement: lastDual.goal || '',
     reviewerClaim: lastDual.revReport || '',
@@ -4286,18 +4354,21 @@ function initChampion() {
       await submitChampVerdict(flip, { corrects: last.verdictId, reason: 'user correction of ' + last.verdictId });
     });
   }
-  // 默认双方模型 = 当前活动模型的真实 id（activeModel 是配置条目名，需取 .model）
-  const entryName0 = modelIndicatorText?.dataset.activeModel || '';
-  const entry0 = modelsCache.find((m) => m.name === entryName0) || modelsCache[0] || {};
-  const actId = entry0.modelId || entry0.model || entry0.name || '';
+  // 默认双方模型 = 当前活动配置模型；旧 localStorage/比赛账本中的模型值仅在当前仍配置时有效。
+  const actId = activeConfiguredModelId();
+  const validIds = new Set(configuredModelIds());
   try {
-    champion.devModel = localStorage.getItem('feather-champ-dev-model') || champion.devModel || actId;
-    champion.revModel = localStorage.getItem('feather-champ-rev-model') || champion.revModel || actId;
-    // 【NRF-WO-076 P01】恢复仲裁模型选择（未设定时为空，仲裁回退 Developer 并标记 non-independent）
-    champion.arbModel = localStorage.getItem('feather-champ-arb-model') || champion.arbModel || '';
+    const storedDev = localStorage.getItem('feather-champ-dev-model');
+    const storedRev = localStorage.getItem('feather-champ-rev-model');
+    const storedArb = localStorage.getItem('feather-champ-arb-model');
+    champion.devModel = storedDev && validIds.has(storedDev) ? storedDev : actId;
+    champion.revModel = storedRev && validIds.has(storedRev) ? storedRev : actId;
+    // 【NRF-WO-076 P01】恢复仲裁模型选择（未设定/失效时为空，仲裁回退 Developer 并标记 non-independent）
+    champion.arbModel = storedArb && validIds.has(storedArb) ? storedArb : '';
   } catch {
-    if (!champion.devModel) champion.devModel = actId;
-    if (!champion.revModel) champion.revModel = actId;
+    champion.devModel = actId;
+    champion.revModel = actId;
+    champion.arbModel = '';
   }
   renderChampModels();
 
