@@ -914,7 +914,8 @@ async function loadSessions() {
     const r = await fetch('/api/sessions');
     const data = await r.json();
     const search = ($('#session-search')?.value || '').toLowerCase();
-    sessionList.innerHTML = '';
+    // 先构建完整列表再替换 DOM：即使某条会话渲染时抛错，也不会留下半截空白侧栏。
+    const frag = document.createDocumentFragment();
     (data.sessions || []).forEach((s) => {
  // 优先用后端提供的第一条用户消息标题（有辨识度）。
  // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
@@ -939,8 +940,9 @@ async function loadSessions() {
           selectSession(s.id);
         }
       };
-      sessionList.appendChild(div);
+      frag.appendChild(div);
     });
+    sessionList.replaceChildren(frag);
   } catch (e) {
     console.error('loadSessions:', e);
   }
@@ -959,14 +961,19 @@ function formatSessionLabel(s) {
 async function newSession() {
   try {
     const r = await fetch('/api/sessions', { method: 'POST' });
+    if (!r.ok) throw new Error('create session failed: ' + r.status);
     const data = await r.json();
+    if (!data?.id) throw new Error('create session response missing id');
+    // 新建对话必须展示完整历史：清掉上一次搜索过滤，否则新会话标题不匹配时侧栏会看似“消失”。
+    const searchInput = $('#session-search');
+    if (searchInput) searchInput.value = '';
     currentSessionId = data.id;
     chatMessages.innerHTML = '';
     showEmptyState(true);
     sessionTitle.textContent = t('newChat');
     highlightSession(data.id);
     rememberSession(data.id);
-    loadSessions();
+    await loadSessions();
     chatInput.focus();
   } catch (e) {
     console.error('newSession:', e);
