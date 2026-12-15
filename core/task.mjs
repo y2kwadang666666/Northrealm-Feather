@@ -271,6 +271,7 @@ export async function runDualAgent({
   reviewAllowScripts = false,
   remediateExecutor = 'developer',
   remediateScope = 'findings',
+  language = 'en',
 }) {
   const mod = await import('../storage/session.mjs');
   const createSessionStore = mod.createSessionStore;
@@ -337,7 +338,7 @@ export async function runDualAgent({
  );
  const fpBeforeReview = fingerprintWorkspace(devConfig?.workspace);
  const revToolList = revTools ?? revCtx?.tools ?? ['read_file', 'list_directory', 'search_files'];
- const devFirstReport = effectiveDevReport(devFirst, 'Developer first delivery');
+ const devFirstReport = effectiveDevReport(devFirst, 'Developer first delivery', null, language);
  const revCtxSlim = {
    mode: 'review-only',
    goal: '[review-only] 基于已有的 Engineer Output 独立调查设计/实施/测试完成性',
@@ -605,7 +606,7 @@ export async function runDualAgent({
 
   const remediationExecutor = devSecond?._remediationExecutor || 'developer';
 
-  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond, repair, recheck, finalVerdict, remediationExecutor);
+  const finalReport = buildFinalReport(devGoal, devFirst, revResult0, devSecond, repair, recheck, finalVerdict, remediationExecutor, language);
 
   return {
     devFirst, revResult0, devSecond, recheck,
@@ -739,42 +740,91 @@ function buildRecheckGoal(devGoal, correctionReport) {
   ].join('\n');
 }
 
-function makeHarnessFactSummary(task, label, repair = null) {
-  if (!task) return `[${label}: no task record]`;
+function reportLabelZh(label) {
+  const map = {
+    'Developer first delivery': '开发者首次交付',
+    'Developer correction': '开发者修正',
+    'Reviewer remediation': '审核者整改',
+    'Developer': '开发者',
+    'Reviewer': '审核者',
+  };
+  return map[label] || label;
+}
+
+function stateTextZh(state) {
+  const map = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+  return map[String(state ?? '').toUpperCase()] || String(state ?? '');
+}
+
+function makeHarnessFactSummary(task, label, repair = null, language = 'en') {
+  const zh = language === 'zh';
+  const labelText = zh ? reportLabelZh(label) : label;
+  if (!task) return zh ? `[${labelText}：无任务记录]` : `[${label}: no task record]`;
   const state = task.state ?? 'UNKNOWN';
   const steps = Number.isFinite(task.stepIndex) ? task.stepIndex : (task.metrics?.steps ?? '?');
   const writes = task.metrics?.writes;
   const m = task.metrics;
-  const parts = [
+  const parts = zh ? [
+    `[系统事实摘要 — ${labelText}；非开发者正式报告]`,
+    `任务状态 = ${stateTextZh(state)}（${state}）`,
+    `已执行步骤 = ${steps}`,
+  ] : [
     `[HARNESS FACT SUMMARY — ${label}; NOT a Developer formal report]`,
     `task.state = ${state}`,
     `steps executed = ${steps}`,
   ];
-  if (Number.isFinite(writes)) parts.push(`write/edit tool calls observed = ${writes}`);
-  if (m && Number.isFinite(m.calls)) parts.push(`tool calls = ${m.calls}, failures = ${m.failures ?? 0}`);
-  if (repair) {
-    parts.push(`workspace files before review = ${repair.filesBefore ?? '?'}, after = ${repair.filesAfter ?? '?'}`);
-    parts.push(`source change observed after review = ${repair.changed === true ? 'yes' : repair.changed === false ? 'no' : 'unknown'}`);
+  if (Number.isFinite(writes)) parts.push(zh ? `观察到的写入/编辑工具调用 = ${writes}` : `write/edit tool calls observed = ${writes}`);
+  if (m && Number.isFinite(m.calls)) {
+    parts.push(zh ? `工具调用 = ${m.calls}，失败 = ${m.failures ?? 0}` : `tool calls = ${m.calls}, failures = ${m.failures ?? 0}`);
   }
-  parts.push('No formal written report was produced by the model; implementation rationale and design decisions were NOT supplied.');
-  parts.push('Do NOT treat this summary as confirmation that any finding was fixed; verification requires independent tests.');
+  if (repair) {
+    if (zh) {
+      parts.push(`审核前工作区文件数 = ${repair.filesBefore ?? '?'}，审核后 = ${repair.filesAfter ?? '?'}`);
+      parts.push(`审核后观察到源码变化 = ${repair.changed === true ? '是' : repair.changed === false ? '否' : '未知'}`);
+    } else {
+      parts.push(`workspace files before review = ${repair.filesBefore ?? '?'}, after = ${repair.filesAfter ?? '?'}`);
+      parts.push(`source change observed after review = ${repair.changed === true ? 'yes' : repair.changed === false ? 'no' : 'unknown'}`);
+    }
+  }
+  if (zh) {
+    parts.push('模型未输出正式书面报告；实现理由与设计决策未提供。');
+    parts.push('不要把本摘要当作任何问题已修复的确认；验证仍需独立测试。');
+  } else {
+    parts.push('No formal written report was produced by the model; implementation rationale and design decisions were NOT supplied.');
+    parts.push('Do NOT treat this summary as confirmation that any finding was fixed; verification requires independent tests.');
+  }
   return parts.join('\n');
 }
 
-function effectiveDevReport(task, label = 'Developer first delivery', repair = null) {
+function effectiveDevReport(task, label = 'Developer first delivery', repair = null, language = 'en') {
   const formal = _rt(task);
-  return formal.trim() ? formal : makeHarnessFactSummary(task, label, repair);
+  return formal.trim() ? formal : makeHarnessFactSummary(task, label, repair, language);
 }
 
-function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null, recheck = null, finalVerdict = null, remediationExecutor = 'developer') {
+function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null, recheck = null, finalVerdict = null, remediationExecutor = 'developer', language = 'en') {
+  const zh = language === 'zh';
   const t = (x, label = 'Developer') => {
-    if (!x) return '(no report)';
+    if (!x) return zh ? '（无报告）' : '(no report)';
     if (typeof x === 'string') return x;
     if (typeof x.result === 'string' && x.result) return x.result;
-    return x.state ? makeHarnessFactSummary(x, label, repair) : '(no report)';
+    return x.state ? makeHarnessFactSummary(x, label, repair, language) : (zh ? '（无报告）' : '(no report)');
   };
   const repairNote = (() => {
     if (!repair) return '';
+    if (zh) {
+      switch (repair.status) {
+        case 'code-changed':
+          return `\n[观察到] 审核轮后工作区文件发生变化（${repair.filesBefore}→${repair.filesAfter} 个文件）— 变化是否确实修复问题仍需独立验证。`;
+        case 'first-round-only':
+          return '\n[仅首轮] 首次交付期间代码有变化，但审核轮后未观察到变化；针对修正后状态提出的审核问题不能视为已解决。';
+        case 'no-change-observed':
+          return '\n[未观察到变化] 本次运行未检测到源码变化。若审核者提出可操作问题，不能视为已修复；若开发者提出异议，争议等待仲裁。';
+        case 'no-review-report':
+          return '\n[无审核报告] 未产生审核文本，无法评估修正。';
+        default:
+          return '\n[未知] 工作区指纹不可用，无法评估修正。';
+      }
+    }
     switch (repair.status) {
       case 'code-changed':
         return '\n[observed] workspace files changed after the review round '
@@ -796,6 +846,15 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
   })();
   const correctionSkipNote = (() => {
     if (devSecond) return '';
+    if (zh) {
+      switch (finalVerdict) {
+        case 'PASS': return '（已跳过 — 审核通过）';
+        case 'INCONCLUSIVE': return '（已跳过 — 审核未产生可用裁决，未启动修正轮）';
+        case 'DISPUTE': return '（已跳过 — 争议等待仲裁）';
+        case 'FINDINGS': return '（已跳过 — 审核发现未进入修正轮）';
+        default: return '（已跳过 — 原因未知）';
+      }
+    }
     switch (finalVerdict) {
       case 'PASS': return '(skipped — review passed)';
       case 'INCONCLUSIVE': return '(skipped — the review produced no usable verdict, so no correction round was started)';
@@ -804,47 +863,77 @@ function buildFinalReport(devGoal, devFirst, revResult, devSecond, repair = null
       default: return '(skipped — reason unknown)';
     }
   })();
-  const p2Title = remediationExecutor === 'reviewer'
-    ? 'P2 (Reviewer remediation after user authorization — builder verification, NOT independent review):'
-    : 'P2 (Developer correction after review):';
+  const p2Title = zh
+    ? (remediationExecutor === 'reviewer'
+      ? 'P2（用户授权后审核者整改 — 构建者自检，非独立审核）：'
+      : 'P2（审核后开发者修正）：')
+    : (remediationExecutor === 'reviewer'
+      ? 'P2 (Reviewer remediation after user authorization — builder verification, NOT independent review):'
+      : 'P2 (Developer correction after review):');
   const p2Content = devSecond
     ? (remediationExecutor === 'reviewer'
-        ? t(devSecond, 'Reviewer remediation') + '\n[remediation note] The Reviewer was user-authorized to directly fix its own findings. '
-          + 'This report is a builder verification (the same model made and checked its own changes). '
-          + 'It does NOT constitute an independent review of the corrected artifact.'
+        ? t(devSecond, 'Reviewer remediation') + (zh
+          ? '\n[整改说明] 审核者经用户授权直接修复其发现的问题。本报告属于构建者自检（同一模型修改并自检），不构成对修正产物的独立审核。'
+          : '\n[remediation note] The Reviewer was user-authorized to directly fix its own findings. '
+            + 'This report is a builder verification (the same model made and checked its own changes). '
+            + 'It does NOT constitute an independent review of the corrected artifact.')
         : t(devSecond, 'Developer correction'))
     : correctionSkipNote;
-  return [
-    'P1 (Developer first delivery):\n' + t(devFirst),
-    '\n\n' + p2Title + '\n' + p2Content + repairNote,
-    '\n\nP3 (Reviewer original audit):\n' + t(revResult),
-    ...(recheck ? ['\n\nP4 (Reviewer recheck after correction):\n' + t(recheck)] : []),
-    '\n\n=== Final Verdict ===',
-    ...(() => {
-      const devState = String(devFirst?.state ?? 'UNKNOWN').toUpperCase();
-      const devNotCompleted = devState !== 'COMPLETED';
+  const verdictLines = (() => {
+    const devState = String(devFirst?.state ?? 'UNKNOWN').toUpperCase();
+    const devNotCompleted = devState !== 'COMPLETED';
+    if (zh) {
       switch (finalVerdict) {
         case 'PASS':
-          return ['PASS — structured verdict: no findings on review. '
+          return ['PASS — 结构化裁决：审核未发现问题。'
             + (devNotCompleted
-              ? `Developer execution state was ${devState} (see P1); this delivery verdict rests on the `
-                + "Reviewer's independent evidence, not on the Developer's execution status."
-              : 'Code delivered as-is.')];
+              ? `开发者执行状态为 ${devState}（见 P1）；本次交付裁决依据审核者的独立证据，而非开发者的执行状态。`
+              : '代码按原样交付。')];
         case 'INCONCLUSIVE':
-          return ['INCONCLUSIVE — reviewer produced no valid structured verdict after format completion. Not auto-passed; submitted for human decision.'];
+          return ['INCONCLUSIVE — 审核者补全格式后仍未给出有效结构化裁决，不自动通过，交由人工判断。'];
         case 'DISPUTE':
-          return ['DISPUTE — findings remain (or recheck verdict invalid) after one correction round. Both reports preserved for human review.'];
+          return ['DISPUTE — 一轮修正后仍存在审核发现（或复审裁决无效），两份报告均保留供人工复核。'];
         case 'FINDINGS':
         default:
-          return ['FINDINGS — review findings were handed to Developer for one correction round. '
-            + 'Whether each finding is resolved requires independent verification; see correction report above.'];
+          return ['FINDINGS — 审核发现的问题已交给开发者进行一轮修正。每项问题是否解决仍需独立验证，见上方修正报告。'];
       }
-    })(),
-    '\n\n[audit facts] review rounds: 1' + (recheck ? ' + 1 recheck (explicitly enabled)' : ' (recheck disabled by default — no second review performed)')
+    }
+    switch (finalVerdict) {
+      case 'PASS':
+        return ['PASS — structured verdict: no findings on review. '
+          + (devNotCompleted
+            ? `Developer execution state was ${devState} (see P1); this delivery verdict rests on the `
+              + "Reviewer's independent evidence, not on the Developer's execution status."
+            : 'Code delivered as-is.')];
+      case 'INCONCLUSIVE':
+        return ['INCONCLUSIVE — reviewer produced no valid structured verdict after format completion. Not auto-passed; submitted for human decision.'];
+      case 'DISPUTE':
+        return ['DISPUTE — findings remain (or recheck verdict invalid) after one correction round. Both reports preserved for human review.'];
+      case 'FINDINGS':
+      default:
+        return ['FINDINGS — review findings were handed to Developer for one correction round. '
+          + 'Whether each finding is resolved requires independent verification; see correction report above.'];
+    }
+  })();
+  const auditFacts = zh
+    ? '\n\n[审核事实] 审核轮次：1' + (recheck ? ' + 1 次复审（显式启用）' : '（默认未启用复审，未执行第二轮审核）')
+      + ' | 修正轮次：' + (devSecond ? 1 : 0)
+      + ' | 修正执行者：' + (devSecond ? (remediationExecutor === 'reviewer' ? '审核者' : '开发者') : '不适用')
+      + ' | 开发者执行状态：' + stateTextZh(devFirst?.state ?? 'UNKNOWN')
+      + ' | 审核后观察到源码变化：' + (repair?.changed === true ? '是' : repair?.changed === false ? '否' : '未知')
+    : '\n\n[audit facts] review rounds: 1' + (recheck ? ' + 1 recheck (explicitly enabled)' : ' (recheck disabled by default — no second review performed)')
       + ' | correction rounds: ' + (devSecond ? 1 : 0)
       + ' | correction executor: ' + (devSecond ? remediationExecutor : 'n/a')
       + ' | developer execution state: ' + String(devFirst?.state ?? 'UNKNOWN')
-      + ' | source change observed after review: ' + (repair?.changed === true ? 'yes' : repair?.changed === false ? 'no' : 'unknown'),
+      + ' | source change observed after review: ' + (repair?.changed === true ? 'yes' : repair?.changed === false ? 'no' : 'unknown');
+  return [
+    (zh ? 'P1（开发者首次交付）：\n' : 'P1 (Developer first delivery):\n') + t(devFirst),
+    '\n\n' + p2Title + '\n' + p2Content + repairNote,
+    '\n\n' + (zh ? 'P3（审核者原始审核）：\n' : 'P3 (Reviewer original audit):\n') + t(revResult),
+    ...(recheck ? ['\n\n' + (zh ? 'P4（修正后审核者复审）：\n' : 'P4 (Reviewer recheck after correction):\n') + t(recheck)] : []),
+    '\n\n' + (zh ? '=== 最终裁决 ===' : '=== Final Verdict ==='),
+    ...verdictLines,
+    auditFacts,
   ].join('\n');
 }
 
