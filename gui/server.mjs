@@ -608,16 +608,25 @@ const server = http.createServer(async (req, res) => {
 
         const devCfg073 = mkCfg(devModel);
         const revCfg073 = mkCfg(revModel);
+        // 双 Agent 事件附带真实角色与阶段事件，供前端实时反馈（开发者/审核者/整改/复审），
+        // 不改变原有事件字段；临时会话不写当前会话 events，前端据此维护运行态展示。
+        const dualAgentEvent = (role) => (e) => {
+          const payload = e.data && typeof e.data === 'object'
+            ? { ...e.data, dualRole: role }
+            : { data: e.data, dualRole: role };
+          sseSend(res, e.type, payload);
+        };
         const r = await runDualAgent({
           devGoal: goal,
-          devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
-          revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
+          devCtx: { onEvent: dualAgentEvent('developer') },
+          revCtx: { onEvent: dualAgentEvent('reviewer') },
           devConfig: devCfg073,
           revConfig: revCfg073,
           devReasoningEffort: devCfg073.reasoningEffort,
           revReasoningEffort: revCfg073.reasoningEffort,
           signal: dualController.signal,
           remediateExecutor,
+          onEvent: (e) => sseSend(res, e.type, e.data),
           ...(champion ? { champion } : {}),
         });
         sseSend(res, 'final', {
