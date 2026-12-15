@@ -423,6 +423,12 @@ const server = http.createServer(async (req, res) => {
       const maxSteps = body.maxSteps || config.maxSteps || 20;
       const useChampion = body.champion === true;
       const competitionId = body.competitionId || `project-${path.basename(WORKSPACE)}`;
+      // 前端按当前界面语言显式传入 zh/en；未传时仅在配置明确为 zh/en 时采用，
+      // 否则保持原有英文报告/无语言指令行为（兼容 API 调用与既有测试）。
+      const requestLanguage = (body.language === 'zh' || body.language === 'en')
+        ? body.language
+        : ((config.language === 'zh' || config.language === 'en') ? config.language : '');
+      const reportLanguage = requestLanguage || 'en';
 
       let adaptiveDecision = null;
       if (body.adaptive === true && !body.devModel && !body.revModel && !body.dev_model && !body.rev_model) {
@@ -525,6 +531,7 @@ const server = http.createServer(async (req, res) => {
             timeoutMs: m.timeoutMs,
             apiKey: m.apiKey,
             reasoningEffort: m.reasoningEffort,
+            language: requestLanguage || undefined,
             workspace: createWorkspaceGuard(WORKSPACE),
             dataDir: DATA_DIR,
             maxOutputChars: 8000,
@@ -627,6 +634,7 @@ const server = http.createServer(async (req, res) => {
           signal: dualController.signal,
           remediateExecutor,
           onEvent: (e) => sseSend(res, e.type, e.data),
+          language: reportLanguage,
           ...(champion ? { champion } : {}),
         });
         sseSend(res, 'final', {
@@ -1215,6 +1223,9 @@ const server = http.createServer(async (req, res) => {
             workspace: createWorkspaceGuard(WORKSPACE),
             dataDir: DATA_DIR,
             persona: config.persona || '',
+            language: (body.language === 'zh' || body.language === 'en')
+              ? body.language
+              : ((config.language === 'zh' || config.language === 'en') ? config.language : undefined),
             taskIntent: inspect === true ? 'inspection' : undefined,
           },
           onEvent: (e) => {

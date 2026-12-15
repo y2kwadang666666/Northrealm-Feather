@@ -1265,9 +1265,13 @@ function renderStatusPanel(s) {
  // 模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口）
  // st-model / st-window 的静态值在 loadConfig 里设置
 
- // 任务区
+  // 任务区
   const task = s.task;
-  setStat('#st-task-state', task?.state ?? null,
+  // 状态枚举内部保持英文协议值，中文界面显示中文名称。
+  const stateLabel = (st) => (lang === 'zh'
+    ? ({ RUNNING: '运行中', WAITING: '等待中', COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消' }[st] || st)
+    : st);
+  setStat('#st-task-state', stateLabel(task?.state ?? null),
     task?.state === 'COMPLETED' ? 'ok'
       : task?.state === 'FAILED' ? 'bad'
       : task?.state === 'WAITING' ? 'warn'
@@ -1364,7 +1368,7 @@ function renderStatusBar(s) {
   setBar('#sb-kvbar', hasCtx && windowSize > 0 ? used / windowSize : null);
   setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} ${t('stepUnit')}` : null);
   setBarText('#sb-tool-calls', hasTool
-    ? `${lang === 'zh' ? '工具' : 'tools'} ${task.toolCompleted}/${task.toolCalls}${task.toolFailures ? ` · ${lang === 'zh' ? '失败' : 'fail'} ${task.toolFailures}` : ''}${reqCount != null ? ` · req ${reqCount}` : ''}`
+    ? `${lang === 'zh' ? '工具' : 'tools'} ${task.toolCompleted}/${task.toolCalls}${task.toolFailures ? ` · ${lang === 'zh' ? '失败' : 'fail'} ${task.toolFailures}` : ''}${reqCount != null ? ` · ${lang === 'zh' ? '请求' : 'req'} ${reqCount}` : ''}`
     : null);
   setBarText('#sb-dur', hasDur ? fmtMs(liveDur) : null);
   setBarText('#sb-token', hasTok ? `${fmtTokens(rt.totalTokens)} tok` : null);
@@ -2171,7 +2175,7 @@ function renderLiveStatus() {
   const stale = Math.max(0, Math.round((now - liveState.lastEventAt) / 1000));
   const parts = [liveState.label, `${elapsed}s`];
   if (liveState.chars > 0) parts.push(`${liveState.chars} ${t('charsUnit')}`);
-  if (liveState.step) parts.push(`Step ${liveState.step}`);
+  if (liveState.step) parts.push(lang === 'zh' ? `第 ${liveState.step} 步` : `Step ${liveState.step}`);
   if (liveState.toolName) parts.push(liveState.toolName);
   if (stale >= 3) parts.push(lang === 'zh' ? `距最后事件 ${stale}s` : `${stale}s since last event`);
   liveStatusEl.textContent = parts.join(' · ');
@@ -2262,7 +2266,7 @@ function renderDualStatusBar() {
   setBarText('#sb-tool-calls',
     `${zh ? '工具' : 'tools'} ${dualLive.toolDone}/${dualLive.toolCalls}`
     + `${dualLive.toolFail ? ` · ${zh ? '失败' : 'fail'} ${dualLive.toolFail}` : ''}`
-    + ` · req ${dualLive.requests}`);
+    + ` · ${zh ? '请求' : 'req'} ${dualLive.requests}`);
   setBarText('#sb-dur', fmtMs(elapsed));
   showGroup('#grp-kv', false);
   showGroup('#grp-step', true);
@@ -2274,7 +2278,7 @@ function renderDualStatusBar() {
   // 状态详情浮层同源：双 Agent 运行期间也显示真实任务状态/步骤/工具/耗时/请求数，
   // 不再停留在 “— / 暂无任务”；上下文与 Token 无实时测量值，保持 “—”，不推算。
   const phaseLabel = liveState?.label || (zh ? '正在执行…' : 'Running…');
-  setStat('#st-task-state', dualLive.waiting ? 'WAITING' : 'RUNNING', dualLive.waiting ? 'warn' : '');
+  setStat('#st-task-state', dualLive.waiting ? (zh ? '等待模型恢复' : 'WAITING') : (zh ? '运行中' : 'RUNNING'), dualLive.waiting ? 'warn' : '');
   setStat('#st-step', dualLive.step);
   setStat('#st-tool', dualLive.toolName || phaseLabel, 'mono');
   setStat('#st-duration', fmtMs(elapsed));
@@ -2585,7 +2589,7 @@ async function runChatTask(message, attachmentIds) {
   currentAbort = new AbortController();
 
   try {
-    const payload = { sessionId: currentSessionId, message: message || '' };
+    const payload = { sessionId: currentSessionId, message: message || '', language: lang };
     if (attachmentIds && attachmentIds.length) payload.attachmentIds = attachmentIds;
     const r = await fetch('/api/chat', {
       method: 'POST',
@@ -3019,7 +3023,83 @@ async function resumeTask() {
 }
 
 // Messages
+/**
+ * 旧历史中保存的英文双 Agent 联合报告在中文界面下的显示翻译。
+ * 新任务由后端按请求语言直接生成中文报告；这里兼容此前已保存到磁盘的旧会话，
+ * 不改写磁盘记录、不影响英文界面。
+ */
+function localizeDualReportText(text) {
+  if (lang !== 'zh' || typeof text !== 'string') return text;
+  if (!/P[1-4] \((?:Developer|Reviewer)|=== Final Verdict ===|\[HARNESS FACT SUMMARY/.test(text)) return text;
+  let s = text;
+  s = s.replace(/^P1 \(Developer first delivery\):/gm, 'P1（开发者首次交付）：');
+  s = s.replace(/^P2 \(Reviewer remediation after user authorization — builder verification, NOT independent review\):/gm, 'P2（用户授权后审核者整改 — 构建者自检，非独立审核）：');
+  s = s.replace(/^P2 \(Developer correction after review\):/gm, 'P2（审核后开发者修正）：');
+  s = s.replace(/^P3 \(Reviewer original audit\):/gm, 'P3（审核者原始审核）：');
+  s = s.replace(/^P4 \(Reviewer recheck after correction\):/gm, 'P4（修正后审核者复审）：');
+  s = s.replace(/^=== Final Verdict ===$/gm, '=== 最终裁决 ===');
+  s = s.replace(/\(skipped — review passed\)/g, '（已跳过 — 审核通过）');
+  s = s.replace(/\(skipped — the review produced no usable verdict, so no correction round was started\)/g, '（已跳过 — 审核未产生可用裁决，未启动修正轮）');
+  s = s.replace(/\(skipped — the dispute is pending arbitration\)/g, '（已跳过 — 争议等待仲裁）');
+  s = s.replace(/\(skipped — findings were not handed to a correction round\)/g, '（已跳过 — 审核发现未进入修正轮）');
+  s = s.replace(/\(skipped — reason unknown\)/g, '（已跳过 — 原因未知）');
+  s = s.replace(/^\(no report\)$/gm, '（无报告）');
+  s = s.replace(/^\[observed\] workspace files changed after the review round \((\d+)→(\d+) files\) — whether the change actually fixes the findings still requires independent verification\.$/gm,
+    '[观察到] 审核轮后工作区文件发生变化（$1→$2 个文件）— 变化是否确实修复问题仍需独立验证。');
+  s = s.replace(/^\[first round only\] code changed during the first delivery, but no change was observed after the review round\. Reviewer findings raised against the corrected state are NOT confirmed as addressed\.$/gm,
+    '[仅首轮] 首次交付期间代码有变化，但审核轮后未观察到变化；针对修正后状态提出的审核问题不能视为已解决。');
+  s = s.replace(/^\[no change observed\] no source change was detected during this run\. If the reviewer raised actionable findings, they are NOT confirmed as fixed; if the developer disputes them, the dispute is pending arbitration\.$/gm,
+    '[未观察到变化] 本次运行未检测到源码变化。若审核者提出可操作问题，不能视为已修复；若开发者提出异议，争议等待仲裁。');
+  s = s.replace(/^\[no reviewer report\] no audit text was produced, so no correction could be assessed\.$/gm,
+    '[无审核报告] 未产生审核文本，无法评估修正。');
+  s = s.replace(/^\[unknown\] workspace fingerprint unavailable; correction cannot be assessed\.$/gm,
+    '[未知] 工作区指纹不可用，无法评估修正。');
+  s = s.replace(/^\[remediation note\] The Reviewer was user-authorized to directly fix its own findings\. This report is a builder verification \(the same model made and checked its own changes\)\. It does NOT constitute an independent review of the corrected artifact\.$/gm,
+    '[整改说明] 审核者经用户授权直接修复其发现的问题。本报告属于构建者自检（同一模型修改并自检），不构成对修正产物的独立审核。');
+  s = s.replace(/^\[HARNESS FACT SUMMARY — ([^;]+); NOT a Developer formal report\]$/gm, (_, label) => {
+    const map = { 'Developer first delivery': '开发者首次交付', 'Developer correction': '开发者修正', 'Reviewer remediation': '审核者整改', 'Developer': '开发者', 'Reviewer': '审核者' };
+    return `[系统事实摘要 — ${map[label] || label}；非开发者正式报告]`;
+  });
+  s = s.replace(/^task\.state = (\w+)$/gm, (_, st) => {
+    const map = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+    return `任务状态 = ${map[st] || st}（${st}）`;
+  });
+  s = s.replace(/^steps executed = (.+)$/gm, '已执行步骤 = $1');
+  s = s.replace(/^write\/edit tool calls observed = (.+)$/gm, '观察到的写入/编辑工具调用 = $1');
+  s = s.replace(/^tool calls = (\d+), failures = (\d+)$/gm, '工具调用 = $1，失败 = $2');
+  s = s.replace(/^workspace files before review = (.+), after = (.+)$/gm, '审核前工作区文件数 = $1，审核后 = $2');
+  s = s.replace(/^source change observed after review = yes$/gm, '审核后观察到源码变化 = 是');
+  s = s.replace(/^source change observed after review = no$/gm, '审核后观察到源码变化 = 否');
+  s = s.replace(/^source change observed after review = unknown$/gm, '审核后观察到源码变化 = 未知');
+  s = s.replace(/^No formal written report was produced by the model; implementation rationale and design decisions were NOT supplied\.$/gm,
+    '模型未输出正式书面报告；实现理由与设计决策未提供。');
+  s = s.replace(/^Do NOT treat this summary as confirmation that any finding was fixed; verification requires independent tests\.$/gm,
+    '不要把本摘要当作任何问题已修复的确认；验证仍需独立测试。');
+  s = s.replace(/^PASS — structured verdict: no findings on review\. Code delivered as-is\.$/gm,
+    'PASS — 结构化裁决：审核未发现问题。代码按原样交付。');
+  s = s.replace(/^PASS — structured verdict: no findings on review\. Developer execution state was (\w+) \(see P1\); this delivery verdict rests on the Reviewer's independent evidence, not on the Developer's execution status\.$/gm,
+    (_, st) => {
+      const map = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+      return `PASS — 结构化裁决：审核未发现问题。开发者执行状态为 ${map[st] || st}（见 P1）；本次交付裁决依据审核者的独立证据，而非开发者的执行状态。`;
+    });
+  s = s.replace(/^INCONCLUSIVE — reviewer produced no valid structured verdict after format completion\. Not auto-passed; submitted for human decision\.$/gm,
+    'INCONCLUSIVE — 审核者补全格式后仍未给出有效结构化裁决，不自动通过，交由人工判断。');
+  s = s.replace(/^DISPUTE — findings remain \(or recheck verdict invalid\) after one correction round\. Both reports preserved for human review\.$/gm,
+    'DISPUTE — 一轮修正后仍存在审核发现（或复审裁决无效），两份报告均保留供人工复核。');
+  s = s.replace(/^FINDINGS — review findings were handed to Developer for one correction round\. Whether each finding is resolved requires independent verification; see correction report above\.$/gm,
+    'FINDINGS — 审核发现的问题已交给开发者进行一轮修正。每项问题是否解决仍需独立验证，见上方修正报告。');
+  s = s.replace(/^\[audit facts\] review rounds: 1( \+ 1 recheck \(explicitly enabled\)| \(recheck disabled by default — no second review performed\)) \| correction rounds: (\d+) \| correction executor: (developer|reviewer|n\/a) \| developer execution state: (\w+) \| source change observed after review: (yes|no|unknown)$/gm,
+    (_, recheck, rounds, executor, state, change) => {
+      const sm = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+      const em = { developer: '开发者', reviewer: '审核者', 'n/a': '不适用' };
+      const cm = { yes: '是', no: '否', unknown: '未知' };
+      return `[审核事实] 审核轮次：1${recheck ? ' + 1 次复审（显式启用）' : '（默认未启用复审，未执行第二轮审核）'} | 修正轮次：${rounds} | 修正执行者：${em[executor] || executor} | 开发者执行状态：${sm[state] || state} | 审核后观察到源码变化：${cm[change] || change}`;
+    });
+  return s;
+}
+
 function addMessage(role, text, intent, toolInfo) {
+  if (role === 'assistant' && lang === 'zh' && typeof text === 'string') text = localizeDualReportText(text);
   const div = document.createElement('div');
   div.className = `msg ${role}`;
   const roleSpan = document.createElement('div');
@@ -4224,6 +4304,7 @@ async function runAdaptiveTask(message) {
       body: JSON.stringify({
         goal: message || '',
         adaptive: true,
+        language: lang,
         sessionId: currentSessionId || undefined,
       }),
       signal: currentAbort.signal,
@@ -4316,6 +4397,7 @@ async function runChampionTask(message) {
         competitionId: champion.competitionId,
         initialStars: champion.initialStars,
         conversationId: currentSessionId || '',
+        language: lang,
         // 【NRF-WO-065 P04】显式带会话 id：任务文本写入该会话事件流，刷新后可恢复
         sessionId: currentSessionId || undefined,
         // 【NRF-WO-064 P02】授权 Reviewer 直接整改（角色转换）
@@ -4409,10 +4491,11 @@ async function runChampionTask(message) {
     if (finalPayload) {
       const wrap = document.createElement('div');
       wrap.className = 'dual-report';
-      const parts = String(finalPayload.finalReport || '').split(/\n\n(?=P[123] \()/);
+      const reportText = localizeDualReportText(String(finalPayload.finalReport || ''));
+      const parts = reportText.split(/\n\n(?=P[1-4]\s*[（(]|=== (?:最终裁决|Final Verdict) ===)/);
       for (const part of parts) {
         if (!part.trim()) continue;
-        const m = part.match(/^(P[123] \([^)]*\)):\n?([\s\S]*)$/);
+        const m = part.match(/^(P[1-4]\s*(?:\([^)]*\)|（[^）]*）))[:：]\n?([\s\S]*)$/);
         const block = document.createElement('div');
         block.className = 'dual-part';
         if (m) {
@@ -4439,8 +4522,10 @@ async function runChampionTask(message) {
           const total = Number(x?.total ?? 0);
           const req = Number(x?.requests ?? 0);
           const st = x?.status || (x?.source === 'measured' ? 'measured' : 'unavailable');
-          const mark = st === 'measured' ? '' : ' (' + (stMap[st] || st) + ')';
-          return label + ': ' + total + ' tok / ' + req + ' req' + mark;
+          const markZh = st === 'measured' ? '' : `（${stMap[st] || st}）`;
+          const markEn = st === 'measured' ? '' : ` (${stMap[st] || st})`;
+          if (lang === 'zh') return `${label}：${total} Token / ${req} 次请求${markZh}`;
+          return label + ': ' + total + ' tok / ' + req + ' req' + markEn;
         };
         tok.textContent = [fmt(t('champ.tokDev'), usage.developer), fmt(t('champ.tokRev'), usage.reviewer), fmt(t('champ.tokTotal'), usage.total)].join('  ·  ');
         wrap.appendChild(tok);
