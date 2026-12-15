@@ -167,6 +167,11 @@ runner('S01-S12: 新建对话后历史列表保持完整，并拒绝迟到与失
     const newChat = async () => evaluate("document.querySelector('#btn-new-session').click()");
 
     await waitFor(() => evaluate("document.readyState === 'complete'"), 'page ready');
+    // 等待 init 完成事件绑定与首屏会话恢复：首屏自动新建/恢复会话会改变列表数量，
+    // 过早读取 initial 会在并发负载下与首次自动会话交错，导致按 exact count 等待时误超时。
+    await waitFor(() => evaluate(
+      "typeof document.querySelector('#btn-new-session').onclick === 'function' && !!document.querySelector('.session-item.active')"
+    ), 'app initialized');
     await waitFor(async () => (await count()) >= 5, 'initial sessions');
     const initial = await count();
     assert.ok((await titles()).some((x) => x.includes('历史会话3 标记SEED3')), '中文历史标题应可见');
