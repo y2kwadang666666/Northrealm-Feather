@@ -5602,3 +5602,65 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
 - 风险预警：后续功能提交需继续遵守公开内容审计与人工发行验收纪律
 - 测试证据：公开发行说明与 10 个语言 README 下载徽章一致为 0.9.1；
   待推送新增提交敏感内容审计通过（无本机绝对路径、API Key、会话内容与模型凭据）。
+
+---
+
+## 38. 0.9.1 最终收口与发行验证（0.9.1 收口轮）
+
+### 38.1 功能定义
+解决 0.9.1 候选包验收中剩余的四项回归失败与构建自检端口冲突，清理误打包依赖，
+统一 0.9.1 发行文档，并从最终源码重新构建、独立解压验证最终 ZIP。
+
+### 38.2 涉及模块
+- `tests/unit.gui-champion-i18n.test.mjs` — 按真实 DOM 节点边界定位冠军区
+- `tests/unit.gui-regression.test.mjs` — 隔离 HOME/配置与 OS 分配端口
+- `tests/integration.hotfix-session-list.test.mjs` — 等待应用初始化完成后再读取会话计数
+- `scripts/build-release.mjs` — GUI 自检使用 OS 空闲端口并检测子进程提前退出
+- `README*.md`、`CHANGELOG.md` — 0.9.1 版本徽章与变更日志
+- 本节文档
+
+### 38.3 实现原理
+- 国际化测试不再依赖已移除的 HTML 注释，改为 `#champion-bar` 到 `#chat-view` 的真实节点区间；
+  真实浏览器中分别以英文、中文配置打开页面，核对 `AI Champion · Verdict` / `Developer is correct`
+  与 `最强AI · 裁决` / `开发者正确` 的翻译结果，确认两种语言不混排。
+- GUI 回归测试使用系统临时目录作为独立 HOME 与 workspace，写入测试模型配置；
+  不再读取或改写仓库根 `config/feather.json`，并通过 OS 分配空闲端口启动服务器。
+- 会话列表浏览器测试在点击新建前等待 `#btn-new-session.onclick` 已绑定且存在 `.session-item.active`，
+  确保首屏自动创建/恢复会话已完成，消除按精确数量等待时与首屏初始化的时序竞争。
+- 发行构建 GUI 自检使用 `net.createServer().listen(0)` 获取空闲端口；监听子进程 `exit`/`error`，
+  提前退出立即报告退出码与 stderr；正常或异常结束均清理子进程。
+- 清理 `node_modules` 中未在 `package.json`/`package-lock.json` 声明、源码零引用的 extraneous `three`
+  依赖后重新构建，避免约 27.4 MB 未压缩无关内容进入发行包。
+- 11 个语言 README 的下载徽章统一为 v0.9.1，CHANGELOG 增加 0.9.1 条目；
+  公开待推送历史中移除本机绝对路径、临时验收目录与个人进程信息（未改写已公开历史）。
+
+### 38.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`scripts/build-release.mjs`、`tests/unit.gui-champion-i18n.test.mjs`、
+  `tests/unit.gui-regression.test.mjs`、`tests/integration.hotfix-session-list.test.mjs`、
+  `README*.md`、`CHANGELOG.md`、`docs/FEATURES.md`
+- 接口：无生产接口变化
+- 修复的 Bug：
+  - 国际化与 GUI 回归测试依赖失效注释或仓库根用户配置导致环境相关失败；
+  - 新建会话浏览器测试在首屏初始化完成前读取计数，并发负载下按精确计数等待误超时；
+  - 构建自检随机端口段与本地其它进程冲突导致误报超时，且未检测子进程提前退出；
+  - 发行包误包含未声明的 `three` 依赖造成体积异常增长。
+- 风险预警：
+  - 构建前需保持 `node_modules` 与锁文件一致，否则未声明依赖可能被原样打包；
+  - 应用内预览最大化依赖前端布局类，不是浏览器 Fullscreen API。
+- 测试证据：
+  - 定向回归：`unit.gui-champion-i18n`、`unit.gui-regression`、`unit.tools`、
+    `unit.hotfix-status-token`、`integration.hotfix-tool-status`、
+    `integration.hotfix-preview`、`integration.hotfix-exceptions` 共 35/35 PASS；
+    会话列表浏览器测试 4 份并发 4/4 PASS。
+  - 发行构建：`node scripts/build-release.mjs` 退出码 0，7/7 自检 PASS
+    （内置运行时 v22.22.2、CLI 0.9.1、doctor 离线如实报告、便携标记识别、cmd 中文、
+    数据目录跟随程序根、GUI 离线启动 HTTP 200）。
+  - 构建产物：manifest version=0.9.1、文件数 6437、未压缩字节数 154,062,302、7/7 自检通过；
+    包内无 `three`、无模型权重、无内部文档、无用户数据，初始配置为空白模板。
+  - 体积归因：清理前候选包误含 extraneous `three`（未压缩 27,476,113 bytes，源码零引用）；
+    清理后最终 ZIP 小于 0.9.0 官方包（0.9.0 = 53,926,780 bytes），文件数由 7432 降至 6437。
+  - 最终 ZIP 独立解压验收 17/17 PASS：文件数/字节数与 manifest 一致；Start-GUI 启动版本 0.9.1；
+    真实本地 CHAT 模型 `qwen3.5:4b` 经浏览器生成有效 SVG；运行中实时状态与底部统计变化；
+    工具调用默认折叠/展开/收起；自动预览作品；最大化占满视口、ESC 恢复；连续新建及搜索过滤
+    残留时历史列表保持完整；切换旧会话、刷新页面、Stop-GUI 停止、再次 Start-GUI 后历史仍在。
+  - 公开内容审计：全部待推送新增提交未包含本机绝对路径、临时目录引用、API Key、会话内容或模型凭据。
