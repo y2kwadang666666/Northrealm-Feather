@@ -5750,3 +5750,66 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
     浏览器无新增 JS 错误。
   - 定向回归：GUI/布局/预览/会话/异常/国际化/统计共 8 个测试文件 21/21 PASS；
     其余引用前端文件的 9 个单元测试 76/76 PASS。
+
+---
+
+## 40. 0.9.1 模型配置后连接状态与模型灯同步修复
+
+### 40.1 功能定义
+用户在设置中心保存模型、切换活动模型、导入或删除模型后，模型连接状态必须与当前配置一致：
+已配置且服务可达时顶部/侧栏连接状态显示“已连接”（绿色），底部模型灯变绿；
+无可用模型或探测失败时显示真实失败/未配置状态；不得在对话已可正常使用时仍显示“未配置模型”。
+
+### 40.2 根因
+- `gui/server.mjs`：
+  - `/api/config/save-model` 更新配置后未重建 `healthMonitor`；从空白配置首次在界面添加模型时，
+    服务器启动阶段 `config.baseURL` 为空、未创建监测器，`/api/model-status` 永远返回 `UNCONFIGURED`。
+  - `/api/config/import` 同样只更新配置未同步监测器。
+  - `PUT /api/config` 切换活动模型时，在 `config = resolveModelConfig(...)` 之后才比较
+    `newBase !== config.baseURL`，条件恒为假，监测目标不会切换。
+  - `/api/config/delete-model` 调用 `healthMonitor.stop()` 后 `getHealthMonitor()` 仍从按 baseURL
+    缓存的 Map 返回同一个已停止实例，且缓存未区分 modelId。
+- `runtime/model-health.mjs`：`getHealthMonitor()` 只按 baseURL 复用，未处理已停止实例或
+  modelId 变化；`allMonitorsSnapshot()` 仍包含已停止监测器。
+- `gui/public/static/app.js`：
+  - `saveModel()` 后虽调用 `updateModelStatus()`，但健康状态仍为 `UNCONFIGURED`；
+  - 底部模型灯首个状态写入后，1 秒状态轮询 `refreshStatusPanel()` 每次把 `#sb-led` class
+    重置为非 TASK 状态，无任务时不再恢复连接状态颜色；`updateModelStatus()` 又只在无 class 时写入，
+    导致灯永远不亮/颜色不更新；
+  - 新建监测器处于 `CHECKING` 且探测很快完成，但 15 秒轮询间隔会让界面长时间停在“连接中/未配置”。
+
+### 40.3 涉及模块
+- `runtime/model-health.mjs` — `getHealthMonitor()` 停止/切换模型时重建并保留回调；
+  `ModelHealthMonitor.isStopped()`；`allMonitorsSnapshot()` 过滤已停止实例
+- `gui/server.mjs` — 新增 `syncModelHealthMonitor()`，在启动、保存模型、导入配置、切换活动模型、
+  删除模型后统一重建监测器
+- `gui/public/static/app.js` — `loadConfig()` 完成即刷新模型状态；`updateModelStatus()` 在
+  `CHECKING` 时 800ms 补查；新增 `refreshStatusLed()` 统一协调任务状态与模型连接状态
+- `tests/integration.hotfix-model-status.test.mjs` — 真实 GUI + 真实浏览器回归
+
+### 40.4 实现原理
+- 服务端所有修改模型配置的路径在 `config = resolveModelConfig(...)` 后调用
+  `syncModelHealthMonitor()`：停止旧监测器并置空，再按当前 `config.baseURL`/`config.model`
+  通过 `getHealthMonitor()` 新建并立即探测；配置为空时不创建，`/api/model-status` 返回 `UNCONFIGURED`。
+- `getHealthMonitor()` 发现已停止或 modelId 变化的监测器时停止并删除 Map 项后重建，
+  未传新回调时沿用旧回调，保证任务链路（core/loop）触发重建不会丢失服务端广播/自动恢复回调。
+- 前端 `loadConfig()` 结束调用 `updateModelStatus()`；`updateModelStatus()` 将快照保存到
+  `modelStateSnapshot`，调用 `refreshStatusLed(lastTaskForLed)`，状态为 `CHECKING` 时 800ms 后补查；
+  状态轮询 `refreshStatusPanel()` 也调用同一 `refreshStatusLed()`：任务运行/等待/失败优先，
+  无任务时按模型状态显示绿/黄/红/默认色，1 秒轮询不再抹掉模型灯。
+
+### 40.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`runtime/model-health.mjs`、`gui/server.mjs`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-model-status.test.mjs`、`docs/FEATURES.md`
+- 接口：无 API 字段变化；`/api/model-status` 在配置变更后返回当前可用状态与当前模型 id；
+  `getHealthMonitor()` 对停止/换模型实例自动重建
+- 修复的 Bug：空白配置在 GUI 保存模型后仍显示多处“未配置模型”；切换模型监测目标不更新；
+  删除模型后仍可能保留旧监测器；底部模型灯被 1s 轮询重置且首次离线后不再变绿；配置后最长 15s 才刷新状态
+- 风险预警：模型健康探测仍走 `GET <baseURL>/models`，不支持的端点按 404 视为可达；
+  删除全部模型后监测器停止，不影响已有会话历史与工作区
+- 测试证据：
+  - 新增 `tests/integration.hotfix-model-status.test.mjs` 1/1 PASS：空白配置 `/api/model-status=UNCONFIGURED`
+    且界面显示“未配置模型”/红灯；`save-model` 后变为 `AVAILABLE`，顶部/侧栏“已连接”且
+    `#sb-led` 带 `ok`；同 baseURL 切换模型 id 后监测目标更新且保持可用；删除全部模型后回到
+    `UNCONFIGURED` 与红灯；`/api/config/import` 后可再次变为 `AVAILABLE`；浏览器无 JS 错误。
+  - `tests/integration.hotfix-gui-layout.test.mjs` 2/2 PASS、`tests/unit.apikey-lifecycle.test.mjs` 11/11 PASS。
