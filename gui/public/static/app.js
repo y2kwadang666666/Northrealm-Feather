@@ -1300,19 +1300,29 @@ function renderStatusBar(s) {
   const stepIdx = task?.stepIndex;
   const stepBudget = s.stepBudget;
   const hasStep = typeof stepIdx === 'number' && typeof stepBudget === 'number';
-  const hasDur = typeof task?.durationMs === 'number';
+  const running = task?.state === 'RUNNING' || task?.state === 'WAITING';
+  const liveDur = typeof task?.durationMs === 'number'
+    ? task.durationMs
+    : (running && task?.startedAt ? Date.now() - Date.parse(task.startedAt) : null);
+  const hasDur = Number.isFinite(liveDur) && liveDur >= 0;
   const hasTok = typeof rt?.totalTokens === 'number';
+  const hasTool = typeof task?.toolCalls === 'number' && typeof task?.toolCompleted === 'number';
+  const reqCount = typeof rt?.requests === 'number' ? rt.requests : null;
 
   setBarText('#sb-kv', hasCtx ? `${fmtTokens(used)} / ${fmtTokens(windowSize)}` : null);
   setBar('#sb-kvbar', hasCtx && windowSize > 0 ? used / windowSize : null);
   setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} ${t('stepUnit')}` : null);
-  setBarText('#sb-dur', hasDur ? fmtMs(task.durationMs) : null);
+  setBarText('#sb-tool-calls', hasTool
+    ? `${lang === 'zh' ? '工具' : 'tools'} ${task.toolCompleted}/${task.toolCalls}${task.toolFailures ? ` · ${lang === 'zh' ? '失败' : 'fail'} ${task.toolFailures}` : ''}${reqCount != null ? ` · req ${reqCount}` : ''}`
+    : null);
+  setBarText('#sb-dur', hasDur ? fmtMs(liveDur) : null);
   setBarText('#sb-token', hasTok ? `${fmtTokens(rt.totalTokens)} tok` : null);
 
  // 无数据的分组整组隐藏（含分隔符），避免一排 "—" 看起来像坏了
   const showGroup = (id, show) => { const g = $(id); if (g) g.hidden = !show; };
   showGroup('#grp-kv', hasCtx);
   showGroup('#grp-step', hasStep);
+  showGroup('#grp-tool', hasTool);
   showGroup('#grp-dur', hasDur);
   showGroup('#grp-token', hasTok);
 
@@ -1329,10 +1339,10 @@ function renderStatusBar(s) {
 function startStatusPolling() {
   if (statusPanelTimer) clearInterval(statusPanelTimer);
   refreshStatusPanel();
- // 2.5s 轮询：只读快照，服务端有 mtime 缓存，开销极低
+ // 1s 轮询：只读快照，服务端有 mtime 缓存；关键 SSE 事件还会立即触发刷新。
   statusPanelTimer = setInterval(() => {
     if (document.visibilityState === 'visible') refreshStatusPanel();
-  }, 2500);
+  }, 1000);
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -2414,9 +2424,11 @@ async function runChatTask(message, attachmentIds) {
           switch (event) {
             case 'step.started':
               updateLiveStatus({ step: d.step || 0, label: lang === 'zh' ? '正在执行步骤…' : 'Starting step…' });
+              refreshStatusPanel();
               break;
             case 'model.request':
               updateLiveStatus({ step: d.step || liveState?.step || 0, label: lang === 'zh' ? '等待模型响应…' : 'Waiting for model…' });
+              refreshStatusPanel();
               break;
             // 服务端原始事件 model.delta 携带 type=reasoning|text|tool_delta。
             // reasoning → 累积进「思考过程」折叠块；text 由独立 delta 事件下发。
@@ -2463,6 +2475,7 @@ async function runChatTask(message, attachmentIds) {
                 toolName: d.name || '',
                 step: d.step || liveState?.step || 0,
               });
+              refreshStatusPanel();
               {
                 const fp = extractFilePath(d.name, d.arguments);
                 if (fp && d.id) toolPathById.set(d.id, fp);
@@ -2486,6 +2499,7 @@ async function runChatTask(message, attachmentIds) {
                   toolName: d.name || '',
                   step: d.step || liveState?.step || 0,
                 });
+                refreshStatusPanel();
  // 文件修改操作 → 也提供打开入口（重新读取最新内容）
                 const fp = extractFilePath(d.name, null);
  // tool.result 不携带 arguments，但 d.name 可用；
@@ -2547,6 +2561,7 @@ async function runChatTask(message, attachmentIds) {
             case 'done':
               closeToolGroup();
               stopLiveStatus();
+              refreshStatusPanel();
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）

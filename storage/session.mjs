@@ -225,6 +225,10 @@ export function createSessionStore(dataDir) {
     let lastMetrics = null;
     let lastTool = null;
     let finishedAt = null;
+    const toolCalledIds = new Set();
+    const toolCompletedIds = new Set();
+    const toolFailedIds = new Set();
+    let requestCount = 0;
 
     for (const ev of all) {
       const d = ev.data || {};
@@ -241,11 +245,14 @@ export function createSessionStore(dataDir) {
             if (isTerminal(d.to)) finishedAt = ev.ts;
           }
           break;
+        case 'step.started':
+          if (task && d.taskId === task.id && typeof d.step === 'number') task.stepIndex = d.step;
+          break;
         case 'context.built':
           if (!task || d.taskId === task.id) lastCtx = { ts: ev.ts, ...d };
           break;
         case 'model.request':
-          if (!task || d.taskId === task.id) lastReq = { ts: ev.ts, ...d };
+          if (!task || d.taskId === task.id) { lastReq = { ts: ev.ts, ...d }; requestCount += 1; }
           break;
         case 'model.done':
           if (!task || d.taskId === task.id) lastDone = { ts: ev.ts, ...d };
@@ -257,7 +264,18 @@ export function createSessionStore(dataDir) {
           if (task && d.taskId === task.id) lastMetrics = d;
           break;
         case 'tool.call':
-          if (!task || d.taskId === task.id) lastTool = { ts: ev.ts, ...d };
+          if (!task || d.taskId === task.id) {
+            lastTool = { ts: ev.ts, ...d };
+            if (d.id) toolCalledIds.add(d.id);
+          }
+          break;
+        case 'tool.result':
+          if (!task || d.taskId === task.id) {
+            if (d.id) {
+              if (d.outcome === 'COMPLETED') toolCompletedIds.add(d.id);
+              else toolFailedIds.add(d.id);
+            }
+          }
           break;
         default:
           break;
@@ -282,8 +300,9 @@ export function createSessionStore(dataDir) {
         finishedAt,
         durationMs: Number.isFinite(durationMs) ? durationMs : null,
         steps: lastMetrics?.steps ?? null,
-        toolCalls: lastMetrics?.calls ?? null,
-        toolFailures: lastMetrics?.failures ?? null,
+        toolCalls: lastMetrics?.calls ?? toolCalledIds.size,
+        toolCompleted: toolCompletedIds.size,
+        toolFailures: lastMetrics?.failures ?? toolFailedIds.size,
         currentTool: lastTool?.name ?? null,
         currentToolAt: lastTool?.ts ?? null,
         waitingReason: lastState?.to === TaskState.WAITING ? (lastState.reason ?? null) : null,
@@ -295,7 +314,7 @@ export function createSessionStore(dataDir) {
         trimmed: typeof lastCtx?.trimmed === 'boolean' ? lastCtx.trimmed : null,
         lastBuiltAt: lastCtx?.ts ?? null,
       } : null,
-      runtime: lastDone || lastUsage ? {
+      runtime: lastDone || lastUsage || requestCount > 0 ? {
         lastRequestAt: lastReq?.ts ?? null,
         lastResponseAt: lastDone?.ts ?? null,
         ttftMs: lastDone?.ttftMs ?? null,
@@ -304,7 +323,7 @@ export function createSessionStore(dataDir) {
         promptTokens: lastUsage?.prompt_tokens ?? null,
         completionTokens: lastUsage?.completion_tokens ?? null,
         totalTokens: lastUsage?.total_tokens ?? null,
-        requests: lastUsage?.requests ?? null,
+        requests: lastUsage?.requests ?? requestCount,
         tokenSource: lastUsage?.source ?? null,
       } : null,
     };
