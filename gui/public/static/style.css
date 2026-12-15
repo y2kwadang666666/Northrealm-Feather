@@ -1,24 +1,9 @@
-/* ═══════════════════════════════════════════════════════════════════════
-   NORTHREALM FEATHER — Premium Glass UI
-   Design language: Apple / visionOS glassmorphism + premium AI workspace.
-   Hand-written CSS only. No CDN, no framework, no npm dependency —
-   the portable build must render identically with no network access.
+/* GUI styles: layout, themes, chat bubbles, file panels, and responsive adjustments. */
 
-   Material hierarchy (intentionally NOT uniform):
-     sidebar      : densest glass  (read clarity for long lists)
-     top bar      : light glass    (blur, low opacity)
-     status panel : medium glass
-     input        : floating glass (specular edge, focus halo)
-     drawer/modal : heaviest glass + strong backdrop dim
-   ═══════════════════════════════════════════════════════════════════════ */
-
-/* ── Design Tokens ───────────────────────────────────────────────────── */
 :root {
-  /* Base surfaces */
   --page: #eaeef5;
   --page-2: #f4f7fb;
 
-  /* Glass (light) — opacity tuned so the ambient background is visibly
      diffused through each layer; text contrast stays above 7:1 on the
      resulting composite. */
   --glass-sidebar: rgba(255, 255, 255, 0.66);
@@ -28,36 +13,30 @@
   --glass-overlay: rgba(252, 253, 255, 0.86);
   --glass-card: rgba(255, 255, 255, 0.52);
 
-  /* Blur radii */
   --blur-sm: 12px;
   --blur-md: 22px;
   --blur-lg: 34px;
   --blur-xl: 46px;
 
-  /* Specular edges (glass highlight) */
   --edge-top: rgba(255, 255, 255, 0.85);
   --edge-bottom: rgba(255, 255, 255, 0.25);
   --hairline: rgba(15, 20, 35, 0.09);
 
-  /* Text */
   --text: #0d1117;
   --text-2: #5a6478;
   --text-3: #8a94a6;
 
-  /* Accent — glacier blue */
   --blue: #0a67c9;
   --blue-2: #3d9be9;
   --blue-soft: rgba(10, 103, 201, 0.10);
   --blue-glow: rgba(61, 155, 233, 0.28);
 
-  /* Semantic */
   --green: #16a34a;
   --green-glow: rgba(22, 163, 74, 0.30);
   --amber: #c2760a;
   --red: #dc2626;
   --red-glow: rgba(220, 38, 38, 0.26);
 
-  /* Bubbles */
   --bubble-user: linear-gradient(145deg, #2e8fe0, #0a67c9);
   --bubble-user-text: #ffffff;
   --bubble-ai: rgba(255, 255, 255, 0.72);
@@ -65,7 +44,6 @@
   --bubble-tool: rgba(240, 243, 249, 0.68);
   --bubble-tool-text: #5a6478;
 
-  /* Radius */
   --r-xs: 9px;
   --r-sm: 13px;
   --r-md: 17px;
@@ -73,7 +51,6 @@
   --r-xl: 30px;
   --r-full: 999px;
 
-  /* Elevation */
   --sh-1: 0 1px 2px rgba(16, 24, 40, 0.05);
   --sh-2: 0 2px 8px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
   --sh-3: 0 8px 28px rgba(16, 24, 40, 0.10), 0 2px 6px rgba(16, 24, 40, 0.05);
@@ -82,7 +59,6 @@
               0 -1px 0 rgba(255, 255, 255, 0.15) inset,
               0 10px 34px rgba(16, 24, 40, 0.09);
 
-  /* Type */
   --font: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display',
           'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
           Roboto, sans-serif;
@@ -93,14 +69,12 @@
   --fs-md: 15.5px;
   --fs-lg: 19px;
 
-  /* Motion */
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --t-fast: 150ms;
   --t-med: 260ms;
   --t-slow: 380ms;
 
-  /* Layout */
   --sidebar-w: 272px;
   --preview-w: 340px;
 }
@@ -151,8 +125,6 @@
               0 10px 34px rgba(0, 0, 0, 0.45);
 }
 
-/* ── Reset ───────────────────────────────────────────────────────────── */
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html { height: 100%; }
 
 body {
@@ -176,7 +148,6 @@ body {
   transition: background var(--t-slow) var(--ease), color var(--t-med) var(--ease);
 }
 
-/* ── Ambient light blobs (decoration only) ───────────────────────────── */
 .ambient { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
 .ambient-blob {
   position: absolute;
@@ -214,7 +185,6 @@ body {
   to   { transform: translate3d(28px, -34px, 0) scale(1.07); }
 }
 
-/* ── Glass primitives ────────────────────────────────────────────────── */
 .glass-panel {
   background: var(--glass-panel);
   -webkit-backdrop-filter: blur(var(--blur-md)) saturate(180%);
@@ -222,7 +192,6 @@ body {
   border: 1px solid var(--hairline);
   box-shadow: var(--sh-glass);
 }
-/* Fallback for engines without backdrop-filter: raise opacity, drop blur */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --glass-sidebar: rgba(255, 255, 255, 0.96);
@@ -246,7 +215,6 @@ body {
   }
 }
 
-/* ── App shell ───────────────────────────────────────────────────────── */
 #app {
   position: relative;
   z-index: 1;
@@ -255,7 +223,6 @@ body {
   gap: 0;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
    A. SIDEBAR
    ═══════════════════════════════════════════════════════════════════════ */
 #sidebar {
@@ -273,14 +240,12 @@ body {
   z-index: 3;
 }
 #sidebar::after {
-  /* specular right edge */
   content: '';
   position: absolute; top: 0; bottom: 0; right: 0; width: 1px;
   background: linear-gradient(180deg, var(--edge-top), transparent 55%, var(--edge-bottom));
   pointer-events: none;
 }
 
-/* Collapsed — 完全归零，不留图标残条（对齐 WorkBuddy 的收法）；
    展开入口改由顶栏 #btn-menu 常驻提供（收起时出现）。 */
 #sidebar.collapsed {
   flex: 0 0 0 !important;
@@ -296,13 +261,11 @@ body {
 #sidebar.collapsed::after { display: none; }
 body.sidebar-collapsed .menu-btn { display: flex; }
 
-/* 拖动调整宽度期间：关掉所有 transition（否则每帧被动画插值拖慢），
    同时锁定整页滚动，让 mousemove 的位移干净可控。 */
 body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 body.resizing *,
 body.resizing *::before,
 body.resizing *::after { transition: none !important; }
-/* 边栏收起后分隔带没有可拖的边界，直接隐藏 */
 #sidebar.collapsed ~ #divider-left { display: none; }
 #preview-panel.collapsed ~ #divider-right { display: none; }
 
@@ -388,7 +351,6 @@ body.resizing *::after { transition: none !important; }
   box-shadow: 0 0 0 3px var(--blue-soft);
 }
 
-/* Session list */
 .session-scroll { flex: 1; overflow-y: auto; padding: 0 10px 8px; }
 .session-group-label {
   font-size: 10px;
@@ -446,7 +408,6 @@ body.resizing *::after { transition: none !important; }
 .session-item:hover .session-del { opacity: 1; }
 .session-del:hover { color: var(--red); background: var(--red-glow); }
 
-/* Sidebar footer */
 .sidebar-footer {
   padding: 10px 12px 14px;
   border-top: 1px solid var(--hairline);
@@ -459,7 +420,6 @@ body.resizing *::after { transition: none !important; }
 }
 .footer-btns { display: flex; gap: 1px; }
 
-/* ── Status LED ──────────────────────────────────────────────────────── */
 .conn-status {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: var(--fs-xs);
@@ -487,7 +447,6 @@ body.resizing *::after { transition: none !important; }
   50% { opacity: 0.45; transform: scale(0.8); }
 }
 
-/* ── Icon / ghost buttons ────────────────────────────────────────────── */
 .icon-btn {
   width: 30px; height: 30px;
   display: flex; align-items: center; justify-content: center;
@@ -508,7 +467,6 @@ body.resizing *::after { transition: none !important; }
 }
 .icon-btn:active { transform: scale(0.92); }
 
-/* ═══════════════════════════════════════════════════════════════════════
    B. MAIN WORKSPACE
    ═══════════════════════════════════════════════════════════════════════ */
 #main {
@@ -519,7 +477,6 @@ body.resizing *::after { transition: none !important; }
   position: relative;
 }
 
-/* Top bar — light glass */
 #chat-header {
   display: flex;
   align-items: center;
@@ -544,10 +501,8 @@ body.resizing *::after { transition: none !important; }
 .chat-header-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .chat-header-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 
-/* 侧栏开关（仅窄屏出现，宽屏侧栏常驻） */
 .menu-btn { display: none; }
 
-/* 手机/平板：侧栏变抽屉，用菜单按钮打开 */
 #sidebar.drawer-open {
   width: var(--sidebar-w) !important;
   min-width: var(--sidebar-w) !important;
@@ -589,17 +544,11 @@ body.resizing *::after { transition: none !important; }
 .cap-check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
 .cap-check input[type="checkbox"] { accent-color: var(--blue); }
 .btn-pause { color: var(--warn, #f59e0b); }
-/* ══ 活跃文件面板（左栏工作区，替代原静态目录浏览）══
-   【做什么】默认折叠成一条入口（标题 + 数量徽标 + 文件夹图标）；
              悬停或点入口展开为列表，只列最近 3–5 个 Agent 读/写的活跃文件。
-   【为什么存在】静态目录树看不出 Agent 在巡视哪些文件；联动后读=高亮、写=闪烁+红点。
-   【如何实现】#active-files.collapsed 时列表隐藏、只露 .af-header 入口条；
              .af-item 写入项加 .af-dirty 红点 + .af-flash 闪烁动画（1.2s）；
              读取项 .af-name 加 .af-active 高亮。
-   【与谁关联】app.js renderActiveFiles()/trackActiveFile()/wireActiveFilesHover()。
    【不可破坏】外层 .active-files 不参与整栏 .collapsed 收起逻辑（那是 #sidebar 层）。 */
 .active-files { padding: 8px 10px 6px; border-top: 1px solid var(--border); }
-/* 入口条：折叠态唯一可见部分 */
 .af-header { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 6px;
   border-radius: var(--r-sm); transition: background var(--t-fast) var(--ease); }
 .af-header:hover { background: var(--bg-hover); }
@@ -607,12 +556,9 @@ body.resizing *::after { transition: none !important; }
 .af-count { font-size: 10px; font-weight: 600; color: var(--blue); background: var(--blue-soft);
   border-radius: var(--r-full); padding: 0 6px; min-width: 16px; text-align: center; line-height: 16px; }
 .af-fold-icon { margin-left: auto; opacity: 0.55; }
-/* 折叠态：隐藏列表，只留入口条 */
 .active-files.collapsed .active-files-list { display: none; }
-/* 展开列表 */
 .active-files-list { margin-top: 4px; display: flex; flex-direction: column; gap: 1px; }
 .af-empty { font-size: 12px; color: var(--text2); opacity: 0.7; padding: 4px 8px; }
-/* 单个活跃文件项 */
 .af-item { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--r-sm);
   cursor: grab; font-size: 13px; color: var(--text); position: relative; }
 .af-item:hover { background: var(--bg-hover); }
@@ -620,22 +566,17 @@ body.resizing *::after { transition: none !important; }
 .af-glyph { font-family: var(--font-mono); font-size: 10px; color: var(--text2); flex-shrink: 0; width: 22px; }
 .af-parent { font-size: 11px; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46%; }
 .af-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-/* 读取=高亮：名字加亮色 */
 .af-item.af-active .af-name { color: var(--blue); }
-/* 写入=红点（文件名右侧） */
 .af-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger, #e24b4a);
   margin-left: auto; flex-shrink: 0; }
-/* 写入闪烁：短暂脉动 1.2s 后停（保留红点） */
 @keyframes af-flash {
   0%, 100% { background: transparent; }
   50% { background: var(--blue-soft); }
 }
 .af-item.af-flash { animation: af-flash 0.6s ease-in-out 2; }
 .af-item.af-flash .af-name { color: var(--blue); }
-/* 拖拽起点：整个活跃文件区轻微提亮，提示"正在拖一个文件" */
 .active-files.af-dragging { background: var(--bg-hover); }
 
-/* Task status strip */
 .task-status {
   display: none;
   padding: 7px 20px;
@@ -652,7 +593,6 @@ body.resizing *::after { transition: none !important; }
 .task-status.done { color: var(--green); }
 .task-status.error { color: var(--red); }
 
-/* Messages */
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -661,7 +601,6 @@ body.resizing *::after { transition: none !important; }
   position: relative;
 }
 
-/* Empty state */
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -722,7 +661,6 @@ body.resizing *::after { transition: none !important; }
 [data-theme="dark"] .empty-chip { background: rgba(32, 39, 56, 0.5); }
 [data-theme="dark"] .empty-chip:hover { background: rgba(61, 155, 233, 0.16); }
 
-/* ── Bubbles ─────────────────────────────────────────────────────────── */
 .msg {
   width: fit-content;
   max-width: 74%;
@@ -786,7 +724,6 @@ body.resizing *::after { transition: none !important; }
   align-items: center;
   gap: 5px;
 }
-/* 意图徽章：标记这条追加消息被如何调度（问题优先 / 约束 / 改目标 / 任务） */
 .intent-badge {
   font-size: 9px;
   font-weight: 700;
@@ -808,7 +745,6 @@ body.resizing *::after { transition: none !important; }
 .msg.user .role { color: rgba(255,255,255,.8); opacity: 1; }
 .msg .content { white-space: pre-wrap; }
 
-/* 思考过程折叠块（思考型模型 reasoning 内容） */
 .thinking-block {
   margin: 2px 0 8px;
   border: 1px solid var(--border);
@@ -834,7 +770,6 @@ body.resizing *::after { transition: none !important; }
 .thinking-toggle:hover { color: var(--text-1); background: var(--blue-soft); }
 .thinking-caret { font-size: 10px; line-height: 1; opacity: .8; }
 .thinking-len { font-size: 11px; opacity: .7; font-variant-numeric: tabular-nums; }
-/* 仍在思考：标签前脉冲点 */
 .thinking-block.live .thinking-label::before {
   content: '';
   display: inline-block;
@@ -877,7 +812,6 @@ body.resizing *::after { transition: none !important; }
 .msg.user .content code { background: rgba(255,255,255,.2); }
 [data-theme="dark"] .msg .content code { background: rgba(255,255,255,.12); }
 
-/* Collapsible tool body */
 .msg.tool .content {
   max-height: 7.5em;
   overflow: hidden;
@@ -893,7 +827,6 @@ body.resizing *::after { transition: none !important; }
 .msg.tool.expanded .content { max-height: none; }
 .msg.tool.expanded .content::after { display: none; }
 
-/* System + waiting pills */
 .msg.system {
   width: fit-content;
   margin: 12px auto;
@@ -933,7 +866,6 @@ body.resizing *::after { transition: none !important; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* ═══════════════════════════════════════════════════════════════════════
    C. INPUT — floating glass capsule
    ═══════════════════════════════════════════════════════════════════════ */
 #input-area {
@@ -977,7 +909,6 @@ body.resizing *::after { transition: none !important; }
 }
 #chat-input::placeholder { color: var(--text-3); }
 
-/* 输入框上方工具行：模型选择器（右对齐） */
 .input-toolbar {
   display: flex; align-items: center; justify-content: flex-end;
   margin-bottom: 6px;
@@ -990,7 +921,6 @@ body.resizing *::after { transition: none !important; }
   margin-top: 6px;
 }
 .input-bar-left, .input-bar-right { display: flex; align-items: center; gap: 7px; }
-/* 关键：input-wrap 有 backdrop-filter，会创建包含块使 fixed 失效，
    因此下拉用 absolute 锚定在按钮行上方（纯 CSS，物理上只能向上） */
 .input-bar-right { position: relative; }
 .model-indicator {
@@ -1015,7 +945,6 @@ body.resizing *::after { transition: none !important; }
   color: var(--blue);
 }
 .model-picker-dropdown {
-  /* 锚定到 .input-bar-right 上方：底边距父顶 10px，右边缘对齐。向上弹出，绝不向下。 */
   position: absolute;
   bottom: calc(100% + 10px);
   right: 0;
@@ -1071,7 +1000,6 @@ body.resizing *::after { transition: none !important; }
 }
 .mp-config:hover { color: var(--blue); background: var(--blue-soft); }
 
-/* 模型预设按钮 */
 .model-presets {
   display: flex; flex-wrap: wrap; gap: 6px;
   margin: 10px 0 4px;
@@ -1092,7 +1020,6 @@ body.resizing *::after { transition: none !important; }
   color: var(--blue);
 }
 
-/* Round floating action buttons */
 .btn-round {
   width: 34px; height: 34px;
   display: flex; align-items: center; justify-content: center;
@@ -1134,16 +1061,11 @@ body.resizing *::after { transition: none !important; }
 .attachment-hint.hidden { display: none; }
 .attach-icon { display: flex; }
 
-/* ═══════════════════════════════════════════════════════════════════════
    D. 右侧内容预览（玻璃）
-   【做什么】显示工作区里点击的文件（Markdown 渲染或纯文本）。
-   【为什么存在】原方案把文件开在中央区标签页，会顶掉对话视图——任务执行中
              想看文件就得在"对话 / 文件"之间来回切，等于用遮挡换可见。
              文件移到右侧常驻后，对话永远不被遮挡。
-   【如何实现】宽度 --preview-w，flex 参与布局（挤压而非浮层遮挡）；
              #preview-panel.collapsed 归零（关闭按钮 / 窄屏默认收起）；
              内容容器复用 #doc-content 与既有 Markdown 渲染器。
-   【不可破坏的约定】文件路径必须经后端 workspace 守卫；Markdown 原始 HTML 不执行。
    ═══════════════════════════════════════════════════════════════════════ */
 #preview-panel {
   width: var(--preview-w);
@@ -1178,17 +1100,12 @@ body.resizing *::after { transition: none !important; }
 #preview-panel .doc-path { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 #preview-panel .doc-content { padding: 14px 18px 36px; }
 
-/* ═══════════════════════════════════════════════════════════════════════
    拖拽调整宽度（左栏 / 右预览栏）
-   【做什么】两侧边栏与中栏对话之间各有一条隐形分隔带，鼠标按 col-resize 左右拖动
              即可改边栏宽度，拖完记回 localStorage，下次打开沿用。
-   【为什么存在】固定 272px / 340px 在宽屏下两侧都偏窄，用户经常想放大文件列表
              或文件预览；拖拽是最直接、无需菜单的方式。
-   【如何实现】两条 6px 宽的全高分隔带绝对贴在 #app 左 / 右 0，z-index 盖过边栏。
              拖动时写 CSS 变量 --sidebar-w / --preview-w 实时改宽，
              body.resizing 关掉 transition 并锁滚动，保证跟手。
              宽度约束：侧栏 200–460，预览 240–640，防拖成 0 或吞掉中栏。
-   【与谁关联】app.js initResizeHandles()；变量 --sidebar-w / --preview-w。
    ═══════════════════════════════════════════════════════════════════════ */
 .divider-handle {
   position: absolute;
@@ -1200,20 +1117,14 @@ body.resizing *::after { transition: none !important; }
   background: transparent;
   transition: background var(--t-fast, 140ms) var(--ease);
 }
-/* 左栏分隔带贴在 #app 左缘（侧栏右边界）；右预览分隔带贴在右缘（预览左边界） */
 #divider-left  { left: 0; }
 #divider-right { right: 0; }
-/* 悬停 / 按下时透出淡蓝条，提示"这里可拖" */
 .divider-handle:hover,
 .divider-handle.dragging {
   background: color-mix(in srgb, var(--blue, #2f6bff) 35%, transparent);
 }
 
-/* ── 底部状态条（常驻一行） ─────────────────────────────────────────
-   【做什么】把原 300px 竖栏里的 18 行字段压成一行关键数字。
-   【为什么存在】竖栏占 20% 屏宽却只装短字段；一行条同样能回答"现在在干什么、
              KV 用了多少、多久、多少 token"。
-   【如何实现】flex 布局 + 可在窄屏隐藏次要项；点击展开 #status-popover。 */
 .status-bar {
   flex-shrink: 0;
   display: flex;
@@ -1270,13 +1181,8 @@ body.resizing *::after { transition: none !important; }
 .sb-toggle:hover { background: var(--blue-soft); color: var(--blue); }
 .sb-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 
-/* ── 常驻设置入口：状态栏最右，明显的"齿轮+设置"文字按钮 ─────
-   【做什么】把原本 15px 隐形小齿轮升级为带文字标签的按钮，一眼可见、可点。
-   【为什么】此前设置入口太隐蔽（15px 浅灰齿轮藏最右），用户找不到"设置在哪"。
-   【如何实现】margin-left:auto 推到最右（与 .sb-toggle 同机制），蓝色描边+浅底
              让它从状态栏背景里跳出来；hover 加深，focus 显示焦点环。 */
 .sb-settings-btn {
-  /* 位置对调：设置按钮在 HTML 最前（天然最左），无需 margin-left:auto；
      最右由 .sb-model-group 的 margin-left:auto 占据 */
   display: inline-flex; align-items: center; gap: 6px;
   height: 22px; padding: 0 10px 0 8px; flex-shrink: 0;
@@ -1299,7 +1205,6 @@ body.resizing *::after { transition: none !important; }
 }
 .sb-settings-btn svg { flex-shrink: 0; }
 .sb-settings-label { white-space: nowrap; }
-/* 位置对调：模型状态灯 + 模型名作为一组移到状态栏最右（margin-left:auto 占据右侧） */
 .sb-model-group {
   margin-left: auto;
   display: inline-flex; align-items: center; gap: 6px;
@@ -1314,7 +1219,6 @@ body.resizing *::after { transition: none !important; }
   background: var(--blue); color: #fff;
 }
 
-/* ── 状态详情浮层（向上弹出，不挤压布局） ───────────────────────── */
 .status-popover {
   position: absolute;
   left: 0; right: 0;
@@ -1432,7 +1336,6 @@ body.resizing *::after { transition: none !important; }
   word-break: break-word;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
    E. OVERLAYS — settings drawer + model modal
    ═══════════════════════════════════════════════════════════════════════ */
 .overlay {
@@ -1448,7 +1351,6 @@ body.resizing *::after { transition: none !important; }
 [data-theme="dark"] .overlay { background: rgba(0, 0, 0, 0.5); }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
-/* ══ 设置中心：居中 880px 毛玻璃，左导航 + 右内容 ══ */
 #settings-overlay { justify-content: center; align-items: stretch; }
 .settings-center {
   width: min(880px, 96vw);
@@ -1469,7 +1371,6 @@ body.resizing *::after { transition: none !important; }
   from { transform: translateY(10px) scale(0.99); opacity: 0.5; }
   to   { transform: translateY(0) scale(1); opacity: 1; }
 }
-/* 左导航 */
 .sc-nav {
   width: 190px; flex-shrink: 0;
   display: flex; flex-direction: column;
@@ -1494,7 +1395,6 @@ body.resizing *::after { transition: none !important; }
 .sc-nav-item:hover { background: var(--blue-soft); color: var(--text); }
 .sc-nav-item.active { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
 .sc-nav-item svg { flex-shrink: 0; opacity: 0.85; }
-/* 右内容 */
 .sc-content { flex: 1; min-width: 0; overflow-y: auto; padding: 22px 26px 30px; }
 .sc-page { max-width: 560px; }
 .sc-page-title {
@@ -1535,7 +1435,6 @@ body.resizing *::after { transition: none !important; }
 .sc-save-status { font-size: 11.5px; color: var(--text-3); }
 .sc-save-status.ok { color: var(--green); }
 .sc-save-status.fail { color: var(--red); }
-/* 原生风格切换开关 */
 .switch { position: relative; display: inline-flex; width: 40px; height: 23px; flex-shrink: 0; cursor: pointer; }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .switch-track {
@@ -1549,7 +1448,6 @@ body.resizing *::after { transition: none !important; }
 }
 .switch input:checked + .switch-track { background: var(--blue); }
 .switch input:checked + .switch-track::after { transform: translateX(17px); background: #fff; }
-/* 关于 */
 .about-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
 .about-logo {
   width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0;
@@ -1559,7 +1457,6 @@ body.resizing *::after { transition: none !important; }
 }
 .about-name { font-size: var(--fs-md); font-weight: 650; }
 .about-ver { font-size: 11.5px; color: var(--text-3); margin-top: 2px; font-family: var(--mono); }
-/* 小屏全屏 */
 @media (max-width: 720px) {
   .settings-center { width: 100vw; height: 100vh; max-width: 100vw; border-radius: 0; }
   .sc-nav { width: 150px; }
@@ -1659,7 +1556,6 @@ body.resizing *::after { transition: none !important; }
 .test-result.ok { color: var(--green); }
 .test-result.fail { color: var(--red); }
 
-/* Modal */
 #model-edit-overlay { align-items: center; justify-content: center; }
 .modal {
   width: 440px;
@@ -1703,7 +1599,6 @@ body.resizing *::after { transition: none !important; }
 .form-row.two-col { display: flex; gap: 10px; }
 .form-row.two-col > div { flex: 1; min-width: 0; }
 
-/* ── Scrollbars ──────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -1712,7 +1607,6 @@ body.resizing *::after { transition: none !important; }
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(120, 135, 160, 0.5); }
 
-/* ═══════════════════════════════════════════════════════════════════════
    RESPONSIVE
    ═══════════════════════════════════════════════════════════════════════ */
 @media (max-width: 1600px) {
@@ -1724,7 +1618,6 @@ body.resizing *::after { transition: none !important; }
   :root { --sidebar-w: 244px; --preview-w: 300px; }
   .msg { max-width: 78%; }
 }
-/* 1400 and below: preview starts collapsed; opening a file expands it in
    flex flow (squeezes the conversation) rather than floating on top, so it
    never covers the input area or the send button. */
 @media (max-width: 1400px) {
@@ -1740,7 +1633,6 @@ body.resizing *::after { transition: none !important; }
   :root { --sidebar-w: 232px; }
   .msg { max-width: 84%; }
 }
-/* Tablet: sidebar becomes a drawer */
 @media (max-width: 900px) {
   .menu-btn { display: flex; }
   #sidebar {
@@ -1754,7 +1646,6 @@ body.resizing *::after { transition: none !important; }
   .msg { max-width: 88%; }
   .session-title { max-width: 36vw; }
 }
-/* Phone */
 @media (max-width: 620px) {
   #chat-header { padding: 0 14px; min-height: 52px; }
   .chat-messages { padding: 14px 14px 6px; }
@@ -1765,7 +1656,6 @@ body.resizing *::after { transition: none !important; }
   .chip { max-width: 96px; }
   .input-wrap { border-radius: var(--r-lg); }
   .drawer { width: 100vw; max-width: 100vw; }
-  /* Phone: the preview panel becomes a full-height overlay drawer
      (squeezing would leave too little room for the conversation). */
   #preview-panel.expanded {
     position: fixed; right: 0; top: 0; bottom: 0;
@@ -1779,9 +1669,7 @@ body.resizing *::after { transition: none !important; }
   .ambient-blob { filter: blur(70px); }
 }
 
-/* ── Respect reduced motion ──────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -1790,14 +1678,12 @@ body.resizing *::after { transition: none !important; }
   .ambient-blob { animation: none; }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
    File Workspace — Tab Bar + Document Viewer + Markdown
    Design: semi-transparent glass tab bar, clean reading area (NOT
    overly transparent — long-text readability takes priority over
    decoration). Close button appears only on hover.
    ═══════════════════════════════════════════════════════════════════════ */
 
-/* ── Work view container (chat / doc switch) ── */
 .work-view {
   flex: 1;
   min-height: 0;
@@ -1808,7 +1694,6 @@ body.resizing *::after { transition: none !important; }
 .work-view.hidden { display: none; }
 #chat-view { position: relative; }
 
-/* ── Tab Bar (glass) ── */
 .tab-bar {
   display: flex;
   align-items: stretch;
@@ -1905,7 +1790,6 @@ body.resizing *::after { transition: none !important; }
   color: var(--red);
 }
 
-/* ── Document Viewer ── */
 #doc-view {
   background: var(--page-2);
 }
@@ -1938,7 +1822,6 @@ body.resizing *::after { transition: none !important; }
 }
 .doc-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
-/* HTML 源码 / 预览 切换（仅 .html 文件出现） */
 .doc-view-toggle {
   display: inline-flex;
   align-items: center;
@@ -1949,7 +1832,6 @@ body.resizing *::after { transition: none !important; }
   background: var(--glass-card);
   margin-right: 4px;
 }
-/* 关键：上面的 display:inline-flex 会覆盖 [hidden] 默认的 display:none，
    导致无文件时切换控件仍然可见。显式补回。 */
 .doc-view-toggle[hidden] { display: none !important; }
 .dvt-btn {
@@ -1970,7 +1852,6 @@ body.resizing *::after { transition: none !important; }
   font-weight: 600;
 }
 
-/* 预览模式：去掉内边距，让 iframe 撑满 */
 .doc-content.doc-iframe-mode {
   padding: 12px;
   overflow: hidden;
@@ -2023,7 +1904,6 @@ body.resizing *::after { transition: none !important; }
   padding: 40px;
   text-align: center;
 }
-/* 文件加载状态 */
 .doc-loading {
   display: flex;
   align-items: center;
@@ -2043,7 +1923,6 @@ body.resizing *::after { transition: none !important; }
   animation: doc-spin 0.7s linear infinite;
 }
 @keyframes doc-spin { to { transform: rotate(360deg); } }
-/* 文件错误提示框 */
 .doc-error-box {
   display: flex;
   flex-direction: column;
@@ -2070,7 +1949,6 @@ body.resizing *::after { transition: none !important; }
   color: var(--text);
 }
 
-/* ── Markdown Body ── */
 .markdown-body {
   font-family: var(--font);
   font-size: var(--fs-base);
@@ -2211,7 +2089,6 @@ body.resizing *::after { transition: none !important; }
   margin: 1.6em 0;
 }
 
-/* ── File Open Button (in tool bubbles) ── */
 .file-open-btn {
   display: inline-flex;
   align-items: center;
@@ -2238,7 +2115,6 @@ body.resizing *::after { transition: none !important; }
   color: var(--blue-2);
 }
 
-/* ── Responsive adjustments for file workspace ── */
 @media (max-width: 900px) {
   .doc-content { padding: 18px 16px 36px; }
   .markdown-body { max-width: 100%; }
@@ -2251,7 +2127,6 @@ body.resizing *::after { transition: none !important; }
   .doc-content { padding: 14px 12px 28px; }
 }
 
-/* ── 附件卡片（多模态交互）───────────────────────────────────────── */
 .attachment-cards {
   display: none;
   flex-wrap: wrap;
@@ -2316,7 +2191,6 @@ body.resizing *::after { transition: none !important; }
 }
 .att-remove:hover { background: rgba(255,59,90,.15); color: var(--red, #ff3b5a); }
 
-/* 拖放反馈 */
 .input-wrap.drag-over {
   outline: 2px dashed var(--blue, #007aff);
   outline-offset: -2px;
@@ -2338,7 +2212,6 @@ body.resizing *::after { transition: none !important; }
 }
 .input-wrap { position: relative; }
 
-/* 深色主题附件卡片 */
 [data-theme="dark"] .att-card {
   background: rgba(30,30,32,.65);
   border-color: rgba(255,255,255,.08);
@@ -2349,7 +2222,6 @@ body.resizing *::after { transition: none !important; }
 [data-theme="dark"] .att-remove { background: rgba(255,255,255,.08); color: #a1a1a6; }
 [data-theme="dark"] .att-remove:hover { background: rgba(255,59,90,.2); color: #ff6b8a; }
 
-/* 消息气泡内的附件 */
 .msg-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -2374,7 +2246,6 @@ body.resizing *::after { transition: none !important; }
 }
 [data-theme="dark"] .msg-att-file { background: rgba(0,122,255,.15); color: #6cb4ff; }
 
-/* ── 预览栏空态 ───────────────────────────────────────────────────── */
 .doc-empty {
   display: flex;
   align-items: center;
@@ -2386,12 +2257,10 @@ body.resizing *::after { transition: none !important; }
   line-height: 1.7;
   color: var(--text-3);
 }
-/* 状态条分组：display:contents 让内部元素直接参与父级 flex；
    [hidden] 必须显式覆盖，否则 display:contents 会盖掉 UA 的 display:none */
 .sb-group { display: contents; }
 .sb-group[hidden] { display: none; }
 
-/* ── 预览栏：多文件标签 / 操作条 / 图片预览 ───────────────────────── */
 .preview-tabs {
   display: flex;
   align-items: flex-end;
@@ -2491,16 +2360,12 @@ body.resizing *::after { transition: none !important; }
   color: var(--text-3);
 }
 
-/* ── 预览栏把手 ─────────────────────────────────────────────────────
-   放在顶栏 #chat-header-right 内、"已连接"右侧（普通 flex 子项，不再绝对定位骑线）。
    与左栏 #btn-collapse 同一套 .icon-btn 规格（透明底、30x30、圆角 9px），
    避免同一动作两种外观。 */
 .panel-handle {
-  /* 继承 .icon-btn 的 30x30 / 透明底 / 圆角，仅在此补充 flex 布局下的对齐 */
   flex-shrink: 0;
 }
 
-/* ───────── 最强AI（AI Champion）─────────
    轻量比赛状态条 + 裁决面板。沿用现有玻璃主题变量，不新增调色板。
    不使用大面积图表；星数用文字 + 轻量颜色变化表达。 */
 .champ-toggle.on {
@@ -2508,7 +2373,6 @@ body.resizing *::after { transition: none !important; }
   background: color-mix(in srgb, var(--amber) 14%, transparent);
 }
 
-/* 【NRF-WO-071 P02】自适应决策徽标：显示本次 started 决策（单/双、模型、原因）。
    沿用玻璃主题变量，不新增调色板；无决策时 hidden。 */
 .adaptive-decision {
   margin: 0 0 6px 2px;
@@ -2521,7 +2385,6 @@ body.resizing *::after { transition: none !important; }
   border-radius: 8px;
 }
 .adaptive-decision[hidden] { display: none; }
-
 
 .champion-bar {
   display: flex;
@@ -2568,7 +2431,6 @@ body.resizing *::after { transition: none !important; }
 .champ-vs { color: var(--text-3); }
 .champ-pending { color: var(--red); font-weight: 600; }
 
-/* 【NRF-WO-064 P07】授权 Reviewer 整改开关（champion bar 内） */
 .champ-remediate {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; color: var(--fg-muted, #888); cursor: pointer;
@@ -2577,7 +2439,6 @@ body.resizing *::after { transition: none !important; }
 .champ-remediate input { cursor: pointer; }
 .champ-remediate:hover { color: var(--fg, #ccc); }
 
-/* 星数变化瞬时反馈（轻量，不做长时间动画） */
 @keyframes champ-pop {
   0% { transform: scale(1); }
   40% { transform: scale(1.22); }
@@ -2665,7 +2526,6 @@ body.resizing *::after { transition: none !important; }
 }
 .champ-hist-item .hl { color: var(--text); font-weight: 600; }
 
-/* 双 Agent 报告块（聊天流内） */
 .dual-report {
   border-left: 2px solid var(--amber);
   padding: 8px 0 8px 10px;

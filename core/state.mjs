@@ -1,13 +1,4 @@
-/**
- * 【做什么】任务状态机：创建 Task 并执行受控状态迁移，每次迁移写入事件。
- * 【为什么存在】V1.0 / WO ：任务状态必须来自真实事件，模型说"完成"不算完成；禁止用布尔值表示生命周期。
- * 【如何实现】迁移前用 contracts.assertTransition 校验；迁移时更新 updatedAt 并 append 'task.state' 事件。
- * 【与谁关联】core/loop 持有 Task；storage/session 负责持久化；CLI 展示状态。
- * 【不可破坏的约定】
- * - 终态（COMPLETED/FAILED/CANCELLED）不得再迁出。
- * - 每次迁移必须落事件，否则恢复时状态会丢。
- * - stopReason 只有失败/中断/预算耗尽时才写，正常完成写 'completed'。
- */
+// State machine: defines and validates task state transitions.
 
 import { TaskState, assertTransition, FeatherError, ErrorCode } from './contracts.mjs';
 
@@ -35,12 +26,6 @@ export function createTask({ sessionId, goal, state = TaskState.READY, id = unde
   };
 }
 
-/**
- * 迁移任务状态。
- * @param {object} task
- * @param {string} to 目标状态（TaskState 之一）
- * @param {{ reason?: string, events?: {append:Function} }} [opt]
- */
 export function transitionTask(task, to, opt = {}) {
   const from = task.state;
   assertTransition(from, to);
@@ -56,8 +41,6 @@ export function transitionTask(task, to, opt = {}) {
     taskId: task.id,
     from,
     to,
- // 非终态迁移（READY→RUNNING 等）没有 stopReason，必须用调用方给的 reason，
- // 否则审计链上会留下 reason:undefined 的断点（缺陷 D4）
     reason: opt.reason ?? task.stopReason,
     stepIndex: task.stepIndex,
   });

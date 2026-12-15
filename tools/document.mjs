@@ -1,47 +1,17 @@
-/**
- * 【做什么】统一文档解析工具：read_document — 自动识别文件类型，按格式选择解析策略，
- * 返回结构化文本内容（带来源定位）。
- * 【为什么存在】 P1/P2：用户需要上传 .txt/.md/.html/.csv/.json/.xml/.yaml/.log/.docx/.xlsx/.pptx/.pdf
- * 等格式文件，灵羽需要统一入口读取内容。现有 read_file 只处理纯文本，无法解析二进制格式。
- * 【如何实现】
- * - 按扩展名 + 文件魔数双重判定文件类型
- * - 文本类（txt/md/html/csv/tsv/json/xml/yaml/log/源码）：编码检测 + UTF-8/GBK/UTF-16 读取
- * - OOXML 类（docx/xlsx/pptx）：Node 内置 zlib 解压 ZIP + XML 解析（零第三方依赖）
- * - PDF：基础文本提取（原生文本型），扫描件标记 BLOCKED
- * - 所有解析结果带来源定位（页码/工作表/幻灯片号/行号）
- * - 大文件支持 offset/limit 分段读取
- * 【与谁关联】
- * - 注册进 tools/registry（与 fs/terminal/memory 同级）
- * - 被 core/loop 调用；模型通过 read_document 工具读取附件或工作区文档
- * - 附件路径由 GUI 上传后存到 data/sessions/<id>/attachments/，工作区文件由 workspace.resolve 守卫
- * 【不可破坏的约定】
- * - 不修改原始附件文件
- * - 不执行文档中的宏/脚本/嵌入程序
- * - 不自动访问 HTML 外部资源
- * - 二进制文件不直接当 UTF-8 文本返回
- * - 解析失败返回结构化错误，不崩溃
- * - 零第三方依赖（仅 node:fs/node:zlib/node:path/node:crypto）
- */
+// Document reading: extracts text and structure from Word, Excel, PowerPoint, and PDF files.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { ToolOutcome } from '../core/contracts.mjs';
 
-// ── 常量 ──────────────────────────────────────────────────────────
-const MAX_DOC_BYTES = 50 * 1024 * 1024; // 50MB 文档上限
+const MAX_DOC_BYTES = 50 * 1024 * 1024;
 const DEFAULT_LIMIT = 8000;
 const MAX_LIMIT = 50000;
-const MAX_SHEET_CELLS = 5000; // Excel 单次最多读 5000 单元格
-const MAX_PDF_PAGES = 200;    // PDF 单次最多处理 200 页
+const MAX_SHEET_CELLS = 5000;
+const MAX_PDF_PAGES = 200;
 
-// ── 文件类型判定 ──────────────────────────────────────────────────
 
-/**
- * 通过扩展名 + 文件魔数判定文件类型。
- * 返回: 'txt' | 'markdown' | 'html' | 'csv' | 'tsv' | 'json' | 'xml' | 'yaml' | 'log' |
- * 'source' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'image' | 'binary' | 'unknown'
- */
 export function detectFileType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   const extMap = {
@@ -65,9 +35,7 @@ export function detectFileType(filePath) {
     '.webp': 'image', '.bmp': 'image', '.ico': 'image',
   };
 
-  // 扩展名匹配
   if (extMap[ext]) {
-    // OOXML 魔数验证（ZIP 文件头 PK\x03\x04）
     if (['docx', 'xlsx', 'pptx'].includes(extMap[ext])) {
       try {
         const fd = fs.openSync(filePath, 'r');
@@ -77,13 +45,11 @@ export function detectFileType(filePath) {
         if (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) {
           return extMap[ext];
         }
-        // 文件太小或无效 → 信任扩展名（可能是损坏文件，交给解析器处理错误）
         return extMap[ext];
       } catch {
         return extMap[ext];
       }
     }
-    // PDF 魔数验证（%PDF）
     if (extMap[ext] === 'pdf') {
       try {
         const fd = fs.openSync(filePath, 'r');
@@ -91,7 +57,7 @@ export function detectFileType(filePath) {
         fs.readSync(fd, buf, 0, 5, 0);
         fs.closeSync(fd);
         if (buf.toString('ascii', 0, 5) === '%PDF-') return 'pdf';
-        return 'pdf'; // 信任扩展名
+        return 'pdf';
       } catch {
         return 'pdf';
       }
@@ -99,48 +65,36 @@ export function detectFileType(filePath) {
     return extMap[ext];
   }
 
-  // 无扩展名 → 尝试魔数
   try {
     const fd = fs.openSync(filePath, 'r');
     const buf = Buffer.alloc(8);
     const n = fs.readSync(fd, buf, 0, 8, 0);
     fs.closeSync(fd);
-    if (n >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) return 'binary'; // ZIP
+    if (n >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) return 'binary';
     if (n >= 5 && buf.toString('ascii', 0, 5) === '%PDF-') return 'pdf';
-    if (n >= 2 && buf[0] === 0xFF && buf[1] === 0xD8) return 'image'; // JPEG
-    if (n >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'image'; // PNG
+    if (n >= 2 && buf[0] === 0xFF && buf[1] === 0xD8) return 'image';
+    if (n >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'image';
     if (n >= 6 && buf.toString('ascii', 0, 4) === 'GIF8') return 'image';
-    if (n >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) return 'unknown'; // UTF-16 BE BOM
-    if (n >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) return 'unknown'; // UTF-16 LE BOM
+    if (n >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) return 'unknown';
+    if (n >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) return 'unknown';
   } catch { /* ignore */ }
 
   return 'unknown';
 }
 
-// ── 编码检测与读取 ────────────────────────────────────────────────
 
-/**
- * 检测文件编码并返回 UTF-8 文本。
- * 支持：UTF-8（含 BOM）、UTF-16 LE/BE（含 BOM）、GBK/GB18030（启发式检测）。
- * GBK 检测启发式：文件含 BOM 前 2 字节非 UTF-16 且非 UTF-8 合法序列 → 尝试 GB18030 解码。
- * Node 22 内置 TextDecoder 支持 gb18030。
- */
 export function readWithEncoding(filePath) {
   const buf = fs.readFileSync(filePath);
 
-  // UTF-8 BOM
   if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
     return buf.slice(3).toString('utf8');
   }
 
-  // UTF-16 LE BOM
   if (buf.length >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) {
     return buf.slice(2).toString('utf16le');
   }
 
-  // UTF-16 BE BOM
   if (buf.length >= 2 && buf[0] === 0xFE && buf[1] === 0xFF) {
-    // 交换字节序后按 UTF-16LE 解码
     const swapped = Buffer.alloc(buf.length - 2);
     for (let i = 2; i + 1 < buf.length; i += 2) {
       swapped[i - 2] = buf[i + 1];
@@ -149,36 +103,25 @@ export function readWithEncoding(filePath) {
     return swapped.toString('utf16le');
   }
 
-  // 无 BOM：尝试 UTF-8
   try {
     const text = buf.toString('utf8');
-    // 检查是否含替换字符（UTF-8 解码失败的标志）
     if (!text.includes('\uFFFD')) {
       return text;
     }
   } catch { /* fall through */ }
 
-  // 回退：尝试 GB18030（覆盖 GBK/GB2312）
   try {
     const decoder = new TextDecoder('gb18030');
     return decoder.decode(buf);
   } catch {
-    return buf.toString('utf8'); // 最终回退
+    return buf.toString('utf8');
   }
 }
 
-// ── ZIP 解析（OOXML 容器）────────────────────────────────────────
 
-/**
- * 最小 ZIP 解析器：读取中央目录，按文件名提取条目，inflate 解压。
- * 零依赖，仅用 node:zlib.inflateSync / inflateRawSync。
- * @param {Buffer} buf 完整 ZIP 文件内容
- * @returns {Map<string, Buffer>} 文件名 → 解压后内容
- */
 export function parseZip(buf) {
   const entries = new Map();
 
-  // 找 End of Central Directory (EOCD) 记录
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -186,15 +129,14 @@ export function parseZip(buf) {
       break;
     }
   }
-  if (eocdOffset < 0) return entries; // 不是有效 ZIP
+  if (eocdOffset < 0) return entries;
 
   const cdOffset = buf.readUInt32LE(eocdOffset + 16);
   const cdCount = buf.readUInt16LE(eocdOffset + 10);
 
-  // 遍历中央目录
   let ptr = cdOffset;
   for (let i = 0; i < cdCount; i++) {
-    if (buf.readUInt32LE(ptr) !== 0x02014b50) break; // 不是中央目录条目
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
 
     const compressionMethod = buf.readUInt16LE(ptr + 10);
     const compressedSize = buf.readUInt32LE(ptr + 20);
@@ -207,10 +149,8 @@ export function parseZip(buf) {
     const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
     ptr += 46 + nameLen + extraLen + commentLen;
 
-    // 跳过目录条目
     if (name.endsWith('/')) continue;
 
-    // 从 local file header 获取实际数据偏移
     if (buf.readUInt32LE(localOffset) !== 0x04034b50) continue;
     const lNameLen = buf.readUInt16LE(localOffset + 26);
     const lExtraLen = buf.readUInt16LE(localOffset + 28);
@@ -221,45 +161,35 @@ export function parseZip(buf) {
     try {
       let content;
       if (compressionMethod === 0) {
-        // 存储（未压缩）
         content = raw;
       } else if (compressionMethod === 8) {
-        // DEFLATE
         try {
           content = zlib.inflateRawSync(raw);
         } catch {
           content = zlib.inflateSync(raw);
         }
       } else {
-        continue; // 不支持的压缩方式
+        continue;
       }
       entries.set(name, content);
     } catch {
-      // 解压失败，跳过此条目
     }
   }
 
   return entries;
 }
 
-// ── XML 辅助解析 ─────────────────────────────────────────────────
 
-/** 简单 XML 文本提取：去标签，保留文本内容 */
 function xmlText(xml) {
-  // 去 XML 声明
   let text = xml.replace(/<\?xml[^?]*\?>\s*/g, '');
-  // 去注释
-  text = text.replace(/<!--[\s\S]*?-->/g, '');
-  // 提取标签间文本
+  text = text.replace(//g, '');
   text = text.replace(/<[^>]+>/g, ' ');
-  // 压缩空白
   text = text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
              .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
   text = text.replace(/\s+/g, ' ').trim();
   return text;
 }
 
-/** 提取指定标签内容 */
 function xmlTag(xml, tag) {
   const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'gi');
   const results = [];
@@ -270,7 +200,6 @@ function xmlTag(xml, tag) {
   return results;
 }
 
-/** 提取带属性的标签 */
 function xmlTagWithAttr(xml, tag, attrName) {
   const re = new RegExp(`<${tag}[^>]*${attrName}="([^"]*)"[^>]*>`, 'gi');
   const results = [];
@@ -281,14 +210,7 @@ function xmlTagWithAttr(xml, tag, attrName) {
   return results;
 }
 
-// ── DOCX 解析 ────────────────────────────────────────────────────
 
-/**
- * 解析 .docx（OOXML Word 文档）。
- * 提取：标题层级、段落、表格（行列）、图片引用。
- * @param {Buffer} buf
- * @returns {{ structure: string, content: string, images: string[], tableCount: number }}
- */
 function parseDocx(buf) {
   const zip = parseZip(buf);
   const docXml = zip.get('word/document.xml');
@@ -296,13 +218,11 @@ function parseDocx(buf) {
 
   const xml = docXml.toString('utf8');
 
-  // 提取段落（w:p 标签）
   const paragraphs = [];
   const pRe = /<w:p[ >][\s\S]*?<\/w:p>|<w:p\/>/g;
   let pm;
   while ((pm = pRe.exec(xml)) !== null) {
     const pXml = pm[0];
-    // 检测标题样式
     const styleMatch = pXml.match(/<w:pStyle[^>]*w:val="([^"]*)"/);
     const style = styleMatch ? styleMatch[1] : '';
     const text = extractDocxParagraphText(pXml);
@@ -312,17 +232,14 @@ function parseDocx(buf) {
     }
   }
 
-  // 提取表格
   const tableCount = (xml.match(/<w:tbl>/g) || []).length;
 
-  // 提取图片引用
   const images = [];
   const imgRelRe = /<w:drawing[\s\S]*?<wp:docPr[^>]*id="(\d+)"[^>]*name="([^"]*)"/g;
   let im;
   while ((im = imgRelRe.exec(xml)) !== null) {
     images.push(im[2] || `image_${im[1]}`);
   }
-  // 也查 rels
   const relsXml = zip.get('word/_rels/document.xml.rels');
   if (relsXml) {
     const relsText = relsXml.toString('utf8');
@@ -333,7 +250,6 @@ function parseDocx(buf) {
     }
   }
 
-  // 构建结构化输出
   const lines = [];
   let lastLevel = 0;
   for (const p of paragraphs) {
@@ -362,30 +278,17 @@ function headingLevel(style) {
     if (m[0] === 'Title' || m[0] === 'title') return 1;
     return Math.min(6, Number(m[1]) || 1);
   }
-  // 中文样式名
   if (/标题1|一级标题/.test(style)) return 1;
   if (/标题2|二级标题/.test(style)) return 2;
   if (/标题3|三级标题/.test(style)) return 3;
   return 0;
 }
 
-// ── XLSX 解析 ────────────────────────────────────────────────────
 
-/**
- * 解析 .xlsx（OOXML Excel 工作簿）。
- * 提取：工作表列表、指定工作表的单元格数据（带行号列号）、公式 vs 缓存值。
- * @param {Buffer} buf
- * @param {{ sheet?: string, range?: string, maxCells?: number }} [opts]
- * @returns {{ structure: string, sheets: string[], content: string, totalSheets: number, totalRows: number }}
- */
 export function parseXlsx(buf, opts = {}) {
   const zip = parseZip(buf);
   const maxCells = opts.maxCells || MAX_SHEET_CELLS;
 
-  // 读取 workbook.xml 获取工作表列表
-  // 逐个提取 <sheet ...> 元素，再独立解析 name/sheetId/r:id 属性，
-  // 不依赖属性顺序（exceljs 生成的 sheet 元素在 name 与 r:id 之间夹有 state 属性，
-  // 旧的固定顺序正则会漏掉这类工作表）。
   const wbXml = (zip.get('xl/workbook.xml') || Buffer.from('')).toString('utf8');
   const sheetNames = [];
   const sheetTagRe = /<sheet\s+([^>]*?)\/?>/g;
@@ -399,7 +302,6 @@ export function parseXlsx(buf, opts = {}) {
     sheetNames.push({ name: nameM[1], sheetId: idM ? idM[1] : '', rId: ridM[1] });
   }
 
-  // 读取 sharedStrings.xml
   const ssXml = (zip.get('xl/sharedStrings.xml') || Buffer.from('')).toString('utf8');
   const sharedStrings = [];
   const siRe = /<si>([\s\S]*?)<\/si>/g;
@@ -409,7 +311,6 @@ export function parseXlsx(buf, opts = {}) {
     sharedStrings.push(texts.map(t => t.replace(/<[^>]+>/g, '')).join(''));
   }
 
-  // 读取 rels 确定 sheet 文件映射
   const relsXml = (zip.get('xl/_rels/workbook.xml.rels') || Buffer.from('')).toString('utf8');
   const relMap = new Map();
   const relRe = /<Relationship[^>]*Id="(rId\d+)"[^>]*Target="([^"]*)"/g;
@@ -418,7 +319,6 @@ export function parseXlsx(buf, opts = {}) {
     relMap.set(rm2[1], rm2[2]);
   }
 
-  // 确定要读取的工作表
   let targetSheets;
   if (opts.sheet) {
     targetSheets = sheetNames.filter(s => s.name === opts.sheet);
@@ -447,7 +347,6 @@ export function parseXlsx(buf, opts = {}) {
 
     lines.push(`\n=== 工作表: ${sheet.name} ===`);
 
-    // 解析行
     const rowRe = /<row[^>]*r="(\d+)"[^>]*>([\s\S]*?)<\/row>/g;
     let rm3;
     const rows = [];
@@ -485,7 +384,6 @@ export function parseXlsx(buf, opts = {}) {
       }
     }
 
-    // 输出（带行号和列号）
     for (const row of rows) {
       if (cellsRead >= maxCells) {
         lines.push(`  …（已读 ${cellsRead} 单元格，超出上限）`);
@@ -496,7 +394,6 @@ export function parseXlsx(buf, opts = {}) {
     }
 
     if (targetSheets.length > 1 && lines.length < 10000) {
-      // 继续下一个 sheet
     }
   }
 
@@ -510,20 +407,11 @@ export function parseXlsx(buf, opts = {}) {
   };
 }
 
-// ── PPTX 解析 ────────────────────────────────────────────────────
 
-/**
- * 解析 .pptx（OOXML PowerPoint 演示文稿）。
- * 提取：幻灯片顺序、标题、正文、备注、图片引用。
- * @param {Buffer} buf
- * @param {{ slide?: number, maxSlides?: number }} [opts]
- * @returns {{ structure: string, totalSlides: number, content: string, images: string[] }}
- */
 function parsePptx(buf, opts = {}) {
   const zip = parseZip(buf);
   const maxSlides = opts.maxSlides || 50;
 
-  // 找所有幻灯片文件
   const slideFiles = [...zip.keys()]
     .filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k))
     .sort((a, b) => {
@@ -532,7 +420,6 @@ function parsePptx(buf, opts = {}) {
       return na - nb;
     });
 
-  // 找所有备注文件
   const notesFiles = [...zip.keys()]
     .filter(k => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(k))
     .sort((a, b) => {
@@ -541,7 +428,6 @@ function parsePptx(buf, opts = {}) {
       return na - nb;
     });
 
-  // 找图片
   const images = [...zip.keys()].filter(k => k.startsWith('ppt/media/'));
 
   const targetSlides = opts.slide
@@ -556,7 +442,6 @@ function parsePptx(buf, opts = {}) {
     const xml = zip.get(sf).toString('utf8');
     lines.push(`\n--- 幻灯片 ${slideNum} ---`);
 
-    // 提取文本框内容（p:txBody 或 a:txBody，取决于命名空间前缀）
     const txBodyRe = /<(?:p|a):txBody>([\s\S]*?)<\/(?:p|a):txBody>/g;
     let tm;
     while ((tm = txBodyRe.exec(xml)) !== null) {
@@ -566,9 +451,7 @@ function parsePptx(buf, opts = {}) {
       }
     }
 
-    // 备注
     if (notesFiles.length > 0) {
-      // 尝试匹配对应备注
       const notesFile = `ppt/notesSlides/notesSlide${slideNum}.xml`;
       if (zip.has(notesFile)) {
         const notesXml = zip.get(notesFile).toString('utf8');
@@ -592,42 +475,28 @@ function extractPptxText(txBodyXml) {
   }).join('\n');
 }
 
-// ── PDF 基础解析 ─────────────────────────────────────────────────
 
-/**
- * 基础 PDF 文本提取（原生文本型 PDF）。
- * 解析：页数、页面文本流、FlateDecode 流。
- * 扫描件（无文本层）→ 标记 BLOCKED。
- * 注意：这是轻量实现，不处理复杂 CID 字体映射。
- * @param {Buffer} buf
- * @param {{ page?: number, maxPages?: number }} [opts]
- * @returns {{ structure: string, totalPages: number, content: string, isScanned: boolean }}
- */
 function parsePdf(buf, opts = {}) {
   const maxPages = opts.maxPages || MAX_PDF_PAGES;
-  const text = buf.toString('latin1'); // PDF 是 8-bit
+  const text = buf.toString('latin1');
 
-  // 找所有 stream 对象
   const streams = [];
   const streamRe = /(\d+) (\d+) obj[\s\S]*?stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let sm;
   while ((sm = streamRe.exec(text)) !== null) {
     const streamData = sm[3];
-    // 检查 /FlateDecode 过滤器
     const objStart = text.lastIndexOf('obj', sm.index);
     const objText = text.slice(objStart, sm.index);
     const isFlate = objText.includes('/FlateDecode') || objText.includes('/Filter/FlateDecode');
     streams.push({ data: Buffer.from(streamData), isFlate, offset: sm.index });
   }
 
-  // 找页数
   const pagesMatch = text.match(/\/Count\s+(\d+)/g);
   let totalPages = 1;
   if (pagesMatch) {
     totalPages = Math.max(...pagesMatch.map(m => Number(m.match(/\d+/g)[0])));
   }
 
-  // 提取文本（简化：从 FlateDecode 流中提取）
   const lines = [];
   let extracted = 0;
   const targetPages = opts.page ? [opts.page] : Array.from({ length: Math.min(totalPages, maxPages) }, (_, i) => i + 1);
@@ -645,12 +514,10 @@ function parsePdf(buf, opts = {}) {
       continue;
     }
 
-    // 提取 BT...ET 块中的文本
     const ct = content.toString('latin1');
     const btRe = /BT([\s\S]*?)ET/g;
     let bm;
     while ((bm = btRe.exec(ct)) !== null) {
-      // 提取 Tj 和 TJ 操作符中的字符串
       const tjRe = /\(([^)]*)\)\s*Tj|\[(.*?)\]\s*TJ/g;
       let tjm;
       while ((tjm = tjRe.exec(bm[1])) !== null) {
@@ -665,7 +532,6 @@ function parsePdf(buf, opts = {}) {
     }
   }
 
-  // 判断是否扫描件（有页面但无文本）
   const isScanned = extracted === 0 && totalPages > 0;
 
   const structure = isScanned
@@ -676,20 +542,16 @@ function parsePdf(buf, opts = {}) {
 }
 
 function extractTjArray(arrStr) {
-  // TJ 数组: [(text1) num (text2) num ...]
   const parts = arrStr.match(/\(([^)]*)\)/g) || [];
   return parts.map(p => p.slice(1, -1)).join('');
 }
 
 function looksLikeTextStream(buf) {
-  // 检查是否包含 BT/ET 或 Tj/TJ 操作符
   const sample = buf.slice(0, 2000).toString('latin1');
   return sample.includes('BT') || sample.includes('Tj') || sample.includes('TJ');
 }
 
-// ── 文本类格式解析 ────────────────────────────────────────────────
 
-/** 解析 CSV */
 function parseCsv(text, opts = {}) {
   const lines = text.split('\n').filter(l => l.trim());
   if (lines.length === 0) return { structure: 'CSV | 空文件', content: '', totalRows: 0 };
@@ -763,14 +625,12 @@ function parseCsvLine(line, delim) {
   return cells;
 }
 
-/** 解析 YAML（简化：支持 key: value 和列表） */
 function parseYaml(text, opts = {}) {
   const lines = text.split('\n');
   const maxLines = opts.maxLines || 500;
   const display = lines.slice(0, maxLines);
   const totalLines = lines.length;
 
-  // 提取顶层 key
   const topKeys = [];
   for (const line of display) {
     const m = line.match(/^(\w[\w-]*):\s*(.*)/);
@@ -785,7 +645,6 @@ function parseYaml(text, opts = {}) {
   return { structure, content, totalRows: totalLines };
 }
 
-/** 解析 JSON */
 function parseJson(text, opts = {}) {
   try {
     const obj = JSON.parse(text);
@@ -798,12 +657,9 @@ function parseJson(text, opts = {}) {
   }
 }
 
-/** 解析 HTML（提取正文、标题、链接、表格） */
 function parseHtml(text, opts = {}) {
-  // 提取标题
   const title = (text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
 
-  // 提取 h1-h6
   const headings = [];
   const hRe = /<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi;
   let hm;
@@ -813,7 +669,6 @@ function parseHtml(text, opts = {}) {
     if (t) headings.push({ level, text: t });
   }
 
-  // 提取链接
   const links = [];
   const aRe = /<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
   let am;
@@ -825,7 +680,6 @@ function parseHtml(text, opts = {}) {
     }
   }
 
-  // 提取表格
   const tables = [];
   const tblRe = /<table[^>]*>([\s\S]*?)<\/table>/gi;
   let tm;
@@ -845,7 +699,6 @@ function parseHtml(text, opts = {}) {
     if (rows.length > 0) tables.push(rows);
   }
 
-  // 提取正文（去 script/style/nav/header/footer）
   let body = text
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -865,7 +718,6 @@ function parseHtml(text, opts = {}) {
   return { structure, content: body.slice(0, maxChars), totalRows: text.split('\n').length };
 }
 
-/** 解析 Markdown */
 function parseMarkdown(text, opts = {}) {
   const lines = text.split('\n');
   const headings = [];
@@ -915,19 +767,11 @@ function parseMarkdown(text, opts = {}) {
   return { structure, content, totalRows: lines.length };
 }
 
-// ── 统一入口 ─────────────────────────────────────────────────────
 
-/**
- * 统一文档读取入口。
- * @param {{path?: string, attachment_id?: string, session_id?: string, sheet?: string, page?: number, maxPages?: number, offset?: number, limit?: number}} args
- * @param {object} ctx
- * @returns {{content: string}}
- */
 export function readDocument(args, ctx) {
   let filePath = '';
   let source = '';
 
-  // 附件模式
   if (args.attachment_id && args.session_id) {
     const dataDir = ctx.dataDir;
     if (!dataDir) {
@@ -942,7 +786,6 @@ export function readDocument(args, ctx) {
     if (!fs.existsSync(eventsFile)) {
       return { content: '会话不存在或无事件日志。' };
     }
-    // 查找附件
     const lines = fs.readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean);
     let found = null;
     for (const ln of lines) {
@@ -964,7 +807,6 @@ export function readDocument(args, ctx) {
     filePath = path.join(sessDir, 'attachments', storedName);
     source = `附件: ${found.filename}`;
   } else if (args.path) {
-    // 工作区文件模式
     filePath = ctx.workspace.resolve(args.path);
     source = ctx.workspace.relative(filePath);
   } else {
@@ -1068,7 +910,6 @@ export function readDocument(args, ctx) {
         break;
       }
       case 'image': {
-        // 图片：返回元数据，视觉理解由模型 API 的 image_url 协议处理
         const mimeMap = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
         const ext = path.extname(filePath).toLowerCase();
         const mime = mimeMap[ext] || 'image/' + ext.slice(1);
@@ -1082,11 +923,10 @@ export function readDocument(args, ctx) {
       case 'source':
       case 'unknown':
       default: {
-        // 纯文本 / 源码 / 日志：编码感知读取
         const text = readWithEncoding(filePath);
         const allLines = text.split('\n');
         const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);
-        const startLine = Math.floor(offset / 80) + 1; // 粗估：每行约 80 字符
+        const startLine = Math.floor(offset / 80) + 1;
         const maxLines = Math.min(Math.ceil(limit / 50), 500);
         const start = Math.max(0, startLine - 1);
         const slice = allLines.slice(start, start + maxLines);
@@ -1109,7 +949,6 @@ export function readDocument(args, ctx) {
   return result;
 }
 
-// ── 注册 ─────────────────────────────────────────────────────────
 
 export function registerDocumentTools(registry) {
   registry.register({
