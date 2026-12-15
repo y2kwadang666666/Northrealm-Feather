@@ -1363,6 +1363,50 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // HTML 预览独立文档：iframe 通过 src 加载而非 srcdoc。
+    // 原因：宿主页 CSP（script-src 'self'）会被 srcdoc 文档继承，导致生成页面里的内联脚本、
+    // importmap 与 CDN 模块全部被拦截（Three.js/WebGL 画面无法运行）。该路由以独立响应头
+    // 提供“沙箱 + 可运行脚本”的预览 CSP：sandbox 指令强制不透明源（读不到宿主 API/localStorage），
+    // 文件读取仍走同一 workspace 守卫；不修改宿主页自身 CSP。
+    if (pathname === '/api/preview' && req.method === 'GET') {
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        json(res, 400, { error: 'path required' });
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext !== '.html' && ext !== '.htm') {
+        json(res, 415, { error: 'html preview only' });
+        return;
+      }
+      const guard = createWorkspaceGuard(WORKSPACE);
+      let abs;
+      try {
+        abs = guard.resolve(filePath);
+      } catch (e) {
+        json(res, 403, { error: e.message || 'path denied' });
+        return;
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        json(res, 404, { error: 'file not found' });
+        return;
+      }
+      const stat = fs.statSync(abs);
+      if (stat.size > 8 * 1024 * 1024) {
+        json(res, 413, { error: 'file too large' });
+        return;
+      }
+      const html = fs.readFileSync(abs, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups allow-modals; default-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http: blob: data:; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; connect-src 'self' https: http: data: blob:; worker-src 'self' blob: data:; object-src 'none'; base-uri 'self'",
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(html);
+      return;
+    }
+
     if (pathname === '/api/file' && req.method === 'GET') {
       const filePath = url.searchParams.get('path');
       if (!filePath) {

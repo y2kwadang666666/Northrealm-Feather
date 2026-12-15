@@ -1738,14 +1738,17 @@ function applyDocView() {
   if (docHtmlSource == null) return;
 
   if (docViewMode === 'preview') {
-    // 用 DOM 赋值 srcdoc，避免属性转义问题
+    // 通过同源 /api/preview 独立文档加载，避免 srcdoc 继承宿主 CSP（script-src 'self'）拦截
+    // 生成页面里的内联脚本/CDN 模块；响应头 sandbox 指令继续保证不透明源隔离。
     docContent.className = 'doc-content doc-iframe-mode';
     docContent.innerHTML = '';
     const frame = document.createElement('iframe');
     frame.className = 'doc-html-preview';
     frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals');
     frame.setAttribute('title', 'HTML 预览');
-    frame.srcdoc = docHtmlSource;
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    if (currentDocPath) frame.src = '/api/preview?path=' + encodeURIComponent(currentDocPath);
+    else frame.srcdoc = docHtmlSource;
     docContent.appendChild(frame);
   } else {
     docContent.className = 'doc-content markdown-body';
