@@ -5976,3 +5976,58 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
     生成 `live-check.html` 后，右侧自动渲染该 HTML、左栏活跃文件展开且计数为 1、报告中
     `.file-link[data-path="live-check.html"]` 可点击并保持右侧预览。
   - 界面/预览/异常/国际化/模型状态/双 Agent 定向回归 26/26 PASS。
+
+---
+
+## 44. 0.9.1 HTML 应用预览脚本执行修复（生成作品真实渲染）
+
+### 44.1 功能定义
+预览面板打开工作区 HTML 文件时，页面中的 `<script>`（含内联 `<script type="module">`、
+`importmap`）与外部 HTTPS 模块（如 Three.js CDN）必须真实执行，Three.js / WebGL 生成作品
+能在右侧预览中直接画出来；宿主页面自身 CSP 不放宽，预览文档继续以不透明源与宿主隔离。
+
+### 44.2 根因
+- 宿主 `gui/public/index.html` 的 CSP 为 `script-src 'self'`（无 `'unsafe-inline'`、无外部脚本源）。
+- 旧预览用 `iframe.srcdoc` 注入 HTML；srcdoc 文档继承宿主文档 CSP，导致生成页面中的内联脚本、
+  importmap 与 CDN 模块全部被拦截，只剩 `style-src 'unsafe-inline'` 允许的 CSS 背景和静态文字，
+  表现为预览空白或只有底色 + 标题。
+- 文件本身并无语法错误：直接双击打开 `index.html` 可用；用户 0.9 时期能画出的作品在当前
+  srcdoc + CSP 形态下无法进入右侧预览。
+
+### 44.3 涉及模块
+- `gui/server.mjs` — 新增 `GET /api/preview?path=...` HTML 预览独立文档路由与响应头 CSP
+- `gui/public/static/app.js` — `applyDocView()` HTML 预览改用 `/api/preview` iframe `src`
+  （保留 sandbox、referrerpolicy，无路径时回退 srcdoc）
+- `tests/integration.hotfix-preview.test.mjs`、`tests/integration.hotfix-dual-feedback.test.mjs`
+- 本节文档
+
+### 44.4 实现原理
+- 预览 iframe 保持 `sandbox="allow-scripts allow-forms allow-popups allow-modals"`（不含 allow-same-origin），
+  `src` 指向同源 `/api/preview?path=<workspace 相对路径>`；iframe 加载独立响应的 CSP，不再继承宿主 CSP。
+- 预览响应携带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals;
+  default-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http: blob: data:;
+  style-src ...; img-src ...; connect-src ...` 等；即使直接打开该 URL，`sandbox` 指令仍强制不透明源，
+  脚本读不到宿主同源 API/localStorage。
+- 路由只接受 `.html` / `.htm`，经既有 `createWorkspaceGuard(WORKSPACE)` 解析并校验是文件、
+  大小 ≤ 8MB，`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；非 HTML 415，
+  越界路径拒绝，不新增写操作。
+
+### 44.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/server.mjs`、`gui/public/static/app.js`、`tests/integration.hotfix-preview.test.mjs`、
+  `tests/integration.hotfix-dual-feedback.test.mjs`、`docs/FEATURES.md`
+- 接口：新增 `GET /api/preview?path=<html路径>`（返回 HTML 文档与预览 CSP 头）；其它接口不变
+- 修复的 Bug：应用右侧预览打开生成 HTML（Three.js/Canvas/内联脚本）只有底色与静态文字、画面不渲染
+- 风险预警：
+  - 页面引用的外部 CDN 模块/图片仍需要网络可达；离线时作品外部资源无法加载（与单文件外链一致）
+  - 相对子资源（如 ./style.css）仍不解析到工作区（与原单文件预览边界一致）
+  - 预览脚本运行在不透明源且受 sandbox 限制，不能访问宿主 localStorage/API；如需与宿主受控通信
+    需后续显式设计消息协议，不在本次放开 allow-same-origin
+- 测试证据：
+  - `tests/integration.hotfix-preview.test.mjs` 1/1 PASS：预览 iframe 的 `src=/api/preview?path=old.html`，
+    sandbox 含 allow-scripts 且无 allow-same-origin；页面内联脚本实际执行并 `postMessage('PREVIEW_SCRIPT_OK')`；
+    响应 CSP 头含 `sandbox allow-scripts`、`'unsafe-inline'`、`https:` 且无 allow-same-origin；
+    非 HTML 返回 415，越界路径不返回 200。
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：双 Agent 自动预览 `live-check.html` 走
+    `/api/preview?path=live-check.html` 并返回页面内容。
+  - 真实浏览器实测：把用户实际生成的 `index.html` 复制到隔离工作区，在应用右侧预览打开后正确渲染
+    `3D 粒子地球 — 拖拽旋转 / 滚轮缩放`（WebGL 粒子球、黑色背景），不再是只有底色的空白预览。
