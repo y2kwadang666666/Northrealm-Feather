@@ -21,9 +21,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { copyDir, dirStats } from './lib/fsx.mjs';
+
+/** 由 OS 分配本机空闲端口，避免固定随机区间与其它进程冲突。 */
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -344,33 +357,56 @@ await check('数据目录跟随程序而非 cwd', () => {
 //
 // 模型未配置/离线时 GUI 仍能启动（HTTP 服务起来，浏览器可打开）。
 // 这里用"启动 GUI 服务器 → 请求 / → 关闭"的方式真实验证，而非只看目录存在。
-await check('GUI 绿色启动（模型未配置 + 离线）', () => {
-  const port = 13999 + Math.floor(Math.random() * 100);
+await check('GUI 绿色启动（模型未配置 + 离线）', async () => {
+  const port = await getFreePort();
   const env = { ...cleanEnv, FEATHER_GUI_PORT: String(port) };
-  const child = spawn(nodeDst, [path.join(appDir, 'gui', 'server.mjs')], { env, stdio: 'pipe' });
+  const child = spawn(nodeDst, [path.join(appDir, 'gui', 'server.mjs')], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
   return new Promise((resolve, reject) => {
-    let stdout = '';
-    child.stdout.on('data', (d) => { stdout += d; });
+    let settled = false;
+    let poll = null;
+    const stopChild = () => new Promise((done) => {
+      if (child.exitCode !== null || child.signalCode !== null) return done();
+      const killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} done(); }, 2000);
+      child.once('exit', () => { clearTimeout(killTimer); done(); });
+      try { child.kill(); } catch { clearTimeout(killTimer); done(); }
+    });
+    const finish = async (err, detail) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (poll) clearInterval(poll);
+      await stopChild();
+      if (err) reject(err); else resolve(detail);
+    };
+    const outputTail = () => `${stderr || stdout}`.trim().slice(0, 300);
     const timer = setTimeout(() => {
-      try { child.kill(); } catch {}
-      reject(new Error('GUI 启动超时'));
+      finish(new Error(`GUI 启动超时${outputTail() ? ': ' + outputTail() : ''}`));
     }, 15000);
-    const poll = setInterval(() => {
-      if (!stdout.includes('Feather GUI:')) return;
-      clearInterval(poll);
-      fetch(`http://127.0.0.1:${port}/`)
-        .then((resp) => {
-          const status = resp.status;
-          return resp.text().then((body) => ({ status, body }));
-        })
-        .then(({ status, body }) => {
-          clearTimeout(timer);
-          try { child.kill(); } catch {}
-          if (status === 200 && body.includes('Feather')) resolve(`HTTP 200, ${body.length}B`);
-          else reject(new Error(`GUI 首页异常: status=${status}`));
-        })
-        .catch((e) => { clearTimeout(timer); try { child.kill(); } catch {}; reject(e); });
-    }, 500);
+    child.once('exit', (code, signal) => {
+      finish(new Error(`GUI 子进程提前退出 code=${code} signal=${signal}${outputTail() ? ': ' + outputTail() : ''}`));
+    });
+    child.once('error', (e) => {
+      finish(new Error(`GUI 子进程启动失败: ${e.message}`));
+    });
+    poll = setInterval(async () => {
+      if (settled || !stdout.includes('Feather GUI:')) return;
+      if (poll) { clearInterval(poll); poll = null; }
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/`);
+        const body = await resp.text();
+        if (resp.status === 200 && body.includes('Feather')) finish(null, `HTTP 200, ${body.length}B`);
+        else finish(new Error(`GUI 首页异常: status=${resp.status}`));
+      } catch (e) {
+        finish(e);
+      }
+    }, 200);
   });
 });
 
