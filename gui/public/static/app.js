@@ -1334,6 +1334,12 @@ function renderStatusPanel(s) {
  * 缺失一律 "—"，不推算不伪造（沿用详情面板同一约束）。
  */
 function renderStatusBar(s) {
+  // 双 Agent 运行中：当前会话 status 快照没有它的任务事件，保持 SSE 实时统计，
+  // 避免每秒轮询把底部数字清空；结束后 stopDualLive 再恢复普通快照。
+  if (dualLive && dualLive.viewEpoch === sessionViewEpoch) {
+    renderDualStatusBar();
+    return;
+  }
   const task = s.task;
   const ctx = s.context;
   const rt = s.runtime;
@@ -2169,6 +2175,8 @@ function renderLiveStatus() {
   if (liveState.toolName) parts.push(liveState.toolName);
   if (stale >= 3) parts.push(lang === 'zh' ? `距最后事件 ${stale}s` : `${stale}s since last event`);
   liveStatusEl.textContent = parts.join(' · ');
+  // 双 Agent 运行中由同一计时器刷新底部耗时（真实墙钟），避免 1s 轮询覆盖或数字静止。
+  if (dualLive && dualLive.viewEpoch === sessionViewEpoch) renderDualStatusBar();
 }
 
 function startLiveStatus(label) {
@@ -2201,6 +2209,251 @@ function stopLiveStatus() {
   if (liveStatusEl) liveStatusEl.remove();
   liveStatusEl = null;
   liveState = null;
+}
+
+// ── 双 Agent（最强AI / 自适应执行）实时反馈与底部统计 ──
+// 【做什么】dual-agent 在独立临时会话里执行，不写当前会话 events，因此普通
+// /api/sessions/:id/status 轮询看不到运行中数字；这里只用真实 SSE 事件驱动
+// 聊天区状态条与底部耗时/步骤/工具/请求数，不伪造 Token、预算或百分比。
+// 【与谁关联】gui/server.mjs /api/dual-agent 的 SSE 事件、runChampionTask、runAdaptiveTask、
+// renderStatusBar、startLiveStatus。
+const DUAL_ROLE_LABEL = {
+  developer: ['开发者', 'Developer'],
+  reviewer: ['审核者', 'Reviewer'],
+  single: ['模型', 'Model'],
+};
+let dualLive = null;
+
+function dualRoleText(role) {
+  const pair = DUAL_ROLE_LABEL[role];
+  if (!pair) return '';
+  return lang === 'zh' ? pair[0] : pair[1];
+}
+
+function startDualLive(goal = '') {
+  dualLive = {
+    startedAt: Date.now(),
+    viewEpoch: sessionViewEpoch,
+    goal: String(goal || ''),
+    step: 0,
+    requests: 0,
+    toolIds: new Set(),
+    toolResultIds: new Set(),
+    toolCalls: 0,
+    toolDone: 0,
+    toolFail: 0,
+    toolName: '',
+    role: '',
+    stage: '',
+    waiting: false,
+    lastRequestAt: '',
+    lastRespMs: null,
+  };
+  renderDualStatusBar();
+}
+
+function renderDualStatusBar() {
+  if (!dualLive) return;
+  if (dualLive.viewEpoch !== sessionViewEpoch) return;
+  const elapsed = Math.max(0, Date.now() - dualLive.startedAt);
+  const zh = lang === 'zh';
+  const showGroup = (id, show) => { const g = $(id); if (g) g.hidden = !show; };
+  setBarText('#sb-step', `${dualLive.step} ${t('stepUnit')}`);
+  setBarText('#sb-tool-calls',
+    `${zh ? '工具' : 'tools'} ${dualLive.toolDone}/${dualLive.toolCalls}`
+    + `${dualLive.toolFail ? ` · ${zh ? '失败' : 'fail'} ${dualLive.toolFail}` : ''}`
+    + ` · req ${dualLive.requests}`);
+  setBarText('#sb-dur', fmtMs(elapsed));
+  showGroup('#grp-kv', false);
+  showGroup('#grp-step', true);
+  showGroup('#grp-tool', true);
+  showGroup('#grp-dur', true);
+  showGroup('#grp-token', false);
+  refreshStatusLed({ state: 'RUNNING' });
+
+  // 状态详情浮层同源：双 Agent 运行期间也显示真实任务状态/步骤/工具/耗时/请求数，
+  // 不再停留在 “— / 暂无任务”；上下文与 Token 无实时测量值，保持 “—”，不推算。
+  const phaseLabel = liveState?.label || (zh ? '正在执行…' : 'Running…');
+  setStat('#st-task-state', dualLive.waiting ? 'WAITING' : 'RUNNING', dualLive.waiting ? 'warn' : '');
+  setStat('#st-step', dualLive.step);
+  setStat('#st-tool', dualLive.toolName || phaseLabel, 'mono');
+  setStat('#st-duration', fmtMs(elapsed));
+  setBar('#st-progress', null);
+  const waitingRow = $('#row-waiting');
+  if (waitingRow) {
+    waitingRow.hidden = !dualLive.waiting;
+    if (dualLive.waiting) {
+      setStat('#st-waiting', zh ? '模型服务恢复中…' : 'Model service recovering…', 'warn');
+    }
+  }
+  const goalEl = $('#st-goal');
+  if (goalEl) goalEl.textContent = dualLive.goal || DASH;
+  const upd = $('#panel-updated');
+  if (upd) upd.textContent = fmtAgo(new Date().toISOString());
+  setStat('#st-req', dualLive.lastRequestAt ? fmtAgo(dualLive.lastRequestAt) : null);
+  setStat('#st-resp', typeof dualLive.lastRespMs === 'number' ? fmtMs(dualLive.lastRespMs) : null);
+  setStat('#st-reqs', dualLive.requests);
+  setStat('#st-tokens', null);
+  setStat('#st-ttft', null);
+  setStat('#st-ctx-used', null);
+  setBar('#st-ctx-bar', null);
+  setStat('#st-ctx-budget', null);
+  setStat('#st-ctx-msgs', null);
+  setStat('#st-ctx-trim', null);
+}
+
+function stopDualLive(epoch = sessionViewEpoch) {
+  if (dualLive && dualLive.viewEpoch !== epoch) return;
+  dualLive = null;
+  if (epoch === sessionViewEpoch) refreshStatusPanel();
+}
+
+function toolResultIsFailure(d) {
+  if (d?.error) return true;
+  return String(d?.outcome || '').toUpperCase() !== 'COMPLETED';
+}
+
+function updateDualLive(ev, d) {
+  if (!dualLive || dualLive.viewEpoch !== sessionViewEpoch) return;
+  if (d && d.dualRole && DUAL_ROLE_LABEL[d.dualRole]) dualLive.role = d.dualRole;
+  switch (ev) {
+    case 'step.started':
+      if (typeof d?.step === 'number') dualLive.step = Math.max(dualLive.step, d.step);
+      dualLive.waiting = false;
+      break;
+    case 'model.request':
+      dualLive.requests += 1;
+      dualLive.lastRequestAt = new Date().toISOString();
+      dualLive.waiting = false;
+      break;
+    case 'model.done':
+      if (typeof d?.durationMs === 'number') dualLive.lastRespMs = d.durationMs;
+      break;
+    case 'task.waiting':
+      dualLive.waiting = true;
+      break;
+    case 'model.recovered':
+      dualLive.waiting = false;
+      break;
+    case 'tool.call':
+      dualLive.toolName = d?.name || '';
+      if (d?.id && !dualLive.toolIds.has(d.id)) {
+        dualLive.toolIds.add(d.id);
+        dualLive.toolCalls = dualLive.toolIds.size;
+      }
+      break;
+    case 'tool.result':
+      dualLive.toolName = '';
+      if (d?.id) {
+        if (!dualLive.toolIds.has(d.id)) {
+          dualLive.toolIds.add(d.id);
+          dualLive.toolCalls = dualLive.toolIds.size;
+        }
+        if (!dualLive.toolResultIds.has(d.id)) {
+          dualLive.toolResultIds.add(d.id);
+          if (toolResultIsFailure(d)) dualLive.toolFail += 1;
+          else dualLive.toolDone += 1;
+        }
+      }
+      break;
+    default:
+      break;
+  }
+  renderDualStatusBar();
+}
+
+function keepLiveStatusVisible() {
+  if (!liveStatusEl) return;
+  if (liveStatusEl.parentElement === chatMessages && chatMessages.lastElementChild !== liveStatusEl) {
+    chatMessages.appendChild(liveStatusEl);
+  }
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function dualProgressText(d, text) {
+  const role = dualRoleText(d?.dualRole) || dualRoleText(dualLive?.role);
+  return role ? `${role} · ${text}` : text;
+}
+
+/** 消费双 Agent SSE 事件：真实状态条文案 + 底部统计；纯展示，不改变业务结果。 */
+function applyDualLiveEvent(ev, d) {
+  updateDualLive(ev, d);
+  if (!dualLive || dualLive.viewEpoch !== sessionViewEpoch || !liveState) return;
+  const zh = lang === 'zh';
+  switch (ev) {
+    case 'step.started':
+      updateLiveStatus({
+        step: d?.step || liveState.step,
+        label: dualProgressText(d, zh ? '正在执行步骤…' : 'Starting step…'),
+      });
+      break;
+    case 'model.request':
+      updateLiveStatus({
+        step: d?.step || liveState.step,
+        label: dualProgressText(d, zh ? '等待模型响应…' : 'Waiting for model…'),
+      });
+      break;
+    case 'model.delta':
+      if (d?.type === 'reasoning' && d.delta) {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在思考…' : 'Thinking…'),
+          chars: (liveState.chars || 0) + d.delta.length,
+        });
+      } else if (d?.type === 'tool_delta') {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在生成工具参数…' : 'Generating tool arguments…'),
+          toolName: d.name || '',
+          chars: (liveState.chars || 0) + String(d.argsDelta || '').length,
+        });
+      }
+      break;
+    case 'delta':
+      if (d?.text) {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在生成内容…' : 'Writing response…'),
+          chars: (liveState.chars || 0) + d.text.length,
+        });
+      }
+      break;
+    case 'tool.call':
+      updateLiveStatus({
+        label: dualProgressText(d, zh ? '正在执行工具…' : 'Running tool…'),
+        toolName: d?.name || '',
+        step: d?.step || liveState.step,
+      });
+      break;
+    case 'tool.result':
+      updateLiveStatus({
+        label: dualProgressText(d, zh ? '工具执行完成…' : 'Tool finished…'),
+        toolName: d?.name || '',
+        step: d?.step || liveState.step,
+      });
+      break;
+    case 'task.waiting':
+      updateLiveStatus({ label: dualProgressText(d, zh ? '正在等待模型服务恢复…' : 'Waiting for model service…') });
+      break;
+    case 'model.recovered':
+      updateLiveStatus({ label: dualProgressText(d, zh ? '模型已恢复，继续执行…' : 'Model recovered, resuming…') });
+      break;
+    case 'dual-agent:findings':
+      updateLiveStatus({ label: zh ? '审核发现问题，进入整改…' : 'Findings reported, starting remediation…' });
+      break;
+    case 'dual-agent:remediation-takeover':
+      updateLiveStatus({ label: zh ? '审核者开始整改…' : 'Reviewer taking over remediation…' });
+      break;
+    case 'dual-agent:pass':
+      updateLiveStatus({ label: zh ? '审核通过，正在汇总报告…' : 'Review passed, building report…' });
+      break;
+    case 'dual-agent:recheck':
+      updateLiveStatus({ label: zh ? '正在复审整改结果…' : 'Rechecking remediation…' });
+      break;
+    case 'dual-agent:verdict-completion':
+      updateLiveStatus({ label: zh ? '正在补全审核结论…' : 'Completing review verdict…' });
+      break;
+    default:
+      break;
+  }
+  keepLiveStatusVisible();
 }
 
 let flashTimer = null;
@@ -3953,10 +4206,13 @@ async function submitChampVerdict(kind, opts) {
  * 与 runChampionTask 共用同一 /api/dual-agent 核心，只是不带 champion/账本参数。
  */
 async function runAdaptiveTask(message) {
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
   setTaskStatus(t('running'), 'running');
+  startDualLive(message);
+  startLiveStatus(lang === 'zh' ? '自适应执行 · 正在连接模型…' : 'Adaptive run · connecting to model…');
   currentAbort = new AbortController();
   renderAdaptiveDecision(null); // 清空上次决策徽标
   try {
@@ -3972,6 +4228,7 @@ async function runAdaptiveTask(message) {
       }),
       signal: currentAbort.signal,
     });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
     let buf = '', content = '', assistantDiv = null;
@@ -3990,6 +4247,8 @@ async function runAdaptiveTask(message) {
         const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
         let d = null;
         try { d = JSON.parse(dataStr); } catch { continue; }
+        if (viewAtStart !== sessionViewEpoch) continue;
+        applyDualLiveEvent(ev, d);
         if (ev === 'started') {
           renderAdaptiveDecision(d); // 显示本次自适应决策（单/双、模型、原因）
         } else if (ev === 'model.delta' || ev === 'delta') {
@@ -3999,30 +4258,53 @@ async function runAdaptiveTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) c.textContent = content;
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'error') {
           setTaskStatus('自适应执行错误：' + (d.message || ''), '');
         }
       }
     }
-    if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）'); }
+    if (viewAtStart === sessionViewEpoch && !assistantDiv) {
+      showEmptyState(false);
+      assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）');
+    }
   } catch (e) {
-    setTaskStatus('自适应执行失败：' + (e.message || e), '');
-    setTimeout(() => setTaskStatus('', ''), 3200);
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
+      setTaskStatus('自适应执行失败：' + (e.message || e), '');
+      setTimeout(() => setTaskStatus('', ''), 3200);
+    }
+  } finally {
+    if (viewAtStart === sessionViewEpoch) {
+      stopLiveStatus();
+      chatInput.focus();
+    }
+    stopDualLive(viewAtStart);
+    isRunning = false;
+    updateSendState();
+    btnStop.disabled = true;
+    currentAbort = null;
   }
 }
 
 /* ── 最强AI 任务执行（走 /api/dual-agent） ── */
 async function runChampionTask(message) {
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
   setTaskStatus(t('champRunning') || '最强AI 协作中：开发者 → 审核者 → 开发者', 'running');
+  // 发送后立刻给出可见反馈与底部实时统计，避免长推理期间界面看起来卡死。
+  startDualLive(message);
+  startLiveStatus(lang === 'zh' ? '最强AI · 正在准备竞赛…' : 'AI Champion · preparing…');
   currentAbort = new AbortController();
 
-  if (!champion.competitionId) await ensureCompetition();
-
   try {
+    if (!champion.competitionId) await ensureCompetition();
     const r = await fetch('/api/dual-agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4041,6 +4323,7 @@ async function runChampionTask(message) {
       }),
       signal: currentAbort.signal,
     });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
 
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
@@ -4064,8 +4347,18 @@ async function runChampionTask(message) {
         const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
         let d = null;
         try { d = JSON.parse(dataStr); } catch { continue; }
-
-        if (ev === 'champion') {
+        // 已切到其它会话：继续读完流让服务端任务收尾，但不写新会话界面。
+        if (viewAtStart !== sessionViewEpoch) continue;
+        applyDualLiveEvent(ev, d);
+        if (ev === 'started') {
+          const model = d.devModel ? ` ${d.devModel}` : '';
+          updateLiveStatus({
+            label: lang === 'zh'
+              ? `最强AI · 开发者${model} 正在开始…`
+              : `AI Champion · Developer${model} starting…`,
+          });
+          keepLiveStatusVisible();
+        } else if (ev === 'champion') {
           champion.initialStars = d.initialStars;
           champion.dev.stars = d.dev;
           champion.rev.stars = d.rev;
@@ -4076,6 +4369,11 @@ async function runChampionTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) { c.textContent = content; c.scrollTop = c.scrollHeight; }
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'delta') {
           if (d.text) {
@@ -4083,6 +4381,11 @@ async function runChampionTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) c.textContent = content;
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'final') {
           finalPayload = d;
@@ -4148,11 +4451,19 @@ async function runChampionTask(message) {
       await loadChampionState();
     }
   } catch (e) {
-    if (e.name !== 'AbortError') setTaskStatus(t('champ.failPrefix') + e.message, '');
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
+      setTaskStatus(t('champ.failPrefix') + e.message, '');
+    }
   } finally {
+    if (viewAtStart === sessionViewEpoch) {
+      stopLiveStatus();
+      chatInput.focus();
+    }
+    stopDualLive(viewAtStart);
     isRunning = false;
     updateSendState();
     btnStop.disabled = true;
+    currentAbort = null;
     setTaskStatus('', '');
   }
 }
