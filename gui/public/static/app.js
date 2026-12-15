@@ -725,6 +725,8 @@ async function loadConfig() {
       renderChampModels();
       renderChampionBar();
     }
+    // 配置保存/导入/切换后立即刷新连接状态，避免等到下一次 15s 轮询才亮灯。
+    updateModelStatus();
   } catch (e) {
     console.error('loadConfig:', e);
   }
@@ -1125,11 +1127,11 @@ function updateModelStatus() {
       }
       setConnState(connStatus, text, cls);
       setConnState(connStatusMain, text, cls);
-      const sbLed = $('#sb-led');
-      if (sbLed && !sbLed.classList.contains('ok') && !sbLed.classList.contains('warn')
-          && !sbLed.classList.contains('bad')) {
-        sbLed.className = 'sb-led ' + (cls === 'online' ? 'ok' : cls === 'warn' ? 'warn' : 'bad');
-      }
+      modelStateSnapshot = data;
+      refreshStatusLed(lastTaskForLed);
+      // 新建监测器刚启动时为 CHECKING，探测完成后状态会变；短间隔补查，避免 15s 内灯不亮。
+      if (updateModelStatus._retry) { clearTimeout(updateModelStatus._retry); updateModelStatus._retry = null; }
+      if (state === 'CHECKING') updateModelStatus._retry = setTimeout(updateModelStatus, 800);
  // 状态面板的模型区（连接 + Base URL）
       const stConn = $('#st-conn');
       if (stConn) {
@@ -1138,7 +1140,6 @@ function updateModelStatus() {
       }
       const stBase = $('#st-base');
       if (stBase) stBase.textContent = data.baseURL || t('dash');
-      modelStateSnapshot = data;
     })
     .catch(() => {
       setConnState(connStatus, t('offline'), 'offline');
@@ -1152,6 +1153,28 @@ function updateModelStatus() {
 }
 
 let modelStateSnapshot = null;
+let lastTaskForLed = null;
+
+/**
+ * 底部模型灯：任务运行态优先；无任务时反映真实模型连接状态（已连接=绿、不可用/未配置=红）。
+ * 必须由状态轮询与模型状态刷新共同调用，避免 1s 轮询把模型灯重置成无颜色。
+ */
+function refreshStatusLed(task = null) {
+  lastTaskForLed = task;
+  const led = $('#sb-led');
+  if (!led) return;
+  let cls = '';
+  if (task?.state === 'RUNNING') cls = 'ok';
+  else if (task?.state === 'WAITING') cls = 'warn';
+  else if (task?.state === 'FAILED' || task?.state === 'CANCELLED') cls = 'bad';
+  else {
+    const st = modelStateSnapshot?.state;
+    if (st === 'AVAILABLE') cls = 'ok';
+    else if (st === 'DEGRADED') cls = 'warn';
+    else if (st === 'UNAVAILABLE' || st === 'CONFIG_ERROR' || st === 'UNCONFIGURED') cls = 'bad';
+  }
+  led.className = 'sb-led' + (cls ? ' ' + cls : '');
+}
 
 // ══════════════════════════════════════════════════════════════════════
 // Status Panel
@@ -1348,14 +1371,8 @@ function renderStatusBar(s) {
   showGroup('#grp-dur', hasDur);
   showGroup('#grp-token', hasTok);
 
- // 状态灯：优先反映任务状态，无任务时由连接状态（setConnState）决定
-  const led = $('#sb-led');
-  if (led) {
-    led.className = 'sb-led';
-    if (task?.state === 'RUNNING') led.classList.add('ok');
-    else if (task?.state === 'WAITING') led.classList.add('warn');
-    else if (task?.state === 'FAILED' || task?.state === 'CANCELLED') led.classList.add('bad');
-  }
+ // 状态灯：优先反映任务状态，无任务时由模型连接状态决定
+  refreshStatusLed(task);
 }
 
 function startStatusPolling() {
