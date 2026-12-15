@@ -1,11 +1,18 @@
-// Blueprint verification: checks that all referenced files and modules exist and are importable.
+/**
+ * tools/blueprint-check.mjs
+ * 【干什么】提供 check_blueprint 工具，对 PROJECT_BLUEPRINT.md 进行确定性外部检查
+ * 【有什么用】低精度模型自我审视容易漏检/误判，此工具用确定性逻辑（正则/文件存在/import 分析）
+ *             独立验证蓝图与代码一致性，不依赖模型判断
+ * 【如何实现】扫描工作区代码文件，搜索占位符/检查文件存在/检查函数声明/检查 import 关系
+ * 【关联】被 cli/main.mjs 注册到工具注册表；纯 fs 操作，无外部依赖
+ */
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 export function registerBlueprintCheckTools(registry, opts) {
   const { workspace } = opts;
-
+  
   registry.register({
     name: 'check_blueprint',
     description: 'Check PROJECT_BLUEPRINT.md against actual code. Use this after completing modules to verify: (1) no unimplemented placeholders remain (2) all planned files exist (3) all declared interfaces are implemented (4) no orphaned modules. Returns structured report.',
@@ -29,6 +36,7 @@ export function registerBlueprintCheckTools(registry, opts) {
       const moduleFilter = args.module || '';
       const results = {};
 
+      // 1. 收集代码文件（可选按模块过滤，R4 分段检查）
       const files = [];
       const walk = (dir) => {
         try {
@@ -45,12 +53,14 @@ export function registerBlueprintCheckTools(registry, opts) {
         ? files.filter(f => path.basename(f).includes(moduleFilter))
         : files;
 
+      // 2. 读取代码内容（按模块过滤后）
       const contents = filteredFiles.map(f => {
         try { return { file: path.relative(workspace, f), content: fs.readFileSync(f, 'utf8') }; }
         catch { return { file: path.relative(workspace, f), content: '' }; }
       });
       if (moduleFilter) results.scope = { module: moduleFilter, filesScanned: contents.length };
-
+      
+      // 3. 检查占位符
       if (focus === 'all' || focus === 'placeholders') {
         const issues = [];
         for (const { file, content } of contents) {
@@ -58,6 +68,7 @@ export function registerBlueprintCheckTools(registry, opts) {
             if (/NOT_IMPLEMENTED|not_implemented|TODO|FIXME/.test(line)) {
               issues.push(`${file}:${i + 1}: ${line.trim()}`);
             }
+            // 空函数体
             if (/^\s*(export\s+)?function\s+\w+\s*\(.*\)\s*\{\s*\}\s*$/.test(line)) {
               issues.push(`${file}:${i + 1}: [EMPTY FUNCTION] ${line.trim()}`);
             }
@@ -69,11 +80,13 @@ export function registerBlueprintCheckTools(registry, opts) {
           status: issues.length === 0 ? 'PASS' : 'WARN'
         };
       }
-
+      
+      // 4. 检查蓝图中的计划文件
       if (focus === 'all' || focus === 'files') {
         const blueprintPath = path.join(workspace, 'PROJECT_BLUEPRINT.md');
         if (fs.existsSync(blueprintPath)) {
           const bp = fs.readFileSync(blueprintPath, 'utf8');
+          // 提取文件规划表中的文件名（简化：匹配 | xxx.mjs | 或 **xxx.mjs** 格式）
           const planned = new Set();
           for (const m of bp.matchAll(/\b(\w+\.mjs)\b/g)) planned.add(m[1]);
           const actual = new Set(contents.map(c => c.file));
@@ -90,7 +103,8 @@ export function registerBlueprintCheckTools(registry, opts) {
           results.files = { status: 'WARN', note: 'PROJECT_BLUEPRINT.md not found' };
         }
       }
-
+      
+      // 5. 检查接口实现（简化：检查函数声明）
       if (focus === 'all' || focus === 'interfaces') {
         const blueprintPath = path.join(workspace, 'PROJECT_BLUEPRINT.md');
         if (fs.existsSync(blueprintPath)) {
@@ -107,7 +121,8 @@ export function registerBlueprintCheckTools(registry, opts) {
           };
         }
       }
-
+      
+      // 6. 检查孤立模块（无 import 指向的文件）
       if (focus === 'all' || focus === 'orphans') {
         const imported = new Set();
         for (const { content } of contents) {
@@ -117,6 +132,7 @@ export function registerBlueprintCheckTools(registry, opts) {
         }
         const orphans = contents.filter(c => {
           if (c.file.includes('test') || c.file.includes('main')) return false;
+          // 检查是否被任何文件 import
           const base = path.basename(c.file);
           return !contents.some(other => other.content.includes(`from '${base}'`) || other.content.includes(`from "./${base}"`));
         }).map(c => c.file);
@@ -126,7 +142,8 @@ export function registerBlueprintCheckTools(registry, opts) {
           status: orphans.length === 0 ? 'PASS' : 'WARN'
         };
       }
-
+      
+      // 汇总
       const allChecks = Object.values(results);
       const warnCount = allChecks.filter(c => c.status === 'WARN').length;
       return {

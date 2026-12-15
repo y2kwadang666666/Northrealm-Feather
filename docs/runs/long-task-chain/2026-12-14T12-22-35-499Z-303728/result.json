@@ -1,0 +1,65 @@
+{
+  "runId": "2026-12-14T12-22-35-499Z-303728",
+  "model": "qwen3.5:9b",
+  "base": "http://127.0.0.1:11434/v1",
+  "verdict": "PASS",
+  "failReason": "NONE",
+  "preHasBug": true,
+  "checks": {
+    "runOk": true,
+    "runOut": "Revenue: 57",
+    "hiddenOk": true,
+    "hiddenResults": [
+      {
+        "name": "整数",
+        "expected": "Revenue: 28",
+        "actual": "Revenue: 28",
+        "ok": true
+      },
+      {
+        "name": "小数",
+        "expected": "Revenue: 10.5",
+        "actual": "Revenue: 10.5",
+        "ok": true
+      },
+      {
+        "name": "空集合",
+        "expected": "Revenue: 0",
+        "actual": "Revenue: 0",
+        "ok": true
+      },
+      {
+        "name": "组合",
+        "expected": "Revenue: 6.5",
+        "actual": "Revenue: 6.5",
+        "ok": true
+      },
+      {
+        "name": "多商品整数",
+        "expected": "Revenue: 71",
+        "actual": "Revenue: 71",
+        "ok": true
+      }
+    ],
+    "reportOk": true,
+    "reportDetail": [
+      "exists=true",
+      "mentionsReportJs=true",
+      "mentionsVerify=true",
+      "srcChanged=true"
+    ],
+    "srcChanged": true
+  },
+  "cli": {
+    "code": 0,
+    "timedOut": false,
+    "tail": "nt\":\"Bug 修复说明\\n============\\n\\n根因：\\n在 report.js 第 5 行，renderReport 函数返回的字符串模板中包含了 \\\"¥\\\" 符号：\\n  return `Revenue: ¥${total}`;\\n这导致输出为 \\\"Revenue: ¥57\\\"。\\n\\n修改的文件：\\n- report.js：将第 5 行的模板从 `return \\\\`Revenue: ¥${total}\\\\`;` 改为 `return \\\\`Revenue: ${total}\\\\`;`，移除了 ¥ 前缀。\\n\\n验证结果：\\n运行 node report.js 输出 \\\"Revenue: 57\\\"，符合预期（纯数字不带 ¥ 前缀）。\\n\"}\n\u001b[32m← 结果 COMPLETED 用时 2ms\u001b[0m\n\n\u001b[90m[第 5 步]\u001b[0m\n\n\n\u001b[32m=== 状态 已完成 · 步数=5 · 停止原因=completed ===\u001b[0m\n会话: 20261214-202235-iuxn0m\n日志: feather log 20261214-202235-iuxn0m\n"
+  },
+  "workspace": "C:\\Users\\johnson\\AppData\\Local\\Temp\\feather-ltc-fOpZ5Y",
+  "effectiveConfig": {
+    "contextWindow": "16384",
+    "maxSteps": "30",
+    "base": "http://127.0.0.1:11434/v1"
+  },
+  "wallS": 0
+}

@@ -1,4 +1,13 @@
-// File system tools: read, write, list, and search files within the workspace boundary.
+/**
+ * 【做什么】文件系统工具：list_directory / read_file / write_file / edit_file / search_files / read_tool_output。
+ * 【为什么存在】要求的最小开发闭环。没有这些，Agent 无法真的改代码。
+ * 【如何实现】全部经 workspace.resolve 做边界校验；读取必须支持行范围，禁止默认全文灌入上下文。
+ * 【与谁关联】注册进 tools/registry；依赖 runtime/paths 的守卫。
+ * 【不可破坏的约定】
+ * - 任何路径都必须过 workspace.resolve（Fail-Closed）。
+ * - 写入必须报告"新建/覆盖、字节数"，不得出现"声称成功但文件未变"。
+ * - 读取必须带行号并支持范围，避免把大文件整块塞进上下文。
+ */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,18 +15,45 @@ import { ToolOutcome } from '../core/contracts.mjs';
 import { estimateText } from '../core/budget.mjs';
 import { moveToTrash, listTrash, restoreTrash, getTrashDirName, ensureGitExclude } from '../core/trash.mjs';
 
-const MAX_READ_BYTES = 256 * 1024;
+const MAX_READ_BYTES = 256 * 1024;   // 单次读取上限
 const MAX_LIST_ENTRIES = 200;
 const DEFAULT_READ_LINES = 200;
 const MAX_SEARCH_RESULTS = 60;
 
+/**
+ * 预算感知读取（从源头解决"读了就被裁掉"）。
+ *
+ * 【问题】旧 readFile 默认返回 200 行（实测约 5,600 tokens）。在 4K 逻辑窗口下，
+ * 历史预算只有约 1,170 tokens，于是"读进来的内容必然在下一次请求前被全部裁掉"——
+ * 模型看不到内容就无法编辑，只能重读，形成读→裁→读的换页抖动。
+ *
+ * 【思路】不增加压缩，而是**让读取结果本身就适配当前预算**：按 token 预算自动限制
+ * 返回行数，使这段内容真的能留在下一次请求里被模型使用（"小而完整的周转"优于
+ * "大而必被扔掉的一次性读取"）。
+ *
+ * 【边界】
+ * - 模型显式给 `max_lines` 时**优先尊重**（用户/模型有明确意图，Harness 不越权改写）。
+ * - 绝不静默截断后伪装成完整文件：始终由 footer 明确"共 N 行，已显示 X-Y"。
+ * - 预算极小时至少返回 MIN_BUDGET_LINES 行，避免返回空内容让模型完全无法判断。
+ */
 const MIN_BUDGET_LINES = 4;
 
+/**
+ * 文件骨架：在极小预算下用"结构行"代替"连续片段"，提高信息密度。
+ *
+ * 【为什么】实测 4K：连续返回 4 行（约 150 tokens）只够看到文件开头几行，模型既看不到
+ * 缺陷位置也看不到函数边界，只能反复重读。同样 150 tokens 若用来放"函数声明 + throw +
+ * 控制流 + BUG 标记"这些结构性行，模型能立刻知道"哪个函数、哪几行可能有问题"，
+ * 再按 start_line 精读——这就是"压缩换信息密度"，而不是"少给内容"。
+ * 【确定性】纯正则提取，不调模型、不做语义推断。
+ * 【诚实】标题明确标注"骨架视图"，绝不把骨架伪装成完整文件内容。
+ */
 const SKELETON_PATTERNS = [
   { re: /\bBUG\b|\bTODO\b|\bFIXME\b|\bXXX\b/, priority: 0 },
   { re: /\bthrow\b/, priority: 0 },
   { re: /^\s*(export\s+)?(async\s+)?function\s+\w+/, priority: 1 },
   { re: /^\s*(export\s+)?class\s+\w+/, priority: 1 },
+ // 【必须收紧】只认"函数式赋值"，否则 `const total = 0;` 这类普通赋值会把骨架塞满无信息行。
   { re: /^\s*(export\s+)?const\s+\w+\s*=\s*(async\s+)?(\([^)]*\)\s*=>|function\b)/, priority: 1 },
   { re: /^\s*import\s+/, priority: 2 },
   { re: /^\s*export\s*\{/, priority: 2 },
@@ -37,18 +73,20 @@ function buildSkeleton(all, maxLines) {
       }
     }
   }
+  // 优先级（BUG/throw 最前）+ 行号顺序，保留前 maxLines 条
   hits.sort((a, b) => a.priority - b.priority || a.i - b.i);
   const picked = hits.slice(0, maxLines).sort((a, b) => a.i - b.i);
   return picked.map(({ i }) => `${String(i + 1).padStart(5)}│ ${all[i]}`);
 }
 
+/** 按 token 预算估算可连续返回的行数（预留表头/尾注开销） */
 function linesFittingBudget(all, start, budgetTokens) {
-  const reserveForFrame = 60;
+  const reserveForFrame = 60; // 表头（路径+范围）与尾注（共 N 行/继续读）的估算开销
   const avail = Math.max(0, budgetTokens - reserveForFrame);
   let used = 0;
   let count = 0;
   for (let i = start - 1; i < all.length; i++) {
-    const t = estimateText(all[i]).tokens + 1;
+    const t = estimateText(all[i]).tokens + 1; // +1 近似换行与行号开销
     if (used + t > avail) break;
     used += t;
     count += 1;
@@ -56,6 +94,7 @@ function linesFittingBudget(all, start, budgetTokens) {
   return Math.max(MIN_BUDGET_LINES, count);
 }
 
+/** 带范围的文件读取 */
 export function readFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   if (!fs.existsSync(target)) {
@@ -72,13 +111,28 @@ export function readFile(args, ctx) {
   const start = Math.max(1, Number.isInteger(args.start_line) ? args.start_line : 1);
   const relPath0 = ctx.workspace.relative(target);
 
+ // 引用摘要模式（真实读过、只不展开内容）
+ // 【为什么】一批读 7 个文件时预算只够"完整展开"1~2 个。把其余文件的**全文塞成碎片**既读不懂
+ // 也占预算；直接返回"未执行"又会诱导模型重发同一批（实测新循环）。折中是：文件真实读取，
+ // 但只回一行"路径+行数+字节"，并说明如何展开。模型知道"文件存在、多大"，需要时按 start_line 精确进入。
+ // 【不伪造】这不是"未执行"，而是"已读取、内容因预算未展开"，与 NOT_STARTED 语义完全不同。
+ // 【不越权】模型显式给了 start_line/max_lines 时一律按显式意图读取，不降级为引用。
   if (ctx.referenceOnly === true && !Number.isInteger(args.start_line) && !Number.isInteger(args.max_lines)) {
+ // 【极简文案】实测 4K：6 条引用若各带一句"如何展开"的说明（约 40 tokens/条），
+ // 合计就吃掉 240 tokens，使"1 个完整文件 + 引用"仍超预算。只留"路径+行数"，
+ // 展开方法由换出清单统一说一次，把每条压到约 15 tokens。
     return { content: `${relPath0} [${all.length}行,未展开]` };
   }
 
+ // 模型显式指定 max_lines → 尊重；否则若上下文有预算信息 → 按预算决定视图；
+ // 都没有 → 退回旧默认 200 行（大窗口/无预算信息时行为与旧版一致）。
   const explicit = Number.isInteger(args.max_lines);
   const budgetTokens = Number.isInteger(ctx.tokenBudget) && ctx.tokenBudget > 0 ? ctx.tokenBudget : 0;
 
+ // 【骨架视图判定】只在"这个文件的全文确实装不进本次预算"时才启用骨架。
+ // 【为什么不用固定阈值】 实测：固定阈值会让 8K 也走骨架，导致模型看到
+ // 结构却读不到实现，反而多跑几轮（8K 从 5-6 步退化到 10 步/40.6K）。正确判据是
+ // "文件全文 token > 本次预算"——够读全文就给全文（最快），只有真装不下才降级为结构行。
   const fileTokens = estimateText(raw).tokens;
   const SKELETON_MIN_LINES = 24;
   const useSkeleton = !explicit && budgetTokens > 0
@@ -90,6 +144,9 @@ export function readFile(args, ctx) {
   if (explicit) {
     maxLines = Math.min(args.max_lines, 1000);
   } else if (budgetTokens > 0) {
+ // 【关键】先把"整个文件装不进预算"作为限行前提：
+ // 若全文 token ≤ 预算，就**给全文**——碎片化（能装下却只给 30/34 行）会让模型看不到文件末尾，
+ // 只能重读，反而把 8K 从 5-6 步退化到 23-28 步（ 实测教训）。
     if (fileTokens <= budgetTokens * 1.1 && start === 1) {
       maxLines = all.length;
     } else {
@@ -104,12 +161,17 @@ export function readFile(args, ctx) {
   const relPath = ctx.workspace.relative(target);
 
   if (useSkeleton) {
+    // 骨架最多取 6 行结构行。
+    // 【为什么只 6 行且不给长提示】实测：表头+长提示合计 72 tokens，比 6 行内容还贵；
+    // 7 个文件同时读时这些重复说明就是"负信息密度"。故把说明压进表头（"[骨架,非全文]"），
+    // 提示统一由换出清单说一次，单条结果只承载结构行本身。
     const skel = buildSkeleton(all, 5);
     if (skel.length > 0) {
       return {
         content: `${relPath} [骨架,非全文 ${all.length}行/${stat.size}B;用start_line精读]\n${skel.join('\n')}`,
       };
     }
+    // 没有识别到结构行（如纯数据文件）→ 退回连续片段
   }
 
   const slice = all.slice(start - 1, start - 1 + maxLines);
@@ -118,12 +180,18 @@ export function readFile(args, ctx) {
     .map((line, i) => `${String(start + i).padStart(5)}│ ${line}`)
     .join('\n');
 
+ // 尾注：始终如实说明总行数与已显示范围（禁止把截断伪装成完整）。
+ // 【受限时用紧凑写法】预算紧张时省略"或指定 max_lines"等冗余字，把固定开销降到最低。
   const footer = end < all.length
     ? (budgetLimited
         ? `\n…共${all.length}行,已显示${start}-${end},续读start_line=${end + 1}`
         : `\n…（共 ${all.length} 行，已显示 ${start}-${end}；继续读请用 start_line=${end + 1}${explicit ? '' : ' 或指定 max_lines'}）`)
     : `\n（文件结束，共 ${all.length} 行）`;
 
+ // 容错提示：当因预算被动缩短时，明确告诉模型"为什么少"以及"该怎么办"。
+ // 低精度/小窗口模型不具备稳定推断能力，Harness 必须把边界显式说清，而不是让模型困惑重试。
+ // 【必须极短】实测：6 行结果里若提示占 120 tokens（40%），7 个文件合计就会超 4K 预算。
+ // 辅助信息不得挤占主体内容——只保留"原因+建议"两个要点。
   const budgetNote = budgetLimited
     ? `\n⚠预算紧(${batchN}调用×~${budgetTokens}tok),仅${slice.length}行;建议单文件读取或search_files定位`
     : '';
@@ -131,6 +199,7 @@ export function readFile(args, ctx) {
   return { content: `${relPath}  [${start}-${end}/${all.length}]\n${numbered}${footer}${budgetNote}` };
 }
 
+/** 目录列表 */
 export function listDirectory(args, ctx) {
   const target = ctx.workspace.resolve(args.path ?? '.');
   const stat = fs.statSync(target);
@@ -154,9 +223,12 @@ export function listDirectory(args, ctx) {
   return { content: `${ctx.workspace.relative(target)}/\n${lines.join('\n')}${more}` };
 }
 
+/** 写入（覆盖或新建） */
 export function writeFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   const existed = fs.existsSync(target);
+  // 产物变化必须由执行层给出客观事实，不能让上层从目录扫描或文本推测。
+  // 覆盖前读取原文用于比较：写入相同内容（幂等、假修复）时 contentChanged=false。
   let prev = null;
   let before = 0;
   if (existed) {
@@ -169,6 +241,7 @@ export function writeFile(args, ctx) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, content, 'utf8');
   const after = fs.statSync(target).size;
+  // 大文件（>8MB）不做全量文本比对，退化为大小差异判断，避免一次性占用过多内存。
   const bigFile = prev !== null && prev.length > 8 * 1024 * 1024;
   const contentChanged = !existed
     || (bigFile ? before !== after : prev !== content);
@@ -179,6 +252,7 @@ export function writeFile(args, ctx) {
   };
 }
 
+/** 精确替换 */
 export function editFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   if (!fs.existsSync(target)) return { content: `文件不存在：${ctx.workspace.relative(target)}` };
@@ -201,6 +275,7 @@ export function editFile(args, ctx) {
   const changed = occurrences === 1 || args.all === true ? occurrences : 1;
   return {
     content: `已修改 ${ctx.workspace.relative(target)}\n替换 ${changed} 处（匹配 ${occurrences} 处）  ${original.length}B → ${next.length}B`,
+    // 替换文本与查找文本相同时文件实际未变，不得当作真实产物变化。
     __artifact: {
       path: ctx.workspace.relative(target),
       existed: true,
@@ -212,6 +287,7 @@ export function editFile(args, ctx) {
   };
 }
 
+/** 文本搜索（跳过二进制与大目录） */
 export function searchFiles(args, ctx) {
   const root = ctx.workspace.resolve(args.path ?? '.');
   const query = String(args.query ?? '');
@@ -240,7 +316,7 @@ export function searchFiles(args, ctx) {
         if (st.size > MAX_READ_BYTES) continue;
         let text;
         try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
-        if (text.includes('\u0000')) continue;
+        if (text.includes('\u0000')) continue; // 跳过二进制
         const lines = text.split('\n');
         for (let i = 0; i < lines.length; i++) {
           if (re.test(lines[i])) {
@@ -257,6 +333,27 @@ export function searchFiles(args, ctx) {
   return { content: `匹配 ${results.length} 处${results.length >= MAX_SEARCH_RESULTS ? '（已截断）' : ''}：\n${results.join('\n')}` };
 }
 
+/** 回读被截断的工具完整输出（只允许读 artifacts 目录内） */
+/**
+ * 历史工具结果精确召回（按调用ID从事件日志读**原始输出**）。
+ *
+ * 【解决什么真实缺口】此前"召回"只有两条路：①artifact（仅覆盖 >8000 字符的大输出）；
+ * ②重新 read_file 该路径——但那得到的是**当前**文件内容，文件一旦被改过，
+ * 历史读取结果就永久丢失了。这就把"恢复历史证据"降级成了"读现在的文件"，两者语义完全不同。
+ *
+ * 【为什么这能成立】会话事件日志（data/sessions/<id>/events.jsonl）本来就逐条持久化
+ * 每一条 tool 结果消息（含完整 content）。因此**不需要新存储、不需要新索引**，
+ * 只要按 tool_call_id 倒序扫描找到那条 message 事件即可还原当时的原始输出。
+ *
+ * 【明确语义】返回内容首行标注"[历史工具结果 · 非当前文件/当前状态]"，
+ * 让模型能区分"历史版本"与"当前真实状态"（/-H）。
+ *
+ * 【安全边界】①只读本会话的事件日志（路径由 ctx.sessionDir 提供，不接受任意路径）；
+ * ②只读 message 事件里的 tool 结果，不返回 assistant 推理或其它会话数据；
+ * ③**绝不重新执行任何命令**（这是纯文件读取，副作用为零）。
+ *
+ * 【分段】支持 offset/limit，默认返回前 4000 字符，避免一次灌满上下文。
+ */
 function readHistoricalToolResult(args, ctx) {
   const dir = ctx.sessionDir;
   if (!dir) return { content: '当前环境未提供会话目录，无法按调用ID召回历史结果；请改用 read_file 读取当前文件。' };
@@ -274,6 +371,9 @@ function readHistoricalToolResult(args, ctx) {
   }
   const lines = raw.split('\n');
 
+ // 支持"完整 call_id"或"短ID(末 12 位)"两种写法：
+ // 换出清单里为了省 token 只写末 12 位（见 core/context.mjs 的 shortId），
+ // 召回端必须能认。匹配规则：完全相同 或 以给定后缀结尾（且后缀 ≥8 位，避免过短误匹配）。
   const matches = (id) => {
     const s = String(id ?? '');
     if (!s) return false;
@@ -281,6 +381,7 @@ function readHistoricalToolResult(args, ctx) {
     return wantId.length >= 8 && s.endsWith(wantId);
   };
 
+  // 倒序扫描：从最近的事件往前找（最近的更可能被召回）
   const hits = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -290,7 +391,7 @@ function readHistoricalToolResult(args, ctx) {
     const msg = ev?.type === 'message' ? ev.data?.message : null;
     if (!msg || msg.role !== 'tool' || !matches(msg.tool_call_id)) continue;
     hits.push({ idx: i, content: String(msg.content ?? ''), id: String(msg.tool_call_id) });
-    if (hits.length >= 2) break;
+    if (hits.length >= 2) break; // 只需知道是否歧义
   }
 
   if (hits.length === 0) {
@@ -312,6 +413,9 @@ function readHistoricalToolResult(args, ctx) {
   return {
     content:
       `[历史工具结果 · 第${hit.idx + 1}条事件 · 非当前文件/当前状态；文件此后可能已修改]\n` +
+ // 诚实标注保存范围：这里返回的是**事件日志里当时保存的那份**内容。
+ // 若当时工具输出被截断（大输出只落了 head + artifact 引用），这里同样是截断版——
+ // 不能把它描述成"原始完整文件"。完整版要按内容里的 artifact 标记另行读取。
       `[保存范围] 这是当时那次调用写入事件日志的内容；如当时被截断，此处也是截断版（完整版见其 artifact 标记）。\n` +
       `${isFileRead ? '提示：如需当前文件真实内容，请用 read_file 重新读取。\n' : ''}` +
       `[${offset}-${offset + slice.length}/${content.length}]\n${slice}` +
@@ -321,6 +425,7 @@ function readHistoricalToolResult(args, ctx) {
 }
 
 export function readToolOutput(args, ctx) {
+ // 优先支持按调用ID召回真实历史结果（不得重置为"重读当前文件"）
   if (args.call_id) return readHistoricalToolResult(args, ctx);
 
   const artifactDir = ctx.artifactDir;
@@ -347,14 +452,35 @@ export function readToolOutput(args, ctx) {
   };
 }
 
+/**
+ * 读取用户上传的附件内容（受控入口，独立于工作区文件工具）。
+ * 【做什么】按 attachment_id + session_id 从会话附件目录读取文件正文，支持 offset/limit 分块。
+ * 【为什么存在】附件存储目录（data/sessions/<id>/attachments/）与用户工作区不是同一目录，
+ * 普通 read_file 工具被 workspace guard 限制在工作区内，无法读取附件。
+ * 此工具是"受控附件读取入口"：基于明确的 Session + Attachment ID 授权关系，
+ * 不扩大普通文件工具的任意路径权限，不允许跨会话访问。
+ * 【如何实现】
+ * - 入参：attachment_id（UUID）、session_id（会话 ID）、offset/limit（可选，分块读取）
+ * - 校验：session_id 必须真实存在（meta.json）；attachment_id 必须在该 session 的
+ * attachment.add 事件中登记且 sessionId 匹配
+ * - 读取：从 data/sessions/<session_id>/attachments/<storedName> 读取
+ * - 安全：realpath 校验防符号链接逃逸；storedName 必须是普通文件名（无路径分隔符）
+ * - 返回：附件文件名、MIME、大小、本次读取范围、正文（默认 8000 字符，上限 50000）
+ * 【与谁关联】被 registerAttachmentTool 注册；依赖会话目录结构（meta.json + events.jsonl + attachments/）
+ * 【不可破坏的约定】
+ * - 不允许跨会话读取（attachment 必须属于指定的 session_id）
+ * - 不允许绕过 session 直接按 storedName 读取
+ * - 不暴露附件目录的绝对路径给模型（只返回相对文件名）
+ */
 export function readAttachment(args, ctx) {
-  const dataDir = ctx.dataDir;
+  const dataDir = ctx.dataDir; // 由 registry 注入（storage 根目录）
   if (!dataDir) return { outcome: ToolOutcome.FAILED, error: 'attachment store not configured', content: '当前环境未启用附件存储。' };
   const attachmentId = String(args.attachment_id ?? '');
   const sessionId = String(args.session_id ?? '');
   if (!attachmentId || !sessionId) {
     return { outcome: ToolOutcome.FAILED, error: 'missing required args', content: '参数错误：attachment_id 和 session_id 都必填。' };
   }
+  // 会话目录合法性（拒绝路径穿越）
   if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) {
     return { outcome: ToolOutcome.FAILED, error: 'invalid session id', content: '拒绝：非法会话 ID。' };
   }
@@ -362,6 +488,10 @@ export function readAttachment(args, ctx) {
   if (!fs.existsSync(path.join(sessDir, 'meta.json'))) {
     return { outcome: ToolOutcome.FAILED, error: 'session not found', content: `会话不存在：${sessionId}` };
   }
+  // 从事件日志找 attachment.add（必须属于本 session）
+  // 修复：跨会话隔离。
+  // attachment.add 事件的 sessionId 必须与请求的 sessionId 严格相等，
+  // 防止同一 attachment_id 在不同会话中被误读。
   const eventsFile = path.join(sessDir, 'events.jsonl');
   if (!fs.existsSync(eventsFile)) {
     return { outcome: ToolOutcome.FAILED, error: 'no events', content: '会话没有事件日志，找不到附件记录。' };
@@ -382,6 +512,7 @@ export function readAttachment(args, ctx) {
   if (!found) {
     return { outcome: ToolOutcome.FAILED, error: 'attachment not found', content: '该会话中找不到此附件（ID 不匹配或属于其他会话）。' };
   }
+  // 路径校验 + realpath 防逃逸
   const storedName = found.storedName;
   if (!storedName || storedName.includes('/') || storedName.includes('\\') || storedName.includes('..')) {
     return { outcome: ToolOutcome.FAILED, error: 'invalid stored name', content: '拒绝：附件存储名非法。' };
@@ -400,6 +531,7 @@ export function readAttachment(args, ctx) {
   } catch (e) {
     return { outcome: ToolOutcome.FAILED, error: 'path verification failed', content: `路径校验失败：${e.message}` };
   }
+  // 读取 + 分块
   const buf = fs.readFileSync(filePath);
   if (buf.length > 10 * 1024 * 1024) {
     return { outcome: ToolOutcome.FAILED, error: 'file too large', content: '附件过大（>10MB），无法读取。' };
@@ -417,6 +549,7 @@ export function readAttachment(args, ctx) {
   };
 }
 
+/** 统一注册 */
 export function registerFsTools(registry) {
   registry.register({
     name: 'list_directory',
@@ -500,6 +633,9 @@ export function registerFsTools(registry) {
 
   registry.register({
     name: 'read_tool_output',
+ // 【两种用法必须说清】call_id 是"召回那次调用的原始历史输出"（文件后来变了也照样拿到当时内容）；
+ // artifact 是"回读被截断的大输出全文"。前者回答"当时是什么"，后者回答"完整是什么"。
+ // 这两个都不能替代"读当前文件真实状态"——那要用 read_file。
     description: '回读历史工具输出。call_id=召回某次调用的原始输出（历史版本，非当前状态）；artifact=回读被截断的完整大输出。读当前文件请用 read_file。offset/limit 可选。',
     parameters: {
       type: 'object',
@@ -534,6 +670,11 @@ export function registerFsTools(registry) {
     handler: readAttachment,
   });
 
+  // ── 回收站工具 ──
+  // 【设计】灵羽删除文件 = 移动到 .feather-trash/，不永久删除。
+  // delete_file 是唯一的删除入口，所有删除操作都走回收站。
+  // list_trash 查看回收站内容，restore_file 恢复文件。
+  // 不提供清空回收站、永久删除、自动清理功能。
 
   registry.register({
     name: 'delete_file',
@@ -567,6 +708,8 @@ export function registerFsTools(registry) {
           content: `✅ ${result.message}\n` +
             `回收站路径：.feather-trash/projects/default/${result.operationId}/\n` +
             `如需恢复，调用 restore_file 并传入 operation_id="${result.operationId}"`,
+          // 删除是真实的产物变化：文件从工作区消失。报告结构化事实，
+          // 让完成判定不必退化为整目录快照对比。
           __artifact: { path: args.path, contentChanged: true, deleted: true },
         };
       }

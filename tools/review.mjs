@@ -1,4 +1,31 @@
-// Reviewer tools: structured verification capabilities (code inspection, test running, evidence collection).
+/**
+ * Review 受限验证工具
+ *
+ * 【做什么】为 Reviewer 提供结构化、参数化的验证能力：
+ * - verify_syntax：对指定文件做语法检查（node --check）
+ * - run_test：运行工作区内已存在的测试脚本（node <path>）
+ *
+ * 【为什么存在】 曾给 Reviewer 注册通用 execute_command。R1 实测证明：
+ * shell 重定向 `echo X > src/official.js` 可以修改正式源码（哈希实测变化）。
+ * 字符串白名单 / cwd 约束不构成文件系统隔离。R1 要求：不能提供可靠隔离时，
+ * 禁止开放任意命令执行，仅保留能安全实现的验证操作。
+ *
+ * 【如何实现】
+ * - 不使用 shell（spawn shell:false），argv 数组直传 → 无重定向/管道/&& 注入面。
+ * - 目标路径必须经 workspaceGuard.resolve 校验（越界/符号链接逃逸即拒绝）。
+ * - 只调用 node 可执行文件，子命令固定为 --check 或直接执行脚本文件。
+ * - 不接受 -e / -p / --eval 等可内联任意代码的参数。
+ * - 每个工具返回真实 exitCode / stdout / stderr，供 Reviewer 引用证据。
+ *
+ * 【安全边界声明（如实）】
+ * 这是**应用层参数化约束**，不是操作系统级沙箱。被执行的测试脚本自身若有写文件副作用，
+ * 本工具无法阻止。因此 run_test 仅允许运行"工作区内已存在的 .mjs/.js 测试文件"，
+ * 且 Harness 在审核前后对比源码哈希（见 task.mjs 的 review 前后 fingerprint）。
+ * 一旦检测到正式源码在 Reviewer 阶段被修改，裁决标记 reviewSourceIntegrityViolation。
+ *
+ * 【与谁关联】core/task.mjs 的 buildRegistry 在 role=reviewer 时注册这两个工具，
+ * 替代原先的通用 execute_command。
+ */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +55,7 @@ function runNode(argv, cwd, timeoutMs, signal) {
   });
 }
 
+/** 校验目标文件：必须是工作区内的已存在 .mjs/.js 文件 */
 function resolveTarget(args, ctx) {
   const rel = String(args.path ?? args.file ?? '').trim();
   if (!rel) throw new Error('参数错误：path 不能为空');
@@ -41,6 +69,7 @@ function resolveTarget(args, ctx) {
   return abs;
 }
 
+/** 源码哈希（审核前后对比用） */
 export function hashWorkspaceSources(root) {
   const exts = new Set(['.mjs', '.js', '.cjs', '.ts', '.json']);
   const dirs = ['src', 'lib', 'app', 'test', 'tests', 'core'];
@@ -62,6 +91,17 @@ export function hashWorkspaceSources(root) {
   return crypto.createHash('md5').update(acc.sort().join('\n')).digest('hex');
 }
 
+/**
+ * registerReviewTools — 注册 Reviewer 专用受限验证工具（替代通用 execute_command）
+ *
+ * 实测：run_test 执行的脚本能写正式源码、读/写工作区外文件
+ * （argv 直传无 shell ≠ 代码隔离；事后哈希只能发现部分修改，不能保证未发生）。
+ * 当前平台无法提供可靠脚本执行隔离 → 默认只注册安全的 verify_syntax（node --check 不执行代码）。
+ * run_test 需显式 opt-in（allowScriptExecution:true），且仅用于用户明确授权的可信测试环境。
+ *
+ * @param {object} registry createToolRegistry 实例
+ * @param {{allowScriptExecution?:boolean}} opts 是否启用 run_test（默认 false）
+ */
 export function registerReviewTools(registry, opts = {}) {
   const allowScriptExecution = opts.allowScriptExecution === true;
   registry.register({
@@ -89,6 +129,8 @@ export function registerReviewTools(registry, opts = {}) {
     },
   });
 
+  // run_test 默认不注册：它执行任意项目脚本，实测可写源码/读写工作区外，
+  // 当前平台无可靠隔离。仅当用户显式 allowScriptExecution:true（可信隔离环境）时才开放。
   if (allowScriptExecution) {
     registry.register({
       name: 'run_test',
