@@ -1225,7 +1225,19 @@ const server = http.createServer(async (req, res) => {
             taskIntent: inspect === true ? 'inspection' : undefined,
           },
           onEvent: (e) => {
-            sseSend(res, e.type, e.data);
+            // tool.result 事件本身只带 outcome/duration，界面还需要真实工具输出。
+            // 从同一 session 的 tool message 按 tool_call_id 取回 content，向后兼容地补进 SSE 数据。
+            // 不改变工具执行协议，也不从文本推断执行是否成功。
+            let data = e.data;
+            if (e.type === 'tool.result' && e.data?.id) {
+              let toolContent = '';
+              for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+                const m = session.messages[i];
+                if (m.role === 'tool' && m.tool_call_id === e.data.id) { toolContent = m.content || ''; break; }
+              }
+              if (!e.data.content && toolContent) data = { ...e.data, content: toolContent };
+            }
+            sseSend(res, e.type, data);
             if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') {
               sseSend(res, 'delta', { text: e.data.delta });
             }

@@ -2192,6 +2192,112 @@ async function runChatTask(message, attachmentIds) {
     let reasoningText = '';
     let thinkingBlock = null;
 
+    // 工具调用分组：把连续 tool.call / tool.result 收进一个默认折叠块。
+    // 计数以 tool.call.id 为准，避免把 call 与 result 当成两次调用；失败和进行中数量直接显示在标题。
+    let toolGroup = null;
+    const toolCallIds = new Set();
+    const toolMsgById = new Map();
+    let toolOk = 0;
+    let toolFail = 0;
+    let toolRunning = 0;
+
+    // 仅用于界面摘要：v0.9 的若干只读工具把"文件不存在/权限拒绝"放在 content 里，
+    // outcome 仍是 COMPLETED。这里保守识别这些明确失败文本，让折叠状态下也能看见失败；
+    // 不改变工具执行协议和后端证据语义。
+    function toolResultFailed(d) {
+      const outcome = String(d.outcome || '').toUpperCase();
+      if (d.error || (outcome && outcome !== 'COMPLETED')) return true;
+      return /文件不存在|路径校验失败|被拒绝|权限不足|未知工具|参数错误|执行失败|渲染失败|TIMEOUT|FAILED|DENIED/i
+        .test(String(d.content || ''));
+    }
+
+    function updateToolGroupLabel() {
+      if (!toolGroup) return;
+      const label = toolGroup.querySelector('.tool-group-label');
+      if (!label) return;
+      const total = toolCallIds.size;
+      label.innerHTML = lang === 'zh'
+        ? `工具调用 · ${total}次 · 成功${toolOk} · <span class="fail">失败${toolFail}</span> · <span class="running">执行中${toolRunning}</span>`
+        : `Tool calls · ${total} · ok ${toolOk} · <span class="fail">failed ${toolFail}</span> · <span class="running">running ${toolRunning}</span>`;
+    }
+
+    function ensureToolGroup() {
+      if (!toolGroup) {
+        toolGroup = document.createElement('div');
+        toolGroup.className = 'tool-group';
+        toolGroup.innerHTML = `
+          <div class="tool-group-header"><span class="tool-group-icon">⚙</span><span class="tool-group-label"></span></div>
+          <div class="tool-group-body"></div>`;
+        const header = toolGroup.querySelector('.tool-group-header');
+        header.addEventListener('click', (e) => {
+          const group = e.currentTarget.closest('.tool-group');
+          if (group) group.classList.toggle('open');
+        });
+        chatMessages.appendChild(toolGroup);
+        updateToolGroupLabel();
+      }
+      return toolGroup;
+    }
+
+    function closeToolGroup() {
+      if (toolGroup) updateToolGroupLabel();
+      toolGroup = null;
+    }
+
+    function addToolMsg(text, toolInfo, meta = {}) {
+      const g = ensureToolGroup();
+      const div = document.createElement('div');
+      div.className = 'msg tool tool-grouped';
+      if (meta.id) {
+        div.dataset.toolId = meta.id;
+        toolMsgById.set(meta.id, div);
+      }
+      const contentSpan = document.createElement('div');
+      contentSpan.className = 'content';
+      if (text && text.startsWith('&#')) contentSpan.innerHTML = text;
+      else contentSpan.textContent = text;
+      div.appendChild(contentSpan);
+      if (meta.statusText) {
+        const st = document.createElement('span');
+        st.className = `tool-status ${meta.statusClass || ''}`;
+        st.textContent = meta.statusText;
+        div.appendChild(st);
+      }
+      if (toolInfo && toolInfo.filePath) {
+        const btn = document.createElement('button');
+        btn.className = 'file-open-btn';
+        btn.textContent = t('openFile');
+        btn.title = toolInfo.filePath;
+        btn.addEventListener('click', (e) => { e.stopPropagation(); openFileTab(toolInfo.filePath, toolInfo.displayName); });
+        div.appendChild(btn);
+      }
+      g.querySelector('.tool-group-body').appendChild(div);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+      updateToolGroupLabel();
+      return div;
+    }
+
+    function updateToolMsg(id, text, meta = {}) {
+      const div = toolMsgById.get(id);
+      if (!div) return false;
+      const content = div.querySelector('.content');
+      if (content) {
+        if (text && text.startsWith('&#')) content.innerHTML = text;
+        else content.textContent = text;
+      }
+      let st = div.querySelector('.tool-status');
+      if (!st && meta.statusText) {
+        st = document.createElement('span');
+        div.appendChild(st);
+      }
+      if (st && meta.statusText) {
+        st.className = `tool-status ${meta.statusClass || ''}`;
+        st.textContent = meta.statusText;
+      }
+      updateToolGroupLabel();
+      return true;
+    }
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -2231,6 +2337,7 @@ async function runChatTask(message, attachmentIds) {
               }
               break;
             case 'delta':
+              closeToolGroup();
               if (d.text) {
                 showEmptyState(false);
                 if (!assistantDiv) assistantDiv = addMessage('assistant', '');
@@ -2244,8 +2351,15 @@ async function runChatTask(message, attachmentIds) {
               showEmptyState(false);
               {
                 const fp = extractFilePath(d.name, d.arguments);
-                addMessage('tool', `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`, null,
-                  fp ? { filePath: fp, displayName: fp.split('/').pop() } : null);
+                if (d.id && !toolCallIds.has(d.id)) {
+                  toolCallIds.add(d.id);
+                  toolRunning += 1;
+                }
+                addToolMsg(
+                  `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`,
+                  fp ? { filePath: fp, displayName: fp.split('/').pop() } : null,
+                  { id: d.id, statusText: lang === 'zh' ? '执行中' : 'running', statusClass: 'running' },
+                );
  // 联动左栏：read_file=read（高亮），write_file/edit_file=write（闪烁+红点）
                 if (fp) trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
               }
@@ -2263,8 +2377,19 @@ async function runChatTask(message, attachmentIds) {
                   const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
                   if (m) resultFp = m[1];
                 }
-                addMessage('tool', `&#128196; ${esc((d.content || '').slice(0, 300))}`, null,
-                  resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null);
+                const ok = !toolResultFailed(d);
+                if (d.id) {
+                  if (!toolCallIds.has(d.id)) toolCallIds.add(d.id);
+                  toolRunning = Math.max(0, toolRunning - 1);
+                  if (ok) toolOk += 1; else toolFail += 1;
+                }
+                const errorText = d.error ? ` · ${esc(String(d.error.message || d.error.code || 'error'))}` : '';
+                const resultText = `&#128196; ${esc((d.content || '').slice(0, 300))}${errorText}`;
+                const statusText = `${ok ? (lang === 'zh' ? '成功' : 'ok') : (lang === 'zh' ? '失败' : 'failed')}${d.durationMs != null ? ` ${d.durationMs}ms` : ''}`;
+                const meta = { id: d.id, statusText, statusClass: ok ? '' : 'failed' };
+                if (!updateToolMsg(d.id, resultText, meta)) {
+                  addToolMsg(resultText, resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null, meta);
+                }
  // 联动左栏：write 成功才点亮红点（失败不标脏），read 结果确认路径
                 if (resultFp) trackActiveFile(resultFp, 'read');
                 if (d.name === 'write_file' || d.name === 'edit_file') {
@@ -2291,6 +2416,7 @@ async function runChatTask(message, attachmentIds) {
               setTaskStatus(t('running'), 'running');
               break;
             case 'done':
+              closeToolGroup();
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）
@@ -2313,7 +2439,9 @@ async function runChatTask(message, attachmentIds) {
               addMessage('tool', `&#9888; ${esc(d.message)}`);
               break;
           }
-        } catch {}
+        } catch (e) {
+          console.error('SSE event render error:', e);
+        }
       }
     }
   } catch (e) {
