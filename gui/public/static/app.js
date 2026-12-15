@@ -100,12 +100,12 @@ const I18N = {
     model: { list: '模型列表', add: '+ 添加', test: '测试连接', active: '活动模型', none: '未配置模型', configCustom: '配置模型', taskNote: '切换活动模型对新任务生效；正在执行的任务保持其原模型绑定。',
       presetDeepseek: 'DeepSeek', presetZhipu: '智谱 GLM', presetOpenai: 'OpenAI', presetAnthropic: 'Anthropic',
       presetMoonshot: '月之暗面', presetDoubao: '豆包', presetQwen: '通义千问', presetOpenrouter: 'OpenRouter',
-      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetCustom: '自定义',
+      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetStrata: 'Strata', presetCustom: '自定义',
       hintDeepseek: '需要 DeepSeek API Key', hintZhipu: '需要智谱 API Key', hintOpenai: '需要 OpenAI API Key',
       hintAnthropic: '需要 Anthropic API Key（需 OpenAI 兼容代理）', hintMoonshot: '需要 Moonshot API Key',
       hintDoubao: '需要火山引擎 API Key', hintQwen: '需要阿里云 DashScope API Key',
       hintOpenrouter: '需要 OpenRouter API Key（可聚合多家模型）', hintOllama: '本地 Ollama，无需 Key',
-      hintVllm: '本地 vLLM，无需 Key', hintLlamacpp: '本地 llama.cpp，无需 Key', hintCustom: '自定义 OpenAI 兼容端点' },
+      hintVllm: '本地 vLLM，无需 Key', hintLlamacpp: '本地 llama.cpp，无需 Key', hintStrata: '本地 Strata 推理服务，无需 Key，默认端口 8080（按实际部署填写）', hintCustom: '自定义 OpenAI 兼容端点' },
     agent: { maxSteps: '最大步数（默认）', maxStepsHint: '单个任务的最大工具调用步数，超出即停止。默认 20，可在 1–200 调整。', advanced: '高级（已内置稳定策略）', budget: '动态执行预算', recall: '历史结果召回', inject: '插话优先回答', builtin: '内置 · 按剩余预算自适应', advHint: '以上为经过验证的核心能力，非可关闭开关；为保持行为稳定不对外暴露。' },
     memory: { project: '项目约定', docPath: 'AGENTS.md 路径', docFound: '状态', sessions: '会话', total: '会话总数', empty: '空会话', dataDir: '存储位置', cleanEmpty: '清理空会话', cleanHint: '仅删除无消息、无附件、无任务状态的空会话；不删除真实历史。', confirmed: '已清理 {n} 个空会话', failed: '清理失败', notFound: '未找到', found: '已找到', saveDoc: '保存', docHint: '编辑项目约定后保存，Agent 每次任务会自动读取并遵循。留空则无项目约定。' },
     sec: { workspace: '工作区保护', pathGuard: '路径穿越防护', scope: '访问范围', local: '本地服务', listen: '监听', origin: 'Host / Origin 校验', enabled: '已启用', note: '仅绑定本机回环，不对外网开放；设置中心不提供放宽安全边界的开关。' },
@@ -191,12 +191,12 @@ const I18N = {
     model: { list: 'Models', add: '+ Add', test: 'Test connection', active: 'Active model', none: 'No models configured', configCustom: 'Configure models', taskNote: 'Switching the active model applies to new tasks; a running task keeps its bound model.',
       presetDeepseek: 'DeepSeek', presetZhipu: 'Zhipu GLM', presetOpenai: 'OpenAI', presetAnthropic: 'Anthropic',
       presetMoonshot: 'Moonshot', presetDoubao: 'Doubao', presetQwen: 'Qwen', presetOpenrouter: 'OpenRouter',
-      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetCustom: 'Custom',
+      presetOllama: 'Ollama', presetVllm: 'vLLM', presetLlamacpp: 'llama.cpp', presetStrata: 'Strata', presetCustom: 'Custom',
       hintDeepseek: 'Requires DeepSeek API key', hintZhipu: 'Requires Zhipu API key', hintOpenai: 'Requires OpenAI API key',
       hintAnthropic: 'Requires Anthropic API key (OpenAI-compatible proxy)', hintMoonshot: 'Requires Moonshot API key',
       hintDoubao: 'Requires Volcano Engine API key', hintQwen: 'Requires Aliyun DashScope API key',
       hintOpenrouter: 'Requires OpenRouter API key (aggregates multiple models)', hintOllama: 'Local Ollama, no key needed',
-      hintVllm: 'Local vLLM, no key needed', hintLlamacpp: 'Local llama.cpp, no key needed', hintCustom: 'Custom OpenAI-compatible endpoint' },
+      hintVllm: 'Local vLLM, no key needed', hintLlamacpp: 'Local llama.cpp, no key needed', hintStrata: 'Local Strata inference server, no key needed, default port 8080', hintCustom: 'Custom OpenAI-compatible endpoint' },
     agent: { maxSteps: 'Max steps (default)', maxStepsHint: 'Max tool-call steps per task. Default 20, range 1–200.', advanced: 'Advanced (built-in stable policies)', budget: 'Dynamic execution budget', recall: 'History result recall', inject: 'Interruption priority', builtin: 'Built-in · adaptive to remaining budget', advHint: 'These are verified core capabilities, not togglable switches; kept hidden to preserve stable behavior.' },
     memory: { project: 'Project conventions', docPath: 'AGENTS.md path', docFound: 'Status', sessions: 'Sessions', total: 'Total sessions', empty: 'Empty sessions', dataDir: 'Storage location', cleanHint: 'Removes only empty sessions (no messages, attachments or task state). Real history is kept.', confirmed: 'Cleaned {n} empty sessions', failed: 'Cleanup failed', notFound: 'Not found', found: 'Found', saveDoc: 'Save', docHint: 'Edit project conventions and save. The agent reads and follows them on every task. Leave empty for none.' },
     sec: { workspace: 'Workspace protection', pathGuard: 'Path traversal guard', scope: 'Access scope', local: 'Local service', listen: 'Listening', origin: 'Host / Origin check', enabled: 'Enabled', note: 'Bound to loopback only, never exposed to the network; no switch here weakens these boundaries.' },
@@ -729,9 +729,12 @@ const MODEL_PRESETS = {
   doubao:     { nameKey: 'model.presetDoubao',     baseURL: 'https://ark.cn-beijing.volces.com/api/v3', modelId: 'doubao-lite-4k', hintKey: 'model.hintDoubao' },
   qwen:       { nameKey: 'model.presetQwen',       baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', modelId: 'qwen-plus', hintKey: 'model.hintQwen' },
   openrouter: { nameKey: 'model.presetOpenrouter', baseURL: 'https://openrouter.ai/api/v1', modelId: 'meta-llama/llama-3.1-8b-instruct', hintKey: 'model.hintOpenrouter' },
-  ollama:     { nameKey: 'model.presetOllama',     baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:9b', hintKey: 'model.hintOllama' },
-  vllm:       { nameKey: 'model.presetVllm',       baseURL: 'http://127.0.0.1:8085/v1', modelId: '', hintKey: 'model.hintVllm' },
+  ollama:     { nameKey: 'model.presetOllama',     baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:9b', provider: 'ollama', hintKey: 'model.hintOllama' },
+  vllm:       { nameKey: 'model.presetVllm',       baseURL: 'http://127.0.0.1:8085/v1', modelId: '', provider: 'vllm', hintKey: 'model.hintVllm' },
   llamacpp:   { nameKey: 'model.presetLlamacpp',   baseURL: 'http://127.0.0.1:8080/v1', modelId: '', hintKey: 'model.hintLlamacpp' },
+  // 【NRF-WO-080】Strata 本地推理服务预设：与 provider 下拉的 strata 对齐，
+  // 默认本机 8080（与 llama.cpp 同一默认端口，按实际部署修改）。
+  strata:     { nameKey: 'model.presetStrata',     baseURL: 'http://127.0.0.1:8080/v1', modelId: '', provider: 'strata', hintKey: 'model.hintStrata' },
   custom:     { nameKey: 'model.presetCustom',     baseURL: '', modelId: '', hintKey: 'model.hintCustom' },
 };
 
@@ -746,10 +749,14 @@ function initModelPresets() {
       // 打开编辑弹窗并预填（name/hint 经 t 解析为当前语言）
       openModelEdit(-1);
       setTimeout(() => {
-        const n = $('#me-name'); if (n && p.nameKey) n.value = t(p.nameKey);
-        const b = $('#me-base'); if (b && p.baseURL) b.value = p.baseURL;
-        const mid = $('#me-modelId'); if (mid && p.modelId) mid.value = p.modelId;
-        const key2 = $('#me-key'); if (key2) key2.value = '';
+        // 【NRF-WO-080 P01 修复】原代码引用 #me-name/#me-base/#me-modelId/#me-key/#me-hint，
+        // 这些 ID 在 index.html 中不存在（实际控件是 #model-edit-*）→ 点击任何预设都不会填充
+        // 且不报错（静默失效）。改用真实控件 ID，并按模板可选设置 provider。
+        const n = $('#model-edit-name'); if (n && p.nameKey) n.value = t(p.nameKey);
+        const b = $('#model-edit-base'); if (b && p.baseURL) b.value = p.baseURL;
+        const mid = $('#model-edit-modelid'); if (mid && p.modelId) mid.value = p.modelId;
+        const key2 = $('#model-edit-key'); if (key2) key2.value = '';
+        const prov = $('#model-edit-provider'); if (prov && p.provider) prov.value = p.provider;
         if (p.hintKey) {
           const hint = $('#me-hint');
           if (hint) hint.textContent = t(p.hintKey);
