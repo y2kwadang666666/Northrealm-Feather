@@ -232,8 +232,9 @@ runner('Dual-Agent 最强AI：发送即显示实时状态，底部统计持续�
     await waitFor(() => evaluate(`document.querySelector('#doc-path')?.textContent === 'live-check.html' && !!document.querySelector('#active-files-list .af-item[data-path="live-check.html"]') && !!document.querySelector('.dual-report .file-link[data-path="live-check.html"]')`), 'dual tool preview/active/link', 15000);
     assert.equal(await evaluate("document.querySelector('#active-files')?.classList.contains('collapsed')"), false, '生成文件后左栏活跃文件应展开显示');
     assert.equal(await evaluate("document.querySelector('#af-count')?.textContent"), '1', '左栏活跃文件计数应为 1');
-    const previewShown = await waitFor(() => evaluate("(document.querySelector('#doc-content iframe.doc-html-preview')?.srcdoc || document.querySelector('#doc-content')?.textContent || '').includes('live check')"), 'rendered HTML preview', 8000);
-    assert.ok(previewShown, '右侧应自动渲染生成的作品');
+    await waitFor(() => evaluate("document.querySelector('#doc-content iframe.doc-html-preview')?.getAttribute('src') === '/api/preview?path=live-check.html'"), 'rendered HTML preview', 8000);
+    const previewHtml = await (await fetch(`${gui.base}/api/preview?path=live-check.html`)).text();
+    assert.ok(previewHtml.includes('live check'), '右侧应通过可执行脚本的预览路由加载生成的作品');
     // 点击文件链接仍打开右侧预览（同一文件刷新加载）。
     await evaluate("document.querySelector('.dual-report .file-link[data-path=\"live-check.html\"]')?.click()");
     await waitFor(() => evaluate("document.querySelector('#doc-path')?.textContent === 'live-check.html'"), 'click file link preview', 5000);

@@ -134,7 +134,7 @@ runner('P04: 预览类型切换不复活旧内容，迟到的文件响应不得�
     workspace,
     models: [],
   }, null, 2), 'utf8');
-  fs.writeFileSync(path.join(workspace, 'old.html'), '<!doctype html><html><body><h1 id="old">OLD_HTML</h1></body></html>', 'utf8');
+  fs.writeFileSync(path.join(workspace, 'old.html'), `<!doctype html><html><body><h1 id="old">OLD_HTML</h1><script>parent.postMessage('PREVIEW_SCRIPT_OK','*');</script></body></html>`, 'utf8');
   fs.writeFileSync(path.join(workspace, 'image.png'), Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
@@ -150,18 +150,31 @@ runner('P04: 预览类型切换不复活旧内容，迟到的文件响应不得�
     const { evaluate } = browser;
     await waitFor(() => evaluate("document.readyState === 'complete' && typeof currentSessionId === 'string' && currentSessionId.length > 0"), 'gui ready');
 
-    // 1) HTML 预览：sandbox 保留脚本能力但不放开 same-origin。
+    // 1) HTML 预览：独立 /api/preview 文档 + sandbox 保留脚本能力但不放开 same-origin；
+    // 此前 srcdoc 继承宿主 CSP(script-src 'self')，生成页面的内联脚本/CDN 模块被拦截导致空白。
+    await evaluate("window.__previewMsgs = []; window.addEventListener('message', (e) => { window.__previewMsgs.push(String(e.data)); });");
     await evaluate("openFileTab('old.html')");
     await waitFor(() => evaluate("document.querySelector('#doc-path')?.textContent === 'old.html' && !!document.querySelector('#doc-content iframe.doc-html-preview')"), 'html preview');
     const html = await evaluate(`(() => {
       const f = document.querySelector('#doc-content iframe.doc-html-preview');
       const t = document.querySelector('#doc-view-toggle');
-      return { sandbox: f?.getAttribute('sandbox') || '', srcdoc: f?.srcdoc || '', toggleHidden: t?.hidden };
+      return { sandbox: f?.getAttribute('sandbox') || '', src: f?.getAttribute('src') || '', toggleHidden: t?.hidden };
     })()`);
     assert.match(html.sandbox, /allow-scripts/);
     assert.doesNotMatch(html.sandbox, /allow-same-origin/);
-    assert.match(html.srcdoc, /OLD_HTML/);
+    assert.match(html.src, /^\/api\/preview\?path=old\.html$/);
+    await waitFor(() => evaluate("(window.__previewMsgs || []).includes('PREVIEW_SCRIPT_OK')"), '预览页面内联脚本实际执行');
     assert.equal(html.toggleHidden, false, 'HTML 文件应显示源码/预览切换');
+    const prevResp = await fetch(`${server.base}/api/preview?path=old.html`);
+    assert.equal(prevResp.status, 200);
+    assert.match(await prevResp.text(), /OLD_HTML/);
+    const previewCsp = prevResp.headers.get('content-security-policy') || '';
+    assert.match(previewCsp, /sandbox allow-scripts/);
+    assert.doesNotMatch(previewCsp, /allow-same-origin/);
+    assert.match(previewCsp, /script-src[^;]*'unsafe-inline'/);
+    assert.match(previewCsp, /script-src[^;]*https:/);
+    assert.equal((await fetch(`${server.base}/api/preview?path=fast.md`)).status, 415, '非 HTML 不走预览路由');
+    assert.notEqual((await fetch(`${server.base}/api/preview?path=${encodeURIComponent('../package.json')}`)).status, 200, '预览路由不得越出工作区');
 
     // 2) 切换到 PNG：必须隐藏并清理上一 HTML 的切换源，图片真实解码。
     await evaluate("openFileTab('image.png')");
