@@ -5664,3 +5664,89 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
     工具调用默认折叠/展开/收起；自动预览作品；最大化占满视口、ESC 恢复；连续新建及搜索过滤
     残留时历史列表保持完整；切换旧会话、刷新页面、Stop-GUI 停止、再次 Start-GUI 后历史仍在。
   - 公开内容审计：全部待推送新增提交未包含本机绝对路径、临时目录引用、API Key、会话内容或模型凭据。
+
+---
+
+## 39. 0.9.1 全局界面结构恢复与模型状态一致性（P0 修复）
+
+### 39.1 功能定义
+恢复 0.9.1 GUI 正常产品界面：页面不得显示任何研发注释正文或裸露的 HTML 注释结束符；
+三栏布局恢复为正常侧栏/聊天区/预览区；未打开作品时预览栏默认收起、不占主聊天区宽度；
+底部状态栏与设置按钮恢复产品样式；未开启最强AI模式时不显示竞赛状态条，已失效的历史模型名
+不得显示为当前可用模型。保留此前全部 0.9.1 稳定性修复。
+
+### 39.2 根因与影响范围
+- 根因：公开源码清理提交 `ec0d4db`（2026-12-15 17:14，原意仅保留文件头注释）的自动注释清理
+  破坏了 HTML/CSS：
+  - `gui/public/index.html` 删除多行注释起始符 `<!--` 却保留注释正文和结束符 `-->`，
+    正文变成可见文本节点；文件从 33 对注释变成仅 1 个起始符与 6 个结束符。
+  - `gui/public/static/style.css` 删除/破坏注释并误删正常 CSS 规则（如 `*, *::before` reset），
+    大量注释正文裸露在样式表中；从 108 对注释变成 2 个起始符/24 个结束符。
+  - 后续 `77b0e9b`/`f5da325` 已在本地恢复完整注释文件，但公开分支 `origin/main` 仍基于
+    损坏版本；`v0.9.0` 标签与 0.9.0 官方 ZIP 已包含损坏文件。
+- 影响：v0.9.0、R1 候选包、R2 候选包均继承损坏 HTML/CSS；R2 最终 ZIP 首页侧栏被撑到约 624px、
+  中栏仅约 414px、页面横向溢出（scrollWidth 1621 > 1440），底部状态栏与设置按钮失去样式，
+  最强AI状态条因缺少 `[hidden]` 覆盖而显示在未配置模型首页。
+- 四个版本 `index.html` 哈希对比：
+  - v0.9.0 公开源码 `68b6b6e9…`，0.9.0 官方 ZIP `1c0750d4…`（均含 6 个游离 `-->`）；
+  - R1 候选源码与 R2 源码/ZIP `227d56a3…`（同一损坏结构，仅含 Hotfix 增量）；
+  - 修复后 `4e9a453c384051d0067f9f109af946d1871557f319a0ea6e7cef29fdcc239512`。
+- 四个版本 `style.css` 哈希对比：
+  - v0.9.0 公开源码 `edab1b97…`，R2 拒绝候选 ZIP `de5e36de…`；
+  - 修复后 `1b646722098f2e2369d02ab735d0c9a5378a2191c6875611cf46084f908897e2`。
+- 构建脚本 `scripts/build-release.mjs` 只复制文件，不做 HTML/CSS 源码改写；问题在源码历史清理阶段。
+
+### 39.3 涉及模块
+- `gui/public/index.html` — 从清理前完整正确版本恢复，并逐项保留 0.9.1 的底部工具计数分组与
+  预览最大化按钮两个增量
+- `gui/public/static/style.css` — 从清理前完整正确版本恢复，并逐项追加实时状态、工具折叠、
+  预览最大化 3 组 Hotfix 样式；补充 `[hidden] { display: none !important; }`
+- `gui/public/static/app.js` — 预览默认收起、最强AI角色模型有效性解析与无模型提示
+- `tests/integration.hotfix-gui-layout.test.mjs` — 新增完整窗口布局/可见文案/模型状态回归
+- `docs/RELEASE.md` — 新增首屏完整界面门禁
+- 本节文档
+
+### 39.4 实现原理
+- 以清理前完整版本（`488ace4`，与本地 `f5da325` 文件一致）为基线重建 HTML/CSS，再按 0.9.1
+  增量补丁逐块恢复：`index.html` 增加 `#grp-tool` 与 `#btn-maximize-preview`；
+  `style.css` 增加 `.live-status`、`.tool-group*`、`body.preview-maximized` 规则；不覆盖或回退
+  任何既有 Hotfix 功能。
+- 恢复后 `index.html` 33 个注释起始/结束符成对闭合，`style.css` 111 对注释平衡；
+  不使用 `display:none` 掩盖可见错误文本，源 DOM 结构与产品样式均为真实正确结构。
+- 新增全局 `[hidden] { display: none !important; }`，确保带 `hidden` 属性的节点不被作者
+  `display:flex/inline-flex` 规则覆盖（最强AI状态条、弹层、下拉等隐藏语义恢复）。
+- 预览栏默认状态：`previewOpen` 仅在打开文件或用户手动展开时为 `true`；
+  `applyPanelState()` 对非打开状态始终添加 `.collapsed`（宽度归零、不占中栏），
+  打开作品使用默认 `--preview-w`，支持开关、最大化与 ESC 恢复。
+- 最强AI模型状态：
+  - `configuredModelIds()` 从当前 `modelsCache` 取真实模型 id；
+  - `resolveChampionModelId(side)` 只接受仍在当前配置中的已保存值，否则回退当前活动模型，
+    无任何配置时返回空串；
+  - `renderChampionBar()` / `renderChampModels()` 在无可用模型时显示“未配置模型”并禁用下拉，
+    历史比赛模型仅作为 title 说明，不再把历史失效名称显示为可用模型；
+  - `ensureCompetition()` / `runChampionTask()` 使用解析后的有效模型 id，
+    `loadConfig()` 在模型配置增删改后同步最强AI状态。
+
+### 39.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/index.html`、`gui/public/static/style.css`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-gui-layout.test.mjs`、`docs/RELEASE.md`、`docs/FEATURES.md`
+- 新增/修改接口：无后端协议变化；预览栏默认行为改为收起后按需展开；CSS 新增通用 `[hidden]` 规则
+- 修复的 Bug：
+  - BUG-01：研发注释正文与裸露 `-->` 直接显示在 GUI；
+  - BUG-02：全局三栏布局损坏、侧栏近半屏、中栏被压缩、预览空态占空间；
+  - BUG-03：底部状态栏损坏、设置按钮呈浏览器原生样式；
+  - BUG-04：未配置模型/失效历史模型被显示为最强AI当前可用模型。
+- 风险预警：预览栏由原先宽屏默认常驻改为默认收起，符合产品要求“未打开作品不占主聊天区”；
+  打开作品、工具产物自动预览仍会自动展开。恢复完整注释不改动运行逻辑。
+- 测试证据：
+  - 旧拒绝候选 ZIP 真实浏览器实测：`sidebar=624px`、`main=414px`、`scrollWidth=1621>1440`；
+    可见正文包含 `-->` 与 `【做什么】…` 注释片段；设置按钮为 `outset` / 原生灰底 / 圆角 0。
+  - 修复后源码真实浏览器实测：`sidebar=244px`（等于默认 `--sidebar-w`）、`main=1195px`、
+    预览默认 `collapsed` 宽度 1px、`scrollWidth=1440`、无横向溢出；最强AI状态条 `display:none`；
+    设置按钮 `border-radius=13px`、`border-style=solid`、产品玻璃背景。
+  - 新增 `tests/integration.hotfix-gui-layout.test.mjs` 2/2 PASS：覆盖可见正文无注释泄漏、
+    三栏相对宽度、预览默认收起/打开/关闭/最大化/ESC 恢复、底部状态栏、设置按钮样式、
+    无横向溢出、核心 DOM 层级、空白配置与已配置模型两种首页、失效历史模型不显示且回退当前模型、
+    浏览器无新增 JS 错误。
+  - 定向回归：GUI/布局/预览/会话/异常/国际化/统计共 8 个测试文件 21/21 PASS；
+    其余引用前端文件的 9 个单元测试 76/76 PASS。
