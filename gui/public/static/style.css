@@ -593,6 +593,32 @@ body.resizing *::after { transition: none !important; }
 .task-status.done { color: var(--green); }
 .task-status.error { color: var(--red); }
 
+/* Live execution status inside the chat area. Text is built from real SSE events only. */
+.live-status {
+  align-self: center;
+  max-width: 92%;
+  margin: 8px auto 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--glass-card);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  text-align: center;
+}
+.live-status::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--blue, #4b7fd2);
+  vertical-align: 1px;
+  animation: thinkPulse 1.2s ease-in-out infinite;
+}
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;

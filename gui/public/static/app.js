@@ -2045,6 +2045,59 @@ function setTaskStatus(text, cls) {
   taskStatus.className = 'task-status ' + (cls || '');
 }
 
+// 聊天区实时执行状态：所有字段来自真实 SSE 事件，不使用定时器伪造 token 或百分比。
+// 【做什么】在对话区显示连接/思考/生成/工具执行/等待恢复等状态、耗时、步数、真实字符数与工具名。
+// 【为什么】长任务中正文可能全部进入工具参数，聊天区长时间空白会让用户误判卡死。
+// 【关联】runChatTask 的 SSE 事件；Gateway 的 model.delta(tool_delta) 与 core/loop 的任务事件。
+let liveStatusEl = null;
+let liveStatusTimer = null;
+let liveState = null;
+
+function renderLiveStatus() {
+  if (!liveStatusEl || !liveState) return;
+  const now = Date.now();
+  const elapsed = Math.max(0, Math.round((now - liveState.startedAt) / 1000));
+  const stale = Math.max(0, Math.round((now - liveState.lastEventAt) / 1000));
+  const parts = [liveState.label, `${elapsed}s`];
+  if (liveState.chars > 0) parts.push(`${liveState.chars} ${t('charsUnit')}`);
+  if (liveState.step) parts.push(`Step ${liveState.step}`);
+  if (liveState.toolName) parts.push(liveState.toolName);
+  if (stale >= 3) parts.push(lang === 'zh' ? `距最后事件 ${stale}s` : `${stale}s since last event`);
+  liveStatusEl.textContent = parts.join(' · ');
+}
+
+function startLiveStatus(label) {
+  stopLiveStatus();
+  showEmptyState(false);
+  liveState = {
+    label,
+    startedAt: Date.now(),
+    lastEventAt: Date.now(),
+    chars: 0,
+    step: 0,
+    toolName: '',
+  };
+  liveStatusEl = document.createElement('div');
+  liveStatusEl.className = 'live-status';
+  chatMessages.appendChild(liveStatusEl);
+  renderLiveStatus();
+  liveStatusTimer = setInterval(renderLiveStatus, 500);
+}
+
+function updateLiveStatus(patch = {}) {
+  if (!liveState) return;
+  Object.assign(liveState, patch, { lastEventAt: Date.now() });
+  renderLiveStatus();
+}
+
+function stopLiveStatus() {
+  if (liveStatusTimer) clearInterval(liveStatusTimer);
+  liveStatusTimer = null;
+  if (liveStatusEl) liveStatusEl.remove();
+  liveStatusEl = null;
+  liveState = null;
+}
+
 let flashTimer = null;
 /**
  * 短暂提示（追加成功/失败），随后恢复为"执行中"。
@@ -2169,6 +2222,7 @@ async function runChatTask(message, attachmentIds) {
   isRunning = true;
   updateSendState();
   setTaskStatus(t('running'), 'running');
+  startLiveStatus(lang === 'zh' ? '正在连接模型…' : 'Connecting to model…');
   currentAbort = new AbortController();
 
   try {
@@ -2317,11 +2371,24 @@ async function runChatTask(message, attachmentIds) {
         try {
           const d = JSON.parse(dataStr);
           switch (event) {
-            // 服务端原始事件 model.delta 携带 type=reasoning|text。
+            case 'step.started':
+              updateLiveStatus({ step: d.step || 0, label: lang === 'zh' ? '正在执行步骤…' : 'Starting step…' });
+              break;
+            case 'model.request':
+              updateLiveStatus({ step: d.step || liveState?.step || 0, label: lang === 'zh' ? '等待模型响应…' : 'Waiting for model…' });
+              break;
+            // 服务端原始事件 model.delta 携带 type=reasoning|text|tool_delta。
             // reasoning → 累积进「思考过程」折叠块；text 由独立 delta 事件下发。
             case 'model.delta':
-              if (d.type === 'reasoning' && d.delta) {
+              if (d.type === 'tool_delta') {
+                updateLiveStatus({
+                  label: lang === 'zh' ? '正在生成工具参数…' : 'Generating tool arguments…',
+                  chars: (liveState?.chars || 0) + String(d.argsDelta || '').length,
+                  toolName: d.name || liveState?.toolName || '',
+                });
+              } else if (d.type === 'reasoning' && d.delta) {
                 reasoningText += d.delta;
+                updateLiveStatus({ label: lang === 'zh' ? '正在思考…' : 'Thinking…', chars: reasoningText.length });
                 showEmptyState(false);
                 if (!assistantDiv) assistantDiv = addMessage('assistant', '');
                 if (!thinkingBlock) thinkingBlock = ensureThinkingBlock(assistantDiv);
@@ -2344,11 +2411,17 @@ async function runChatTask(message, attachmentIds) {
                 // 正文开始产出：思考块不再标记"进行中"
                 if (thinkingBlock) thinkingBlock.classList.remove('live');
                 content += d.text;
+                updateLiveStatus({ label: lang === 'zh' ? '正在生成回答…' : 'Writing answer…', chars: content.length });
                 assistantDiv.querySelector('.content').textContent = content;
               }
               break;
             case 'tool.call':
               showEmptyState(false);
+              updateLiveStatus({
+                label: lang === 'zh' ? '正在执行工具…' : 'Running tool…',
+                toolName: d.name || '',
+                step: d.step || liveState?.step || 0,
+              });
               {
                 const fp = extractFilePath(d.name, d.arguments);
                 if (d.id && !toolCallIds.has(d.id)) {
@@ -2366,6 +2439,11 @@ async function runChatTask(message, attachmentIds) {
               break;
             case 'tool.result':
               {
+                updateLiveStatus({
+                  label: lang === 'zh' ? '工具执行完成…' : 'Tool finished…',
+                  toolName: d.name || '',
+                  step: d.step || liveState?.step || 0,
+                });
  // 文件修改操作 → 也提供打开入口（重新读取最新内容）
                 const fp = extractFilePath(d.name, null);
  // tool.result 不携带 arguments，但 d.name 可用；
@@ -2410,13 +2488,16 @@ async function runChatTask(message, attachmentIds) {
                 waitingShown = true;
               }
               setTaskStatus(t('waitingState'), 'waiting');
+              updateLiveStatus({ label: lang === 'zh' ? '正在等待模型服务恢复…' : 'Waiting for model service…' });
               break;
             case 'model.recovered':
               addSystemMessage(t('taskRecovered'));
               setTaskStatus(t('running'), 'running');
+              updateLiveStatus({ label: lang === 'zh' ? '模型已恢复，继续执行…' : 'Model recovered, resuming…' });
               break;
             case 'done':
               closeToolGroup();
+              stopLiveStatus();
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）
@@ -2435,6 +2516,7 @@ async function runChatTask(message, attachmentIds) {
               }
               break;
             case 'error':
+              stopLiveStatus();
               setTaskStatus('Error: ' + d.message, 'error');
               addMessage('tool', `&#9888; ${esc(d.message)}`);
               break;
@@ -2451,6 +2533,7 @@ async function runChatTask(message, attachmentIds) {
     }
   }
 
+  stopLiveStatus();
   isRunning = false;
   btnStop.disabled = true;
   updateSendState();
