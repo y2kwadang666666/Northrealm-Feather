@@ -182,7 +182,7 @@ export function parseZip(buf) {
 
 function xmlText(xml) {
   let text = xml.replace(/<\?xml[^?]*\?>\s*/g, '');
-  text = text.replace(//g, '');
+  text = text.replace(/<!--[\s\S]*?-->/g, '');
   text = text.replace(/<[^>]+>/g, ' ');
   text = text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
              .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));

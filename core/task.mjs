@@ -393,9 +393,11 @@ export async function runDualAgent({
 
  const devSecondGoal = buildDevSecondGoal(devGoal, devFirstReport, revText);
 
-    1. parseStructuredVerdict(revText, taskState) 严格校验
-    3. 仍无效 → INCONCLUSIVE（绝不自动 PASS）
-    4. PASS → 跳过 Dev 第二轮；FINDINGS → 整改一次；INCONCLUSIVE → 如实交付 */
+ /* ── R1 verdict routing: structured verdict is the only trusted entry, no text fallback ──
+    1. parseStructuredVerdict strict validation
+    2. Invalid → one format-completion request (same reviewer session, no re-audit)
+    3. Still invalid → INCONCLUSIVE (never auto PASS)
+    4. PASS → skip Dev round 2; FINDINGS → one revision; INCONCLUSIVE → deliver as-is */
  let devSecond = null;
  let structuredVerdict = parseStructuredVerdict(revText, revResult0.state);
  let verdictSource = structuredVerdict ? 'structured' : null;
@@ -500,8 +502,9 @@ export async function runDualAgent({
    }
  }
 
-    仅当调用方显式 enableRecheck=true 且 Dev 整改后代码确有变化时，才启动第二轮 Reviewer。
-    "首次审核结论 + Developer 整改结果 + 独立测试结果 + 是否经过再次审核"。 */
+ /* ── Recheck is off by default (original design: one review round only).
+    Only recheck when enableRecheck=true AND code changed after Dev correction.
+    "Developer fixed it" ≠ "Reviewer confirmed the fix": finalReport states both. */
  let recheck = null;
  let fpAfterCorrection = null;
  if (devSecond && enableRecheck) {
@@ -526,11 +529,13 @@ export async function runDualAgent({
    }
  }
 
-    区分四种情况，供联合报告与裁决使用：
-      2. no-change-observed  ：审核有报告但源码一字未改 → 审核意见可能未被处理
-      3. no-review-report    ：Reviewer 未产出报告 → 无从判断
-      4. no-baseline         ：无法取指纹（非文件工程）→ 如实标记未知
-    是否修复由独立验收、人工裁决或调度 AI 依据真实证据决定。 */
+ /* ── Did code actually change after review? (objective fact, no semantic judgment) ──
+    Four cases, reported in the combined report and verdict:
+      1. code-changed        : source changed after review (fix likely landed)
+      2. no-change-observed  : review exists but source unchanged → review may be unaddressed
+      3. no-review-report    : Reviewer produced no report → cannot judge
+      4. no-baseline         : cannot fingerprint (non-file project) → mark as unknown
+    This check does NOT claim "defect fixed/not fixed"; it only reports observed change. */
  const fpAfterReview = fingerprintWorkspace(devConfig?.workspace);
  const repair = (() => {
    const EMPTY = 'd41d8cd98f00b204e9800998ecf8427e';

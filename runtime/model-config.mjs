@@ -172,7 +172,7 @@ const CLOUD_HOST_HINTS = [
 ];
 
 function baseLocation(baseURL) {
-  const host = (String(baseURL || '').replace(/^https?:\/\
+  const host = (String(baseURL || '').replace(/^https?:\/\//, '').split('/')[0] || '').toLowerCase();
   const bare = host.split(':')[0];
   if (bare === 'localhost' || bare === '127.0.0.1' || bare === '0.0.0.0' || bare === '::1') return 'local';
   if (CLOUD_HOST_HINTS.some((h) => host.includes(h))) return 'cloud';

@@ -501,7 +501,7 @@ const server = http.createServer(async (req, res) => {
       });
       try {
         const isLocalEndpoint = (baseURL) => {
-          const host = (String(baseURL || '').replace(/^https?:\/\
+          const host = (String(baseURL || '').replace(/^https?:\/\//, '').split('/')[0] || '').toLowerCase();
           const bare = host.split(':')[0];
           return bare === 'localhost' || bare === '127.0.0.1' || bare === '0.0.0.0' || bare === '::1';
         };
