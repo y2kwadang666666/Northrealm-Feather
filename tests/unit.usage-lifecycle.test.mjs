@@ -140,8 +140,12 @@ test('T13: arbitration.mjs 重试累计（不只用 task2）', () => {
 test('T14: GUI 分角色 Token 展示接线', () => {
   const app = fs.readFileSync(path.join(repoRoot, 'gui/public/static/app.js'), 'utf8');
   assert.ok(app.includes('usageDisplay'), '仲裁面板展示仲裁 usage');
-  assert.ok(/fmt\('Developer', usage\.developer\)/.test(app), '展示 Developer Token');
-  assert.ok(/fmt\('Reviewer', usage\.reviewer\)/.test(app), '展示 Reviewer Token');
+  // 【NRF-WO-081】标签改为 I18N 词条（中文界面显示 开发者/审核者/总计），接线仍是三角色分别统计
+  assert.ok(/fmt\(t\('champ\.tokDev'\), usage\.developer\)/.test(app), '展示 Developer Token');
+  assert.ok(/fmt\(t\('champ\.tokRev'\), usage\.reviewer\)/.test(app), '展示 Reviewer Token');
+  assert.ok(/fmt\(t\('champ\.tokTotal'\), usage\.total\)/.test(app), '展示 Total Token');
+  assert.ok(app.includes("tokDev: '开发者'") && app.includes("tokRev: '审核者'") && app.includes("tokTotal: '总计'"),
+    '中文词条为全中文角色名');
 });
 
 // ── T15: 超时/取消/HTTP失败场景（状态语义）────────────────────────────
