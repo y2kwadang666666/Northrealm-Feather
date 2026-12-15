@@ -288,6 +288,25 @@ const I18N = {
 const $ = (sel) => document.querySelector(sel);
 const sessionList = $('#session-list');
 const chatMessages = $('#chat-messages');
+// ── 聊天区滚动跟随 ──
+// 【做什么】输出/工具事件只在用户本来就位于底部附近时自动跟随；用户向上翻看历史时
+// 不抢滚动位置，流式文本与实时状态条不会把视口强行锁回底部。
+// 【如何实现】记录 chatAutoFollow（距底部 ≤ 64px 为跟随），滚动事件更新；
+// 用户发送新消息/切换会话时恢复跟随。
+let chatAutoFollow = true;
+function isChatNearBottom() {
+  return chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight <= 64;
+}
+function scrollChatToBottom(force = false) {
+  if (!force && !chatAutoFollow) return;
+  chatAutoFollow = true;
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+function bindChatScrollFollow() {
+  chatMessages.addEventListener('scroll', () => {
+    chatAutoFollow = isChatNearBottom();
+  }, { passive: true });
+}
 const chatInput = $('#chat-input');
 const btnSend = $('#btn-send');
 const btnStop = $('#btn-stop');
@@ -611,6 +630,13 @@ const RESIZE_LIMITS = { sidebar: [200, 460], preview: [240, 640] };
 
 function clampW(v, [lo, hi]) { return Math.max(lo, Math.min(hi, v)); }
 
+/** 并排状态下预览栏允许的最大宽度：把中栏压到约 180px；继续向左拖到左缘进入全屏预览。 */
+function previewInlineMaxWidth() {
+  const root = document.documentElement;
+  const sidebarW = parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) || 0;
+  return Math.max(RESIZE_LIMITS.preview[1], window.innerWidth - sidebarW - 180);
+}
+
 function persistWidth(key, px) {
   try { localStorage.setItem(key, String(Math.round(px))); } catch (_) {}
 }
@@ -642,18 +668,43 @@ function initResizeHandles() {
 
       document.body.classList.add('resizing');
       handle.classList.add('dragging');
+      let maximizedByDrag = false;
 
       const onMove = (ev) => {
         const dx = ev.clientX - startX;
-        // 左栏：分隔带在左缘，往右拖 = 变宽；右栏：分隔带在右缘，往左拖 = 变宽
-        const next = clampW(side === 'sidebar' ? startW + dx : startW - dx, [lo, hi]);
+        // 右栏预览：向左拖变宽；可超过原 640px 上限；拖到窗口左缘或接近全宽时
+        // 直接进入应用内全屏预览（与最大化按钮/ESC 恢复同一状态），不把全屏宽度写入记忆。
+        if (side === 'preview') {
+          const raw = startW - dx;
+          const fullTrigger = ev.clientX <= 24 || raw >= window.innerWidth - 80;
+          if (fullTrigger) {
+            if (!maximizedByDrag) {
+              maximizedByDrag = true;
+              setPreviewMaximized(true);
+            }
+            return;
+          }
+          if (maximizedByDrag) {
+            maximizedByDrag = false;
+            setPreviewMaximized(false);
+          }
+          const next = clampW(raw, [lo, previewInlineMaxWidth()]);
+          root.style.setProperty(curVar, next + 'px');
+          return;
+        }
+        // 左栏：分隔带在左缘，往右拖 = 变宽
+        const next = clampW(startW + dx, [lo, hi]);
         root.style.setProperty(curVar, next + 'px');
       };
       const onUp = () => {
         document.body.classList.remove('resizing');
         handle.classList.remove('dragging');
-        const finalPx = parseFloat(root.style.getPropertyValue(curVar)) || startW;
-        persistWidth(side === 'sidebar' ? 'feather-sidebar-w' : 'feather-preview-w', finalPx);
+        if (!(side === 'preview' && maximizedByDrag)) {
+          const finalPx = parseFloat(root.style.getPropertyValue(curVar)) || startW;
+          const limit = side === 'preview' ? [lo, previewInlineMaxWidth()] : [lo, hi];
+          persistWidth(side === 'sidebar' ? 'feather-sidebar-w' : 'feather-preview-w', clampW(finalPx, limit));
+        }
+        maximizedByDrag = false;
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         window.removeEventListener('blur', onUp);
@@ -672,12 +723,14 @@ function initResizeHandles() {
     const sw = readSavedWidth('feather-sidebar-w', null);
     if (sw) root.style.setProperty('--sidebar-w', clampW(sw, RESIZE_LIMITS.sidebar) + 'px');
     const pw = readSavedWidth('feather-preview-w', null);
-    if (pw) root.style.setProperty('--preview-w', clampW(pw, RESIZE_LIMITS.preview) + 'px');
+    if (pw) root.style.setProperty('--preview-w', clampW(pw, [RESIZE_LIMITS.preview[0], previewInlineMaxWidth()]) + 'px');
   };
   applySaved();
 
   startDrag(left, 'sidebar');
   startDrag(right, 'preview');
+  // 双击右侧分隔带可切换预览最大化/恢复（与按钮、ESC 同一状态）。
+  if (right) right.addEventListener('dblclick', () => setPreviewMaximized(!previewMaximized));
 }
 
 // Config
@@ -988,6 +1041,7 @@ async function newSession() {
     if (searchInput) searchInput.value = '';
     currentSessionId = data.id;
     sessionViewEpoch += 1;
+    chatAutoFollow = true;
     clearSessionPreviewState();
     chatMessages.innerHTML = '';
     showEmptyState(true);
@@ -1009,6 +1063,7 @@ function rememberSession(id) {
 async function selectSession(id) {
   const view = ++sessionViewEpoch;
   currentSessionId = id;
+  chatAutoFollow = true;
   clearSessionPreviewState();
   chatMessages.innerHTML = '';
   showEmptyState(true);
@@ -1047,6 +1102,7 @@ async function deleteSession(id) {
     if (currentSessionId === id) {
       currentSessionId = null;
       sessionViewEpoch += 1;
+      chatAutoFollow = true;
       chatMessages.innerHTML = '';
       showEmptyState(true);
       try { localStorage.removeItem('feather-last-session'); } catch (_) { /* ignore */ }
@@ -2136,6 +2192,127 @@ function renderActiveFiles() {
   }
 }
 
+// ── 聊天区文件路径链接化 ──
+// 【做什么】把助手回复/联合报告中真实存在于工作区的文件路径变成可点击链接：
+// 点击在右侧预览打开；同时把文件登记到左栏“活跃文件”，必要时自动打开到右侧预览。
+// 【为什么存在】用户问“文件在哪”时，路径不能只是纯文本，左栏也应列出真实文件/产物。
+// 【如何实现】正则提取候选相对路径（仅常见文件扩展名，排除 URL/穿越/绝对路径）→
+// GET /api/file?meta=1 逐个校验存在（只查元数据，走同一 workspace 守卫）→ DOM 文本节点分割
+// 插入 button.file-link（不 innerHTML 未校验文本）。异步完成后若预览为空且为新输出，
+// 自动打开第一个可预览文件；旧历史回放只登记/加链接，不抢占预览。
+const FILE_MENTION_RE = /(^|[^A-Za-z0-9_./\\-])((?:\.?\/)?(?:[A-Za-z0-9_.\-\u4e00-\u9fff]+\/)*[A-Za-z0-9_.\-\u4e00-\u9fff]+\.(?:html?|mjs|cjs|js|json|css|md|txt|svg|png|jpe?g|gif|webp|bmp|ico|avif|xml|ya?ml|csv|py|tsx?|jsx|vue|sh|bat|cmd|ps1|pdf|docx?|xlsx?|pptx?))(?![A-Za-z0-9_./\\-])/gi;
+const fileMentionCache = new Map(); // path -> { promise, ts }
+
+function normalizeMentionPath(raw) {
+  let p = String(raw || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!p || p.length > 180 || p.includes('..')) return '';
+  if (/^[A-Za-z]:/.test(p) || p.startsWith('/')) return '';
+  return p;
+}
+
+function workspaceFileExists(path) {
+  const hit = fileMentionCache.get(path);
+  if (hit && Date.now() - hit.ts < 8000) return hit.promise;
+  const promise = fetch(`/api/file?meta=1&path=${encodeURIComponent(path)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => Boolean(j?.exists && j.path))
+    .catch(() => false);
+  fileMentionCache.set(path, { promise, ts: Date.now() });
+  return promise;
+}
+
+async function enhanceFileLinksIn(root, { autoOpenPreview = false, registerActive = true } = {}) {
+  if (!root || root.dataset.fileLinkBusy === '1') return;
+  const raw = root.textContent || '';
+  const candidates = [];
+  const seen = new Set();
+  FILE_MENTION_RE.lastIndex = 0;
+  let m;
+  while ((m = FILE_MENTION_RE.exec(raw))) {
+    const p = normalizeMentionPath(m[2]);
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    candidates.push(p);
+  }
+  if (!candidates.length) return;
+  root.dataset.fileLinkBusy = '1';
+  try {
+    const checked = await Promise.all(candidates.map(async (p) => ({ p, ok: await workspaceFileExists(p) })));
+    if (!root.isConnected) return;
+    const existing = checked.filter((x) => x.ok).map((x) => x.p);
+    if (!existing.length) return;
+    const verified = new Set(existing);
+
+    if (registerActive) {
+      let changed = false;
+      for (const p of existing) {
+        if (!activeFiles.has(p)) {
+          activeFiles.set(p, { action: 'read', ts: Date.now(), flashed: false });
+          changed = true;
+        }
+      }
+      if (changed) {
+        renderActiveFiles();
+        const block = $('#active-files');
+        if (block) block.classList.remove('collapsed');
+      }
+    }
+
+    const alt = existing.slice().sort((a, b) => b.length - a.length)
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const linkRe = new RegExp(`(^|[^A-Za-z0-9_./\\\\-])((?:\\.\\/)?(?:${alt.join('|')}))(?![A-Za-z0-9_./\\\\-])`, 'g');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('button, .file-link, script, style')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue || '';
+      linkRe.lastIndex = 0;
+      let mm;
+      let last = 0;
+      let frag = null;
+      while ((mm = linkRe.exec(text))) {
+        const pNorm = normalizeMentionPath(mm[2]);
+        if (!verified.has(pNorm)) continue;
+        if (!frag) frag = document.createDocumentFragment();
+        const pathStart = mm.index + mm[1].length;
+        if (pathStart > last) frag.appendChild(document.createTextNode(text.slice(last, pathStart)));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'file-link';
+        btn.dataset.path = pNorm;
+        btn.title = lang === 'zh' ? `在右侧预览打开：${pNorm}` : `Open in preview: ${pNorm}`;
+        btn.textContent = pNorm;
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openFileTab(pNorm);
+        });
+        frag.appendChild(btn);
+        last = mm.index + mm[0].length;
+      }
+      if (frag) {
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        node.parentNode.replaceChild(frag, node);
+      }
+    }
+
+    // 新完成的回答/报告：右侧预览为空时自动展示第一个可预览的真实文件（不抢占用户已选文件）。
+    if (autoOpenPreview && !currentDocPath) {
+      const target = existing.find((p) => isAutoPreviewable(p));
+      if (target) void openFileTab(target);
+    }
+  } finally {
+    delete root.dataset.fileLinkBusy;
+  }
+}
+
 /** 左栏工作区区块的悬停展开 / 复原（方案 A）。
  * mouseenter 展开（移除 .collapsed），mouseleave 若无运行中任务则复原折叠。 */
 function wireActiveFilesHover() {
@@ -2368,15 +2545,43 @@ function updateDualLive(ev, d) {
 
 function keepLiveStatusVisible() {
   if (!liveStatusEl) return;
+  // 用户向上翻阅时不移动状态条、不滚到底部，避免输出过程把视口锁死在底部。
+  if (!chatAutoFollow) return;
   if (liveStatusEl.parentElement === chatMessages && chatMessages.lastElementChild !== liveStatusEl) {
     chatMessages.appendChild(liveStatusEl);
   }
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollChatToBottom();
 }
 
 function dualProgressText(d, text) {
   const role = dualRoleText(d?.dualRole) || dualRoleText(dualLive?.role);
   return role ? `${role} · ${text}` : text;
+}
+
+/**
+ * 双 Agent 工具事件 → 左栏活跃文件 + 右侧自动预览。
+ * 与普通聊天的 tool.call/tool.result 处理保持同一契约：不修改工具结果，只做展示联动。
+ */
+function observeDualToolEvent(ev, d, toolPaths) {
+  if (ev === 'tool.call') {
+    const fp = extractFilePath(d?.name, d?.arguments);
+    if (fp) {
+      if (d?.id) toolPaths.set(d.id, fp);
+      trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
+    }
+  } else if (ev === 'tool.result') {
+    const fp = toolPaths.get(d?.id) || null;
+    if (!fp) return;
+    const ok = !toolResultIsFailure(d);
+    if (ok && (d?.name === 'write_file' || d?.name === 'edit_file')) {
+      fileMentionCache.delete(fp); // 新写入文件：刷新存在性缓存，便于随后报告链接/预览
+    }
+    if (d?.name === 'read_file') trackActiveFile(fp, 'read');
+    if (ok && isAutoPreviewable(fp)) {
+      if (currentDocPath === fp) loadDocContent(fp);
+      else if (!currentDocPath) openFileTab(fp);
+    }
+  }
 }
 
 /** 消费双 Agent SSE 事件：真实状态条文案 + 底部统计；纯展示，不改变业务结果。 */
@@ -2479,6 +2684,8 @@ async function sendMessage() {
   const msg = chatInput.value.trim();
   const hasAtts = attachments.length > 0;
   if (!msg && !hasAtts) return;
+  // 用户主动发送：视为要查看最新输出，恢复滚动跟随。
+  chatAutoFollow = true;
 
   // 渲染用户气泡：文本 + 附件缩略图
   addMessage('user', msg || (hasAtts ? '[附件]' : ''));
@@ -2687,7 +2894,7 @@ async function runChatTask(message, attachmentIds) {
         div.appendChild(btn);
       }
       g.querySelector('.tool-group-body').appendChild(div);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
+      scrollChatToBottom();
       updateToolGroupLabel();
       return div;
     }
@@ -2886,6 +3093,9 @@ async function runChatTask(message, attachmentIds) {
                     ? t('thinkingNoContent')
                     : t('thinkingStopped') + ' (' + st + ')')}</span>`;
                 }
+              } else if (assistantDiv && content) {
+                // 正文完成后再扫描文件路径：链接化并登记左栏；右侧预览为空时自动展示作品。
+                void enhanceFileLinksIn(assistantDiv.querySelector('.content'), { autoOpenPreview: true });
               }
               if (d.usage?.total_tokens) {
                 connStatusMain.textContent = `${t('completed')} (${d.usage.total_tokens} tok)`;
@@ -3142,7 +3352,11 @@ function addMessage(role, text, intent, toolInfo) {
   }
 
   chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollChatToBottom();
+  if (role === 'assistant' && typeof text === 'string' && text && !text.startsWith('&#')) {
+    // 历史回放/一次性渲染的助手消息：校验真实存在的文件路径后再链接化（不改写不存在的路径）。
+    void enhanceFileLinksIn(contentSpan);
+  }
   return div;
 }
 
@@ -3206,7 +3420,7 @@ function addSystemMessage(text) {
   div.className = 'msg system';
   div.textContent = text;
   chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollChatToBottom();
 }
 
 // Auto-resize textarea
@@ -3788,6 +4002,7 @@ function setupEvents() {
   renderActiveFiles();
   wireActiveFilesHover();
   wireActiveFilesDrop();
+  bindChatScrollFollow();
 
  // Session search
   $('#session-search').oninput = loadSessions;
@@ -4313,6 +4528,7 @@ async function runAdaptiveTask(message) {
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
     let buf = '', content = '', assistantDiv = null;
+    const toolPaths = new Map();
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -4330,6 +4546,7 @@ async function runAdaptiveTask(message) {
         try { d = JSON.parse(dataStr); } catch { continue; }
         if (viewAtStart !== sessionViewEpoch) continue;
         applyDualLiveEvent(ev, d);
+        observeDualToolEvent(ev, d, toolPaths);
         if (ev === 'started') {
           renderAdaptiveDecision(d); // 显示本次自适应决策（单/双、模型、原因）
         } else if (ev === 'model.delta' || ev === 'delta') {
@@ -4353,6 +4570,9 @@ async function runAdaptiveTask(message) {
     if (viewAtStart === sessionViewEpoch && !assistantDiv) {
       showEmptyState(false);
       assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）');
+    }
+    if (viewAtStart === sessionViewEpoch && assistantDiv && content) {
+      void enhanceFileLinksIn(assistantDiv.querySelector('.content'), { autoOpenPreview: true });
     }
   } catch (e) {
     if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
@@ -4413,6 +4633,7 @@ async function runChampionTask(message) {
     let assistantDiv = null;
     let content = '';
     let finalPayload = null;
+    const toolPaths = new Map();
 
     while (true) {
       const { done, value } = await reader.read();
@@ -4432,6 +4653,7 @@ async function runChampionTask(message) {
         // 已切到其它会话：继续读完流让服务端任务收尾，但不写新会话界面。
         if (viewAtStart !== sessionViewEpoch) continue;
         applyDualLiveEvent(ev, d);
+        observeDualToolEvent(ev, d, toolPaths);
         if (ev === 'started') {
           const model = d.devModel ? ` ${d.devModel}` : '';
           updateLiveStatus({
@@ -4533,6 +4755,7 @@ async function runChampionTask(message) {
       if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
       assistantDiv.querySelector('.content').innerHTML = '';
       assistantDiv.querySelector('.content').appendChild(wrap);
+      void enhanceFileLinksIn(wrap, { autoOpenPreview: true });
       await loadChampionState();
     }
   } catch (e) {

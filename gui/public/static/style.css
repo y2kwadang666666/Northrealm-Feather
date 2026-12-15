@@ -1294,7 +1294,8 @@ body.preview-maximized #preview-panel .doc-content { padding: 18px 28px 48px; }
    【如何实现】两条 6px 宽的全高分隔带绝对贴在 #app 左 / 右 0，z-index 盖过边栏。
              拖动时写 CSS 变量 --sidebar-w / --preview-w 实时改宽，
              body.resizing 关掉 transition 并锁滚动，保证跟手。
-             宽度约束：侧栏 200–460，预览 240–640，防拖成 0 或吞掉中栏。
+             宽度约束：侧栏 200–460；预览并排默认 240–640，拖拽可继续加宽（中栏保留约 180px），
+             继续拖到窗口左缘或接近全宽时进入 body.preview-maximized 应用内全屏预览。
    【与谁关联】app.js initResizeHandles()；变量 --sidebar-w / --preview-w。
    ═══════════════════════════════════════════════════════════════════════ */
 .divider-handle {
@@ -2344,6 +2345,32 @@ body.preview-maximized #preview-panel .doc-content { padding: 18px 28px 48px; }
   border-color: rgba(61, 155, 233, 0.22);
   color: var(--blue-2);
 }
+
+/* 聊天正文/联合报告中的真实文件路径：点击直接打开右侧预览 */
+.file-link {
+  display: inline;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 0.94em;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.file-link:hover {
+  background: var(--blue-soft);
+  text-decoration-style: solid;
+}
+[data-theme="dark"] .file-link { color: var(--blue-2); }
+[data-theme="dark"] .file-link:hover { background: rgba(61, 155, 233, 0.16); }
 
 /* ── Responsive adjustments for file workspace ── */
 @media (max-width: 900px) {
