@@ -5813,3 +5813,54 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
     `#sb-led` 带 `ok`；同 baseURL 切换模型 id 后监测目标更新且保持可用；删除全部模型后回到
     `UNCONFIGURED` 与红灯；`/api/config/import` 后可再次变为 `AVAILABLE`；浏览器无 JS 错误。
   - `tests/integration.hotfix-gui-layout.test.mjs` 2/2 PASS、`tests/unit.apikey-lifecycle.test.mjs` 11/11 PASS。
+
+---
+
+## 41. 0.9.1 双 Agent 执行过程实时反馈与运行统计
+
+### 41.1 功能定义
+最强AI协作（Developer → Reviewer → Developer）与自适应执行发送后，界面必须立即告知正在做什么：
+- 对话区持续显示实时状态条：连接模型、开发者/审核者等待模型响应、思考、生成工具参数、执行工具、
+  生成内容、等待模型恢复、审核发现问题进入整改、审核通过汇总报告等；真实 SSE 事件驱动，无事件时显示距最后事件秒数。
+- 底部状态栏在运行期间显示真实耗时、步数、工具调用（完成/总数、失败数）与请求次数，耗时持续跳动。
+- 底部展开的状态详情面板同步显示运行状态、目标、步骤、当前工具或阶段、耗时、最近请求时间与请求数。
+- 不显示未测量的 Token、上下文占用或完成百分比；任务结束后移除实时状态条并恢复正常会话状态视图，
+  联合报告与分角色 Token 仍按既有协议展示。
+
+### 41.2 涉及模块
+- `gui/server.mjs` — `/api/dual-agent` 事件附带角色与阶段事件
+- `gui/public/static/app.js` — `startDualLive/updateDualLive/renderDualStatusBar/applyDualLiveEvent`、
+  `renderLiveStatus`、`renderStatusBar`、`runChampionTask`、`runAdaptiveTask`
+- `tests/integration.hotfix-dual-feedback.test.mjs` — 真实浏览器实时反馈与 SSE 角色字段回归
+- 本节文档
+
+### 41.3 实现原理
+- 双 Agent 在独立临时会话中执行，不写当前会话事件流，因此普通 `/api/sessions/:id/status` 快照没有该任务；
+  运行反馈全部来自 `/api/dual-agent` 的真实 SSE 事件。
+- 服务端为开发者/审核者事件附加 `dualRole`，并把顶层 `dual-agent:*` 阶段事件（findings、pass、
+  remediation-takeover、recheck、verdict-completion）转发给前端；不删除或改写既有字段。
+- 前端 `startDualLive()` 在发送时建立运行态统计；`updateDualLive()` 依据真实事件累计：
+  `step.started` 更新步骤、`model.request` 增加请求数并记录最近请求时间、`model.done` 记录响应耗时、
+  `tool.call/tool.result` 按调用 id 去重统计完成/失败、`task.waiting/model.recovered` 切换等待态。
+- `renderDualStatusBar()` 以真实墙钟计算耗时，写入底部栏与状态详情面板；500ms 状态计时器与事件到达时刷新，
+  1 秒状态轮询在双 Agent 运行期间不覆盖实时数字；Token、上下文等无实时测量值的字段保持 `—`。
+- `applyDualLiveEvent()` 把事件映射为带角色前缀的实时状态文案，并在文本增量时把状态条保持在对话区末尾可见；
+  `runChampionTask`/`runAdaptiveTask` 消费完整事件类型并带会话代次守卫，切换会话后旧事件不污染新会话界面；
+  发送请求前立即启动状态条；HTTP 非 2xx 作为失败提示而不是静默结束；结束在 finally 停止计时与统计并刷新状态面板。
+
+### 41.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/server.mjs`、`gui/public/static/app.js`、`tests/integration.hotfix-dual-feedback.test.mjs`、本节文档
+- 接口：`/api/dual-agent` 事件新增 `dualRole`（developer/reviewer）字段；新增顶层阶段事件透传；无接口移除或字段改名
+- 修复的 Bug：最强AI与自适应模式发送后无实时状态反馈，长推理看起来卡死；底部耗时/步数/工具/请求数不跳动；
+  展开的状态详情显示“— / 暂无任务”；任务长文本输出时状态条被推到视野外；非 2xx 响应静默结束
+- 风险预警：双 Agent 运行中 Token/上下文/KV 无实时测量值，界面显示 `—` 并在联合报告展示分角色 Token；
+  任务结束后状态详情恢复为当前会话状态快照（双 Agent 不写入当前会话事件流）
+- 测试证据：
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 2/2 PASS：真实 GUI + 真实浏览器 + 延迟模型服务走完整
+    最强AI入口，发送瞬间出现实时状态条和底部耗时/步数/工具/请求数字；采样到“开发者·正在执行工具/write_file”、
+    “审核者”阶段、“正在生成内容/思考/等待模型响应”；底部步数 1 步、工具 1/1、请求数≥2、耗时多值递增；
+    状态详情显示 RUNNING、目标、步骤、当前工具/阶段、请求数；最终渲染联合报告且实时状态条移除、无 JS 异常；
+    原始 HTTP 校验 `/api/dual-agent` 事件带 `dualRole=developer/reviewer` 且下发 `dual-agent:pass`、`final.verdict=PASS`。
+  - 定向回归 24/24 PASS：最强AI国际化、GUI 回归、完整窗口布局、预览、会话列表竞态、工具状态、
+    综合异常、模型状态同步、Token 口径与新增双 Agent 反馈测试。
+  - 双 Agent 核心与取消链路回归 21/21 PASS：D01–D11、GUI 双 Agent 取消、仲裁模型独立性。
