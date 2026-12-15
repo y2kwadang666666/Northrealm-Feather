@@ -786,6 +786,7 @@ const server = http.createServer(async (req, res) => {
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({ cliName: cfg.activeModel || undefined });
+      syncModelHealthMonitor();
       json(res, 200, { ok: true, added, updated, activeModel: cfg.activeModel });
       return;
     }
@@ -948,19 +949,7 @@ const server = http.createServer(async (req, res) => {
       }
       const activeName = cfg.activeModel || models[0]?.name || '';
       config = resolveModelConfig({ cliName: activeName || undefined });
-      if (modelChanged) {
-        const newModel = models.find((m) => m.name === cfg.activeModel);
-        if (newModel) {
-          const newBase = newModel.baseURL;
-          if (newBase !== config.baseURL) {
-            healthMonitor?.stop();
-            healthMonitor = getHealthMonitor(newBase, newModel.modelId, (evt) => {
-              broadcastModelEvent(evt);
-              if (evt.type === 'model.recovered') autoResumeWaitingTasks();
-            });
-          }
-        }
-      }
+      if (modelChanged) syncModelHealthMonitor();
       json(res, 200, { ok: true, activeModel: cfg.activeModel, maxSteps: cfg.maxSteps, language: cfg.language });
       return;
     }
@@ -989,6 +978,7 @@ const server = http.createServer(async (req, res) => {
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({});
+      syncModelHealthMonitor();
       json(res, 200, { ok: true });
       return;
     }
@@ -1011,13 +1001,7 @@ const server = http.createServer(async (req, res) => {
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({});
-      if (config.baseURL) {
-        healthMonitor?.stop();
-        healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
-          broadcastModelEvent(evt);
-          if (evt.type === 'model.recovered') autoResumeWaitingTasks();
-        });
-      }
+      syncModelHealthMonitor();
       json(res, 200, { ok: true });
       return;
     }
@@ -1746,7 +1730,14 @@ function broadcastModelEvent(evt) {
 }
 
 let healthMonitor = null;
-if (config.baseURL) {
+/**
+ * 模型配置变化后重建健康监测器：清掉旧监测器并立即探测当前配置，
+ * 保证 /api/model-status 与界面连接状态同步（保存模型、切换模型、导入/删除模型后不再停留在 UNCONFIGURED）。
+ */
+function syncModelHealthMonitor() {
+  healthMonitor?.stop();
+  healthMonitor = null;
+  if (!config.baseURL) return;
   healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
     broadcastModelEvent(evt);
     if (evt.type === 'model.recovered') {
@@ -1754,6 +1745,7 @@ if (config.baseURL) {
     }
   });
 }
+syncModelHealthMonitor();
 
 async function autoResumeWaitingTasks() {
   const list = store.list(100);

@@ -173,6 +173,10 @@ export class ModelHealthMonitor {
     this._stopped = true;
     this._clearTimer();
   }
+
+  isStopped() {
+    return this._stopped;
+  }
 }
 
 const _monitors = new Map();
@@ -180,12 +184,21 @@ const _monitors = new Map();
 export function getHealthMonitor(baseURL, modelId, onStateChange) {
   const key = baseURL.replace(/\/+$/, '');
   let monitor = _monitors.get(key);
+  // 已停止或切换了模型 id 的旧监测器不能复用：删除后重建，否则状态会永远停留在旧值/停止态。
+  if (monitor && (monitor.isStopped() || (modelId && monitor.modelId !== modelId))) {
+    const prevCb = monitor.onStateChange;
+    monitor.stop();
+    _monitors.delete(key);
+    monitor = new ModelHealthMonitor({ baseURL: key, modelId, onStateChange: onStateChange || prevCb });
+    _monitors.set(key, monitor);
+    return monitor;
+  }
   if (!monitor) {
     monitor = new ModelHealthMonitor({ baseURL: key, modelId, onStateChange });
     _monitors.set(key, monitor);
   } else if (onStateChange) {
     const prev = monitor.onStateChange;
-    monitor.onStateChange = (evt) => { prev?.(evt); onStateChange(evt); };
+    if (prev !== onStateChange) monitor.onStateChange = (evt) => { prev?.(evt); onStateChange(evt); };
   }
   return monitor;
 }
@@ -196,5 +209,5 @@ export function stopAllMonitors() {
 }
 
 export function allMonitorsSnapshot() {
-  return [..._monitors.values()].map((m) => m.snapshot());
+  return [..._monitors.values()].filter((m) => !m.isStopped()).map((m) => m.snapshot());
 }
