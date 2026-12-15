@@ -6031,3 +6031,10 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
     `/api/preview?path=live-check.html` 并返回页面内容。
   - 真实浏览器实测：把用户实际生成的 `index.html` 复制到隔离工作区，在应用右侧预览打开后正确渲染
     `3D 粒子地球 — 拖拽旋转 / 滚轮缩放`（WebGL 粒子球、黑色背景），不再是只有底色的空白预览。
+
+### 44.6 浏览器打开入口（保留 0.9 的浏览器查看路径）
+- 预览操作条对 `.html` / `.htm` 额外显示“浏览器打开”（`#pv-act-open-browser`）：
+  点击 `window.open('/api/preview?path=...', '_blank', 'noopener')` 在新标签页运行同一沙箱预览文档；
+  非 HTML 文件隐藏该按钮。与 0.9 在浏览器直接查看作品的方式保持一致，同时仍受预览 CSP sandbox 隔离。
+- 测试补充：`tests/integration.hotfix-preview.test.mjs` 断言 HTML 文件按钮可见且点击打开
+  `/api/preview?path=old.html`；切换到 PNG 后按钮隐藏。
