@@ -283,6 +283,13 @@ export function createSessionStore(dataDir) {
     }
 
     const lastEvent = all.length ? all[all.length - 1] : null;
+    // 缺失/不可用 usage 在事件流里仍可能带 0 占位；只有实测或明确 measured/partial 才向界面报 Token 数值。
+    const usageReported = Boolean(lastUsage && (
+      lastUsage.source === 'measured'
+      || lastUsage.status === 'measured'
+      || lastUsage.status === 'partial'
+      || Number(lastUsage.total_tokens) > 0
+    ));
     const startedAt = task?.createdAt ?? null;
     const durationMs = lastMetrics?.durationMs
       ?? (startedAt && finishedAt ? Date.parse(finishedAt) - Date.parse(startedAt) : null);
@@ -320,11 +327,11 @@ export function createSessionStore(dataDir) {
         ttftMs: lastDone?.ttftMs ?? null,
         lastDurationMs: lastDone?.durationMs ?? null,
         finishReason: lastDone?.finishReason ?? null,
-        promptTokens: lastUsage?.prompt_tokens ?? null,
-        completionTokens: lastUsage?.completion_tokens ?? null,
-        totalTokens: lastUsage?.total_tokens ?? null,
+        promptTokens: usageReported ? (lastUsage.prompt_tokens ?? null) : null,
+        completionTokens: usageReported ? (lastUsage.completion_tokens ?? null) : null,
+        totalTokens: usageReported ? (lastUsage.total_tokens ?? null) : null,
         requests: lastUsage?.requests ?? requestCount,
-        tokenSource: lastUsage?.source ?? null,
+        tokenSource: usageReported ? (lastUsage.source ?? null) : null,
       } : null,
     };
 

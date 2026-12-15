@@ -18,6 +18,7 @@
 // State
 let currentSessionId = null;
 let sessionsLoadSeq = 0;
+let sessionViewEpoch = 0;
 let isRunning = false;
 let lang = 'zh';
 let modelStatusTimer = null;
@@ -974,6 +975,7 @@ async function newSession() {
     const searchInput = $('#session-search');
     if (searchInput) searchInput.value = '';
     currentSessionId = data.id;
+    sessionViewEpoch += 1;
     clearSessionPreviewState();
     chatMessages.innerHTML = '';
     showEmptyState(true);
@@ -993,6 +995,7 @@ function rememberSession(id) {
 }
 
 async function selectSession(id) {
+  const view = ++sessionViewEpoch;
   currentSessionId = id;
   clearSessionPreviewState();
   chatMessages.innerHTML = '';
@@ -1001,8 +1004,10 @@ async function selectSession(id) {
   sessionTitle.textContent = formatSessionLabel({ id });
   try {
     const r = await fetch('/api/sessions/' + id);
+    if (view !== sessionViewEpoch) return false;
     if (!r.ok) return false;
     const data = await r.json();
+    if (view !== sessionViewEpoch) return false;
     showEmptyState(data.messages.length === 0);
     for (const m of data.messages) {
       addMessage(m.role, m.content, m.intent);
@@ -1018,7 +1023,7 @@ async function selectSession(id) {
     refreshStatusPanel();
     return true;
   } catch (e) {
-    console.error('loadHistory:', e);
+    if (view === sessionViewEpoch) console.error('loadHistory:', e);
     return false;
   }
 }
@@ -1029,6 +1034,7 @@ async function deleteSession(id) {
     await fetch('/api/sessions/' + id, { method: 'DELETE' });
     if (currentSessionId === id) {
       currentSessionId = null;
+      sessionViewEpoch += 1;
       chatMessages.innerHTML = '';
       showEmptyState(true);
       try { localStorage.removeItem('feather-last-session'); } catch (_) { /* ignore */ }
@@ -2290,6 +2296,7 @@ async function runChatTask(message, attachmentIds) {
  // 运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
  // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
@@ -2440,6 +2447,8 @@ async function runChatTask(message, attachmentIds) {
 
         try {
           const d = JSON.parse(dataStr);
+          // 已切到其它会话：继续读完流以免影响服务端任务，但不得把旧事件写进新会话界面。
+          if (viewAtStart !== sessionViewEpoch) continue;
           switch (event) {
             case 'step.started':
               updateLiveStatus({ step: d.step || 0, label: lang === 'zh' ? '正在执行步骤…' : 'Starting step…' });
@@ -2611,20 +2620,22 @@ async function runChatTask(message, attachmentIds) {
       }
     }
   } catch (e) {
-    if (e.name !== 'AbortError') {
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
       setTaskStatus('Error: ' + e.message, 'error');
       addMessage('tool', `&#9888; ${esc(e.message)}`);
     }
   }
 
-  stopLiveStatus();
+  if (viewAtStart === sessionViewEpoch) {
+    stopLiveStatus();
+    chatInput.focus();
+  }
   isRunning = false;
   btnStop.disabled = true;
   updateSendState();
   currentAbort = null;
   updateModelStatus();
   refreshStatusPanel(); // 任务结束后刷新状态面板
-  chatInput.focus();
 }
 
 /**
