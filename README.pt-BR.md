@@ -61,6 +61,9 @@ não em minutos.
 | Configurações | Seletor de modelo |
 |---|---|
 | ![Configurações](docs/screenshots/en/03-settings.png) | ![Seletor de modelo](docs/screenshots/en/04-model-menu.png) |
+| Champion mode | Dual-Agent (Developer + Reviewer) |
+|---|---|
+| ![Champion mode](docs/screenshots/en/05-champion.png) | ![Dual-Agent](docs/screenshots/en/06-dual-agent.png) |
 
 ---
 
@@ -361,7 +364,42 @@ $ feather run "Use my_tool to process report.csv"
 Referência completa: [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md).
 Exemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
+
+### v0.9.0 — 4-Group Adaptive Benchmark (qwen38-27b-vllm, 12/15)
+
+Four groups × three file tiers (S=2 files, M=6 files, L=15 files), each run through
+the full AgentLoop with `--no-adaptive` (deterministic path, no subtask delegation):
+
+| Group | Config | S (2 files) | M (6 files) | L (15 files) |
+|---|---|---|---|---|
+| A | layering off, attention off | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| B | layering on, attention off | 14630 tok, 2 req, PASS | 16303 tok, 2 req, PASS | 20110 tok, 2 req, PASS |
+| C | layering off, attention on | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| D | all on | 14630 tok, 2 req, PASS ×3 | 16303 tok, 2 req, PASS ×3 | 20110 tok, 2 req, PASS ×3 |
+
+D vs A token overhead: **2–4%** (was 7–14% on 12/06 baseline). D group ran 3× per tier
+for stability; all 18 runs passed with 0 failures, 0 subtasks, 0 compactions.
+TTFT: 97–258 ms (warm), first request 468–1620 ms (cold).
+
+### v0.9.0 — B-E Benchmark (qwen3.5:9b Ollama, 12/15)
+
+Baseline (layering off) vs adaptive (layering auto), S (2 files) and L (8 files), 3 runs each:
+
+| Run | Config | Tier | Avg Token | Avg Requests | Median Wall | Median Cached | Success |
+|---|---|---|---|---|---|---|---|
+| AS | baseline | S (2) | 28792 | 3 | 6041 ms | 25980 | 3/3 |
+| AL | baseline | L (8) | 242435 | 9 | 21288 ms | 226116 | 3/3 |
+| ES | adaptive | S (2) | 29935 | 3 | 5904 ms | 27126 | 3/3 |
+| EL | adaptive | L (8) | 251019 | 9 | 21399 ms | 234711 | 3/3 |
+
+Adaptive mode adds **~4% tokens** (ES vs AS: 29935 vs 28792; EL vs AL: 251019 vs 242435)
+for the layering overhead. Wall time is within 2% between baseline and adaptive.
+TTFT after cold start: 112–215 ms (S), 118–276 ms (L). Cached tokens: 85–93% of prompt.
+All 12 runs passed, 0 failures, 0 compactions, 0 subtasks.
+
+
 ## Roadmap
+- **v0.9.0** — Major release: dual-Agent collaboration (Developer + Reviewer), AI Champion competition with arbitration, free model role assignment, full GUI internationalization (10 languages), model configuration center, file preview (SVG/HTML/PNG/TXT/JSON with source toggle), adaptive load control, dynamic execution budget, project memory, 1004 automated tests.
 
 - **v0.8.2** — Fundação de criação de documentos nativos lançada: Word (criar / imagens / tabelas / seções), Excel (criar / várias folhas / fórmulas / formatação condicional / **gráficos nativos realmente editáveis** — barras/linhas/rosca), PowerPoint (criar / layouts / imagens / design visual básico), Markdown, HTML, síntese de documentos multi-fonte, modificação de Word existente, leitura de documentos e tratamento de anexos, entrada unificada de ferramenta GUI/CLI/subtarefa. 667/669 testes automatizados, verificado com Microsoft Excel 16 real (5/5 cenários, sem caixa de reparo).
 - **v0.8.0** — Geração de documentos: preservação de títulos H1 em Markdown→Word/Excel/PPT, referências de gráficos nativos Excel com nomes de folha corretos, mesclagem multi-fonte com H1 por fonte, modificação de documentos Word (modify_word_doc), 77/77 testes, verificado com MS Office COM.

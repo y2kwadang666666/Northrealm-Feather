@@ -56,6 +56,9 @@
 | 設定中心 | 模型切換 |
 |---|---|
 | ![設定](docs/screenshots/03-settings.png) | ![模型切換](docs/screenshots/04-model-menu.png) |
+| 巅峰 AI 对决 | 双 Agent 协作（开发者 + 审核员） |
+|---|---|
+| ![巅峰对决](docs/screenshots/05-champion.png) | ![双 Agent 协作](docs/screenshots/06-dual-agent.png) |
 
 ---
 
@@ -351,7 +354,40 @@ $ feather run "Use my_tool to process report.csv"
 完整參考：[docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.md)。
 可執行範例：[examples/extensions/file-info.mjs](examples/extensions/file-info.mjs)。
 
+
+### v0.9.0 — 四组自适应基准（qwen38-27b-vllm，12/15）
+
+四组 × 三档（S=2 文件，M=6 文件，L=15 文件），全部走完整 AgentLoop（`--no-adaptive`，
+确定性路径，不触发子任务委托）：
+
+| 组 | 配置 | S（2 文件） | M（6 文件） | L（15 文件） |
+|---|---|---|---|---|
+| A | 分层关 + 注意力关 | 14054 tok, 2 请求, PASS | 15727 tok, 2 请求, PASS | 19619 tok, 2 请求, PASS |
+| B | 分层开 + 注意力关 | 14630 tok, 2 请求, PASS | 16303 tok, 2 请求, PASS | 20110 tok, 2 请求, PASS |
+| C | 分层关 + 注意力开 | 14054 tok, 2 请求, PASS | 15727 tok, 2 请求, PASS | 19619 tok, 2 请求, PASS |
+| D | 全开 | 14630 tok, 2 请求, PASS ×3 | 16303 tok, 2 请求, PASS ×3 | 20110 tok, 2 请求, PASS ×3 |
+
+D 组相对 A 组 Token 开销：**2–4%**（12/06 基线为 7–14%）。D 组每档跑 3 次，
+18 次全部通过，0 失败、0 子任务、0 压缩。TTFT：97–258 ms（热），首请求 468–1620 ms（冷）。
+
+### v0.9.0 — B-E 基准（qwen3.5:9b Ollama，12/15）
+
+基线（分层关）vs 自适应（分层 auto），S（2 文件）和 L（8 文件），各 3 次：
+
+| 运行 | 配置 | 档位 | 平均 Token | 平均请求 | 中位墙钟 | 中位缓存 | 成功 |
+|---|---|---|---|---|---|---|---|
+| AS | 基线 | S（2） | 28792 | 3 | 6041 ms | 25980 | 3/3 |
+| AL | 基线 | L（8） | 242435 | 9 | 21288 ms | 226116 | 3/3 |
+| ES | 自适应 | S（2） | 29935 | 3 | 5904 ms | 27126 | 3/3 |
+| EL | 自适应 | L（8） | 251019 | 9 | 21399 ms | 234711 | 3/3 |
+
+自适应模式 Token 开销约 **4%**（ES vs AS：29935 vs 28792；EL vs AL：251019 vs 242435），
+来自分层开销。墙钟时间在基线与自适应之间差异 <2%。冷启动后 TTFT：112–215 ms（S）、
+118–276 ms（L）。缓存 Token 占 prompt 的 85–93%。12 次全部通过，0 失败、0 压缩、0 子任务。
+
+
 ## 路線圖
+- **v0.9.0** — 重大版本：双 Agent 协作（开发者 + 审核员）、AI 高手竞争与仲裁、自由模型角色分配、GUI 全国际化（10 语言）、模型配置中心、文件预览（SVG/HTML/PNG/TXT/JSON + 源码切换）、自适应负载控制、动态执行预算、项目记忆、1004 项自动化测试。
 
 - **v0.8.2** — 原生文件創作底層正式發布：Word（建立/圖片/表格/章節）、Excel（建立/多工作表/公式/條件格式/**可真正編輯的原生圖表**——長條形/折線/圓餅圖）、PowerPoint（建立/版面配置/圖片/基礎視覺設計）、Markdown、HTML、多來源文件綜合、現有 Word 文件修改、文件讀取與附件處理、GUI/CLI/子工作統一工具入口。667/669 自動化測試，真實 Microsoft Excel 16 驗證通過（5/5 場景、無修復對話框）。
 - **v0.8.0** — 文件產生強化：Markdown→Word/Excel/PPT 的 H1 標題保留、Excel 原生圖表引用正確工作表名、多源合併保留各來源 H1、Word 文件修改（modify_word_doc）、77/77 文件測試、MS Office COM 驗證通過。

@@ -60,6 +60,9 @@ cuantizado en un PC doméstico complete trabajo de ingeniería real en segundos 
 | Ajustes | Selector de modelo |
 |---|---|
 | ![Ajustes](docs/screenshots/en/03-settings.png) | ![Selector de modelo](docs/screenshots/en/04-model-menu.png) |
+| Champion mode | Dual-Agent (Developer + Reviewer) |
+|---|---|
+| ![Champion mode](docs/screenshots/en/05-champion.png) | ![Dual-Agent](docs/screenshots/en/06-dual-agent.png) |
 
 ---
 
@@ -295,6 +298,39 @@ Feather está diseñado para elevar la utilización efectiva de la inteligencia 
 
 Las cifras exactas por entorno dependen del modelo y del hardware en uso; el proyecto registra líneas base medidas en su auditoría interna.
 
+
+### v0.9.0 - 4-Group Adaptive Benchmark (qwen38-27b-vllm, 12/15)
+
+Four groups x three file tiers (S=2 files, M=6 files, L=15 files), each run through
+the full AgentLoop with `--no-adaptive` (deterministic path, no subtask delegation):
+
+| Group | Config | S (2 files) | M (6 files) | L (15 files) |
+|---|---|---|---|---|
+| A | layering off, attention off | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| B | layering on, attention off | 14630 tok, 2 req, PASS | 16303 tok, 2 req, PASS | 20110 tok, 2 req, PASS |
+| C | layering off, attention on | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| D | all on | 14630 tok, 2 req, PASS x3 | 16303 tok, 2 req, PASS x3 | 20110 tok, 2 req, PASS x3 |
+
+D vs A token overhead: **2-4%** (was 7-14% on 12/06 baseline). D group ran 3x per tier
+for stability; all 18 runs passed with 0 failures, 0 subtasks, 0 compactions.
+TTFT: 97-258 ms (warm), first request 468-1620 ms (cold).
+
+### v0.9.0 - B-E Benchmark (qwen3.5:9b Ollama, 12/15)
+
+Baseline (layering off) vs adaptive (layering auto), S (2 files) and L (8 files), 3 runs each:
+
+| Run | Config | Tier | Avg Token | Avg Requests | Median Wall | Median Cached | Success |
+|---|---|---|---|---|---|---|---|
+| AS | baseline | S (2) | 28792 | 3 | 6041 ms | 25980 | 3/3 |
+| AL | baseline | L (8) | 242435 | 9 | 21288 ms | 226116 | 3/3 |
+| ES | adaptive | S (2) | 29935 | 3 | 5904 ms | 27126 | 3/3 |
+| EL | adaptive | L (8) | 251019 | 9 | 21399 ms | 234711 | 3/3 |
+
+Adaptive mode adds **~4% tokens** (ES vs AS: 29935 vs 28792; EL vs AL: 251019 vs 242435)
+for the layering overhead. Wall time is within 2% between baseline and adaptive.
+TTFT after cold start: 112-215 ms (S), 118-276 ms (L). Cached tokens: 85-93% of prompt.
+All 12 runs passed, 0 failures, 0 compactions, 0 subtasks.
+
 ## API de extensión (v0.8.0)
 
 v0.8.0 define la **interfaz de extensión de herramienta genérica**. Los programadores pueden registrar herramientas personalizadas como archivos ES Module independientes — sin modificación del núcleo, sin recompilar, sin framework de plugins.
@@ -361,6 +397,7 @@ Referencia completa: [docs/EXTENSION_DEVELOPMENT.md](docs/EXTENSION_DEVELOPMENT.
 Ejemplo funcional: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
 ## Hoja de ruta
+- **v0.9.0** — Major release: dual-Agent collaboration (Developer + Reviewer), AI Champion competition with arbitration, free model role assignment, full GUI internationalization (10 languages), model configuration center, file preview (SVG/HTML/PNG/TXT/JSON with source toggle), adaptive load control, dynamic execution budget, project memory, 1004 automated tests.
 
 - **v0.8.2** — Fundación de creación de documentos nativos liberada: Word (crear / imágenes / tablas / secciones), Excel (crear / varias hojas / fórmulas / formato condicional / **gráficos nativos realmente editables** — barras/líneas/torta), PowerPoint (crear / maquetas / imágenes / diseño visual básico), Markdown, HTML, síntesis de documentos multi-fuente, modificación de Word existente, lectura de documentos y manejo de adjuntos, entrada unificada de herramienta GUI/CLI/subtarea. 667/669 pruebas automáticas, verificado con Microsoft Excel 16 real (5/5 escenarios, sin cuadro de reparación).
 - **v0.8.0** — Generación de documentos: preservación de encabezados H1 en Markdown→Word/Excel/PPT, referencias de gráficos nativos de Excel con nombres de hoja correctos, fusión multi-fuente con H1 por fuente, modificación de documentos Word (modify_word_doc), 77/77 pruebas, verificado con MS Office COM.

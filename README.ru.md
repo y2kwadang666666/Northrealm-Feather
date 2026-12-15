@@ -61,6 +61,9 @@ GPU (6–8 ГБ VRAM) и малых KV-кэшей (4K–8K рабочий кон
 | Настройки | Переключатель моделей |
 |---|---|
 | ![Настройки](docs/screenshots/en/03-settings.png) | ![Переключатель моделей](docs/screenshots/en/04-model-menu.png) |
+| Champion mode | Dual-Agent (Developer + Reviewer) |
+|---|---|
+| ![Champion mode](docs/screenshots/en/05-champion.png) | ![Dual-Agent](docs/screenshots/en/06-dual-agent.png) |
 
 ---
 
@@ -296,6 +299,39 @@ Feather построен так, чтобы повышать реальную э
 
 Точные цифры для конкретной среды зависят от используемой модели и оборудования; проект фиксирует измеренные базовые линии во внутренних аудиторских материалах.
 
+
+### v0.9.0 - 4-Group Adaptive Benchmark (qwen38-27b-vllm, 12/15)
+
+Four groups x three file tiers (S=2 files, M=6 files, L=15 files), each run through
+the full AgentLoop with `--no-adaptive` (deterministic path, no subtask delegation):
+
+| Group | Config | S (2 files) | M (6 files) | L (15 files) |
+|---|---|---|---|---|
+| A | layering off, attention off | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| B | layering on, attention off | 14630 tok, 2 req, PASS | 16303 tok, 2 req, PASS | 20110 tok, 2 req, PASS |
+| C | layering off, attention on | 14054 tok, 2 req, PASS | 15727 tok, 2 req, PASS | 19619 tok, 2 req, PASS |
+| D | all on | 14630 tok, 2 req, PASS x3 | 16303 tok, 2 req, PASS x3 | 20110 tok, 2 req, PASS x3 |
+
+D vs A token overhead: **2-4%** (was 7-14% on 12/06 baseline). D group ran 3x per tier
+for stability; all 18 runs passed with 0 failures, 0 subtasks, 0 compactions.
+TTFT: 97-258 ms (warm), first request 468-1620 ms (cold).
+
+### v0.9.0 - B-E Benchmark (qwen3.5:9b Ollama, 12/15)
+
+Baseline (layering off) vs adaptive (layering auto), S (2 files) and L (8 files), 3 runs each:
+
+| Run | Config | Tier | Avg Token | Avg Requests | Median Wall | Median Cached | Success |
+|---|---|---|---|---|---|---|---|
+| AS | baseline | S (2) | 28792 | 3 | 6041 ms | 25980 | 3/3 |
+| AL | baseline | L (8) | 242435 | 9 | 21288 ms | 226116 | 3/3 |
+| ES | adaptive | S (2) | 29935 | 3 | 5904 ms | 27126 | 3/3 |
+| EL | adaptive | L (8) | 251019 | 9 | 21399 ms | 234711 | 3/3 |
+
+Adaptive mode adds **~4% tokens** (ES vs AS: 29935 vs 28792; EL vs AL: 251019 vs 242435)
+for the layering overhead. Wall time is within 2% between baseline and adaptive.
+TTFT after cold start: 112-215 ms (S), 118-276 ms (L). Cached tokens: 85-93% of prompt.
+All 12 runs passed, 0 failures, 0 compactions, 0 subtasks.
+
 ## API расширения (v0.8.0)
 
 v0.8.0 определяет **универсальный интерфейс расширения инструментов**. Программисты могут регистрировать собственные инструменты как самостоятельные файлы ES Module — без изменения ядра, без пересборки, без plugin-фреймворка.
@@ -362,6 +398,7 @@ $ feather run "Use my_tool to process report.csv"
 Рабочий пример: [examples/extensions/file-info.mjs](examples/extensions/file-info.mjs).
 
 ## Дорожная карта
+- **v0.9.0** — Major release: dual-Agent collaboration (Developer + Reviewer), AI Champion competition with arbitration, free model role assignment, full GUI internationalization (10 languages), model configuration center, file preview (SVG/HTML/PNG/TXT/JSON with source toggle), adaptive load control, dynamic execution budget, project memory, 1004 automated tests.
 
 - **v0.8.2** — Нatives фундамент создания документов выпущен: Word (создание / изображения / таблицы / разделы), Excel (создание / несколько листов / формулы / условное форматирование / **реально редактируемые нативные диаграммы** — столбчатые/линейные/кольцевые), PowerPoint (создание / раскладки / изображения / базовый визуальный дизайн), Markdown, HTML, синтез документов из нескольких источников, модификация существующих Word, чтение документов и обработка вложений, единый вход GUI/CLI/подзадача. 667/669 автотестов, проверено реальным Microsoft Excel 16 (5/5 сценариев, без окна ремонта).
 - **v0.8.0** — Генерация документов: сохранение заголовков H1 в Markdown→Word/Excel/PPT, нативные ссылки Excel-диаграмм с корректными именами листов, объединение multi-source с H1 по каждому источнику, модификация Word-документов (modify_word_doc), 77/77 тестов, проверено MS Office COM.

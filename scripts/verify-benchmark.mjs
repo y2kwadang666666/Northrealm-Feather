@@ -136,7 +136,7 @@ async function runOnce(group, size, env, runIdx) {
   const ws = tmp(tag); const dataDir = tmp(`${tag}-data`);
   setupWorkspace(ws, n);
   const g = GROUPS[group];
-  const args = ['run', goalFor(n), '--workspace', ws, '--data-dir', dataDir, '--max-steps', '40', '--context-window', '32768', '--max-output', '1024'];
+  const args = ['run', goalFor(n), '--workspace', ws, '--data-dir', dataDir, '--max-steps', '40', '--context-window', '32768', '--max-output', '1024', '--no-adaptive'];
   if (!g.delegation) args.push('--no-delegation');
   if (!g.workingSet) args.push('--no-working-set');
   const r = await runCli(args, { env, timeoutMs: 300000 });
