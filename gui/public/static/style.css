@@ -1185,6 +1185,27 @@ body.resizing *::after { transition: none !important; }
 #preview-panel .doc-path { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 #preview-panel .doc-content { padding: 14px 18px 36px; }
 
+/* Application-level preview maximize. No Fullscreen API, no session/layout state changes. */
+body.preview-maximized #sidebar,
+body.preview-maximized #main,
+body.preview-maximized #divider-left,
+body.preview-maximized #divider-right { display: none !important; }
+body.preview-maximized #preview-panel {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  min-width: 100vw;
+  height: 100vh;
+  max-width: none;
+  opacity: 1;
+  border: 0;
+  border-radius: 0;
+  z-index: 300;
+  box-shadow: none;
+}
+body.preview-maximized #preview-panel::before { display: none; }
+body.preview-maximized #preview-panel .doc-content { padding: 18px 28px 48px; }
+
    拖拽调整宽度（左栏 / 右预览栏）
              即可改边栏宽度，拖完记回 localStorage，下次打开沿用。
              或文件预览；拖拽是最直接、无需菜单的方式。

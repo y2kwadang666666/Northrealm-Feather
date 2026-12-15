@@ -1462,6 +1462,27 @@ function closePreview() {
   applyPanelState();
 }
 
+/** 应用内预览最大化：只改布局 class，不改会话、当前文件、iframe sandbox 或已保存宽度。 */
+let previewMaximized = false;
+function setPreviewMaximized(on) {
+  previewMaximized = Boolean(on);
+  document.body.classList.toggle('preview-maximized', previewMaximized);
+  if (previewMaximized) {
+    previewOpen = true;
+    applyPanelState();
+  }
+  const btn = $('#btn-maximize-preview');
+  if (btn) {
+    btn.title = previewMaximized
+      ? (lang === 'zh' ? '恢复布局' : 'Restore layout')
+      : (lang === 'zh' ? '最大化预览' : 'Maximize preview');
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = previewMaximized
+      ? '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v3H3M10 13v-3h3M3 10h3V7M13 6h-3V3"/></svg>'
+      : '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/></svg>';
+  }
+}
+
 /** 操作条反馈提示（1.6s 后淡出） */
 function previewFeedback(msg) {
   const el = $('#pv-act-feedback');
@@ -3333,6 +3354,8 @@ function setupEvents() {
  // Status panel toggle
   const btnPanel = $('#btn-toggle-panel');
   if (btnPanel) btnPanel.onclick = togglePanel;
+  const btnMaxPreview = $('#btn-maximize-preview');
+  if (btnMaxPreview) btnMaxPreview.onclick = () => setPreviewMaximized(!previewMaximized);
  // 窄屏侧栏抽屉（菜单按钮）
   const btnMenu = $('#btn-menu');
   if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
@@ -3467,7 +3490,9 @@ function setupEvents() {
     b.onclick = () => setScCat(b.dataset.cat);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#settings-overlay').classList.contains('hidden')) closeSettings();
+    if (e.key !== 'Escape') return;
+    if (previewMaximized) { setPreviewMaximized(false); return; }
+    if (!$('#settings-overlay').classList.contains('hidden')) closeSettings();
   });
  // 语言持久化（写入 config.language，下次启动沿用）
   $('#pref-lang').onchange = (e) => {
