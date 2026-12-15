@@ -1,22 +1,4 @@
-#!/usr/bin/env node
-/**
- * 【做什么】 核心能力真实验证：任务分层 + 注意力控制 + 32K 连续任务 + 四组对照。
- * 【为什么存在】 的三大核心能力必须用**真实模型**跑出可对比数据，不能只靠单测。
- * 这里通过真实 CLI（cli/main.mjs，与产品完全同一套 Core）跑任务，用程序独立核验结果，
- * 并记录完整成本（模型请求数/token/子任务数/压缩次数/耗时）。
- * 【如何实现】
- * - 复用 acceptance.mjs 的 runCli 模式（spawn 真实 CLI 子进程）。
- * - 每组任务独立临时工作目录 + 独立 data-dir，从事件日志解析真实指标。
- * - 四组对照：A=分层关+压缩关 / B=分层开+压缩关 / C=分层关+压缩开 / D=全开。
- * 开关用 --no-delegation / --no-working-set / --no-compaction（内部基准用，不要求暴露为产品配置）。
- * - 32K 连续任务：累计处理信息远超单次窗口，验证能持续工作而非只完成短任务。
- * - 输出机器可读 JSON（docs/audits/ENCHMARK.json）。
- * 【不可破坏的约定】
- * - 所有指标从事件日志独立解析，不信任模型自述。
- * - 子任务/摘要的 token 全部计入总成本。
- * - 任务未达成独立核验条件 → FAIL，不省略失败样本。
- * - 模型离线 → 标记 BLOCKED，不得用模拟冒充。
- */
+// Script: verify-core.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,7 +30,6 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -56,7 +37,6 @@ async function modelAvailable() {
   return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
-/** 从 data-dir 解析真实指标（独立于模型自述） */
 function metricsOf(dataDir) {
   const sdir = path.join(dataDir, 'sessions');
   const out = {
@@ -96,7 +76,6 @@ function metricsOf(dataDir) {
         case 'model.done': if (e.data.ttftMs) out.ttfts.push(e.data.ttftMs); if (e.data.durationMs) out.durations.push(e.data.durationMs); break;
         case 'turn.no_progress': out.noProgress += 1; break;
         case 'task.created':
- // 子任务会话：goal 里带"这是一个子任务"标记
           if (String(e.data.task?.goal ?? '').includes('这是一个子任务')) { subtask = true; out.subtaskSessions += 1; }
           break;
         case 'task.state':
@@ -116,12 +95,8 @@ function record(id, name, status, detail, metrics, evidence) {
   if (detail) log(`     ${detail}`);
 }
 
-//
-// 复杂基准任务：软件开发 + 缺陷修复（足够复杂，能体现分层/注意力收益）
-//
 
 function setupComplexWorkspace(ws) {
- // 一个多文件小程序：3 个源文件 + 1 个测试，含一个隐藏 bug
   fs.writeFileSync(path.join(ws, 'lib.mjs'),
     'export function clamp(n, lo, hi) { return n < lo ? lo : (n > hi ? hi : n); }\n' +
     'export function sum(arr) { let s = 0; for (const x of arr) s += x; return s; }\n' +
@@ -159,7 +134,6 @@ async function runGroup(id, name, ws, dataDir, env, { delegation = true, working
   if (!workingSet) args.push('--no-working-set');
   if (!compaction) args.push('--no-compaction');
   const r = await runCli(args, { env, timeoutMs: 300000 });
- // 独立核验：真实跑一次测试
   let independent = false;
   if (fs.existsSync(path.join(ws, 'test.mjs'))) {
     const t = await new Promise((res) => {
@@ -187,12 +161,8 @@ async function main() {
   log(`模型: ${m.base} · ${m.ids.join(',')}`);
   const env = { FEATHER_BASE: m.base, FEATHER_MODEL: m.model || m.ids[0] };
 
- // C01 任务分层真实运行（显式要求拆分，验证 delegate_task 真实执行链）
- // 【设计】用一个"显式要求把独立子工作拆给子任务"的任务，强制走 delegate_task，
- // 验证：子会话确实创建、子任务走同一 drive、结果回灌主任务、主任务据子结果完成。
   {
     const ws = tmp('C01'); const dataDir = tmp('C01-data');
- // 三个彼此独立的文件，各自有独立目标 → 适合拆分
     fs.writeFileSync(path.join(ws, 'alpha.txt'), 'ALPHA SECRET=AL-7731\npad\n', 'utf8');
     fs.writeFileSync(path.join(ws, 'beta.txt'), 'BETA SECRET=BE-4419\npad\n', 'utf8');
     fs.writeFileSync(path.join(ws, 'gamma.txt'), 'GAMMA SECRET=GA-9082\npad\n', 'utf8');
@@ -213,10 +183,8 @@ async function main() {
       met, ws);
   }
 
- // C02 32K 逻辑窗口连续任务（累计信息远超单次窗口）
   {
     const ws = tmp('C02'); const dataDir = tmp('C02-data');
- // 造 20 个文件，每个 ~2KB，累计 ~40KB 文本 + 多次工具调用
     for (let i = 1; i <= 20; i++) {
       const lines = [`FILE-${i} KEY=K${i}000`];
       for (let j = 0; j < 40; j++) lines.push(`line ${i}-${j} payload=${'z'.repeat(30)}`);
@@ -232,7 +200,6 @@ async function main() {
       met, ws);
   }
 
- // C03/C04 四组对照（A=全关 vs D=全开），同一任务
   {
     const mk = async (tag, opts) => {
       const ws = tmp(`C-${tag}`); const dataDir = tmp(`C-${tag}-data`);
@@ -249,7 +216,6 @@ async function main() {
     };
     mkRec('C03', '对照组 A（分层关+注意力关）', A);
     mkRec('C04', '对照组 D（全开）', D);
- // 成本对比结论
     const better = D.m.totalTokens <= A.m.totalTokens ? 'D 总token 不高于 A' : 'D 总token 高于 A（分层/压缩带来额外调用）';
     log(`\n   ── 对照结论 ──`);
     log(`   A: 请求=${A.m.modelRequests} 总token=${A.m.totalTokens} 子任务=${A.m.subtaskSessions}`);

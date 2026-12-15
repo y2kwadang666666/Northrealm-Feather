@@ -1,8 +1,4 @@
-/**
- * S13：动态预算安全与恢复测试 (D01-D18)
- * 验证动态预算机制的安全边界：不无限扩展、不突破硬限制、不重复副作用、
- * 暂停/取消/跨进程/模型等待/追加消息等场景下预算行为正确。
- */
+// Tests for S13-dynamic-budget-safety.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -45,7 +41,6 @@ function makeCtx(name) {
   return { ws, dd, store, guard, registry };
 }
 
-// ── D01: 简单任务在初始预算内正常完成（不触发扩展）──
 console.log('\n--- D01: 简单任务正常完成 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d01');
@@ -62,7 +57,6 @@ console.log('\n--- D01: 简单任务正常完成 ---');
     `state=${task.state} steps=${task.stepIndex} extensions=${ext}`);
 }
 
-// ── D02: 复杂任务有效进展时有限扩展 ──
 console.log('\n--- D02: 复杂任务有限扩展 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d02');
@@ -80,7 +74,6 @@ console.log('\n--- D02: 复杂任务有限扩展 ---');
     `state=${task.state} steps=${task.stepIndex} extensions=${ext.length}`);
 }
 
-// ── D03: 达到绝对上限后安全结束 ──
 console.log('\n--- D03: 绝对上限安全结束 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d03');
@@ -97,7 +90,6 @@ console.log('\n--- D03: 绝对上限安全结束 ---');
     `state=${task.state} steps=${task.stepIndex} (limit=6) exceeded=${exceeded}`);
 }
 
-// ── D04: 重复无效工具调用触发纠偏 ──
 console.log('\n--- D04: 重复调用纠偏 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d04');
@@ -114,7 +106,6 @@ console.log('\n--- D04: 重复调用纠偏 ---');
     `nudges=${nudges} state=${task.state}`);
 }
 
-// ── D05: 重复错误触发有限恢复 ──
 console.log('\n--- D05: 重复错误恢复 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d05');
@@ -126,12 +117,10 @@ console.log('\n--- D05: 重复错误恢复 ---');
     config: { maxSteps: 3, budgetExtensions: 0, absoluteMaxSteps: 3, temperature: 0, maxOutputTokens: cfg.maxOutputTokens, contextWindow: ctxWindow, timeoutMs: 30000, workspace: guard, apiKey: cfg.apiKey },
     onEvent: (e) => events.push(e),
   });
-  // 不应无限重试
   log('D05-no-infinite-retry', task.state !== TaskState.RUNNING && task.stepIndex <= 3,
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── D06: 正常重新读取文件不被错误阻止 ──
 console.log('\n--- D06: 正常重读不阻止 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d06');
@@ -143,12 +132,10 @@ console.log('\n--- D06: 正常重读不阻止 ---');
     config: { maxSteps: 6, budgetExtensions: 0, absoluteMaxSteps: 6, temperature: 0, maxOutputTokens: cfg.maxOutputTokens, contextWindow: ctxWindow, timeoutMs: 30000, workspace: guard, apiKey: cfg.apiKey },
     onEvent: (e) => events.push(e),
   });
-  // 结果相同但目的不同（确认 vs 验证）→ 不应被纠偏终止
   log('D06-re-read-allowed', task.state === TaskState.COMPLETED,
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── D07: 分析型任务不因无文件修改被错误终止 ──
 console.log('\n--- D07: 分析型任务不误终止 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d07');
@@ -164,7 +151,6 @@ console.log('\n--- D07: 分析型任务不误终止 ---');
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── D08: 用户取消立即生效 ──
 console.log('\n--- D08: 取消立即生效 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d08');
@@ -181,7 +167,6 @@ console.log('\n--- D08: 取消立即生效 ---');
     `state=${task.state}`);
 }
 
-// ── D09: 暂停后预算状态正确保留 ──
 console.log('\n--- D09: 暂停预算保留 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d09');
@@ -196,7 +181,6 @@ console.log('\n--- D09: 暂停预算保留 ---');
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── D10: 跨进程恢复不重置已消耗预算 ──
 console.log('\n--- D10: 跨进程预算不重置 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d10');
@@ -208,7 +192,6 @@ console.log('\n--- D10: 跨进程预算不重置 ---');
     config: { maxSteps: 5, budgetExtensions: 1, absoluteMaxSteps: 10, temperature: 0, maxOutputTokens: cfg.maxOutputTokens, contextWindow: ctxWindow, timeoutMs: 30000, workspace: guard, apiKey: cfg.apiKey },
   });
   const taskId = task1.id;
-  // 重新打开 store
   const store2 = createSessionStore(DATA_DIR + '/d10');
   const found = store2.findTask(taskId);
   if (found) {
@@ -223,7 +206,6 @@ console.log('\n--- D10: 跨进程预算不重置 ---');
   }
 }
 
-// ── D11: 模型等待不消耗 Step ──
 console.log('\n--- D11: 等待不消耗步数 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d11');
@@ -237,12 +219,10 @@ console.log('\n--- D11: 等待不消耗步数 ---');
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── D12: 模型恢复后继续 ──
 console.log('\n--- D12: 恢复后继续 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d12');
   fs.writeFileSync(path.join(ws, 'src/a.js'), 'export const a = 1;\n');
-  // 用真实模型（不模拟故障，直接验证正常流程）
   const session = store.create({ workspace: ws, model: { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens: cfg.maxOutputTokens } });
   const task = await runTask({
     session, goal: '读取 src/a.js。', registry,
@@ -252,7 +232,6 @@ console.log('\n--- D12: 恢复后继续 ---');
     `state=${task.state}`);
 }
 
-// ── D13: 追加约束后继续 ──
 console.log('\n--- D13: 追加约束 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d13');
@@ -268,7 +247,6 @@ console.log('\n--- D13: 追加约束 ---');
     `state=${task.state} (追加约束需 GUI 配合，此处验证正常完成)`);
 }
 
-// ── D14: 结束前处理追加问题 ──
 console.log('\n--- D14: 结束前处理问题 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d14');
@@ -282,7 +260,6 @@ console.log('\n--- D14: 结束前处理问题 ---');
     `state=${task.state}`);
 }
 
-// ── D15: 动态预算不导致重复副作用 ──
 console.log('\n--- D15: 不重复副作用 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d15');
@@ -300,7 +277,6 @@ console.log('\n--- D15: 不重复副作用 ---');
     `state=${task.state} writes=${writes}`);
 }
 
-// ── D16: 用户硬限制不突破 ──
 console.log('\n--- D16: 硬限制不突破 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d16');
@@ -317,7 +293,6 @@ console.log('\n--- D16: 硬限制不突破 ---');
     `state=${task.state} steps=${task.stepIndex} (hard=8) exceeded=${exceeded}`);
 }
 
-// ── D17: 预算耗尽不伪装完成 ──
 console.log('\n--- D17: 不伪装完成 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d17');
@@ -335,7 +310,6 @@ console.log('\n--- D17: 不伪装完成 ---');
     `state=${task.state} reason=${task.stopReason}`);
 }
 
-// ── D18: 请求失败不无限续期 ──
 console.log('\n--- D18: 请求失败不无限续期 ---');
 {
   const { ws, store, guard, registry } = makeCtx('d18');
@@ -349,7 +323,6 @@ console.log('\n--- D18: 请求失败不无限续期 ---');
     `state=${task.state} steps=${task.stepIndex}`);
 }
 
-// ── 汇总 ──
 const pass = results.filter(r => r.pass).length;
 const fail = results.filter(r => !r.pass).length;
 console.log(`\n${'='.repeat(50)}`);

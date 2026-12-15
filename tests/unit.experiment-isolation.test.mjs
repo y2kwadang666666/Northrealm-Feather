@@ -1,14 +1,4 @@
-/**
- * 实验工作区隔离反例（NRF-WO-059 P01.3）
- *
- * 【做什么】证明"实验写不到产品源码里"：
- *   路径判定（产品根/子目录/..穿越/大小写/符号链接）+ 真实运行（模型在实验区写 README，
- *   产品 README 哈希不变）+ 资产静态检查（验收脚本不再指向仓库内 tmp）。
- * 【为什么】上一轮 README 被覆盖，说明"约定隔离"不够，必须有确定性检查与真实运行证据。
- * 【边界】应用层隔离 ≠ OS 级隔离：拥有任意命令执行能力的 Agent 仍可能绕过路径检查。
- *   本文件只证明"正常实验入口不会写进产品目录"，不宣称绝对不可绕过。
- * 【与谁关联】runtime/experiment-guard.mjs、gui/server.mjs（工作区解析）、tests/acceptance/*。
- */
+// Tests for unit.experiment-isolation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,7 +20,6 @@ import { createWorkspaceGuard } from '../runtime/paths.mjs';
 const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 
-// ── 1-5 路径判定 ──
 
 test('I01: 工作区等于产品源码根 → 判定不安全', () => {
   const r = isInsideProductRoot(PRODUCT_ROOT, PRODUCT_ROOT);
@@ -55,7 +44,6 @@ test('I04: Windows 大小写变体不能绕过', () => {
   if (process.platform === 'win32') {
     assert.equal(r.unsafe, true, 'Windows 下大小写不同仍是同一目录');
   } else {
-    // 非 Windows 是不同路径，但不应落进"产品根内部"判定
     assert.equal(r.unsafe, false);
   }
 });
@@ -83,7 +71,6 @@ test('I07: assertExperimentWorkspace 在不安全时抛错，且错误信息含�
   );
 });
 
-// ── 6-7 真实运行：模型只能写进实验区 ──
 
 async function runIn(ws, goal, script) {
   const dataDir = path.join(ws, 'data');
@@ -113,7 +100,6 @@ test('I08: 模型生成 README 只落在实验工作区，产品 README 哈希�
   const before = sha(productReadme);
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'nrf-exp-readme-'));
-  // 实验区先不隔离检查：这里就是要验证"写进的是 ws 而不是产品根"
   await runIn(ws, '创建 README.md 说明这个项目', [
     { toolCalls: [{ name: 'write_file', arguments: { path: 'README.md', content: '# 实验产物\n' } }] },
     { text: 'done' },
@@ -147,7 +133,6 @@ test('I10: 实验异常退出后产品源码不变（关键文件哈希对照）
   const before = new Map(files.map((f) => [f, sha(path.join(PRODUCT_ROOT, f))]));
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'nrf-exp-crash-'));
-  // 让工具越界写产品目录：WorkspaceGuard 应拒绝
   const task = await runIn(ws, 'implement app.js', [
     { toolCalls: [{ name: 'write_file', arguments: { path: '../../core/loop.mjs', content: '// pwned\n' } }] },
     { text: 'done' }, { text: 'done' }, { text: 'done' },
@@ -160,7 +145,6 @@ test('I10: 实验异常退出后产品源码不变（关键文件哈希对照）
   assert.ok(bound, `任务应有明确终态，实际 ${task.state}`);
 });
 
-// ── 8 资产静态检查 ──
 
 test('I11: 验收脚本不再把工作区指向仓库内的 tests/acceptance/tmp', () => {
   const dir = path.join(PRODUCT_ROOT, 'tests', 'acceptance');

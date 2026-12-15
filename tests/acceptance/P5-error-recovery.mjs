@@ -1,11 +1,4 @@
-/**
- * P5：真实错误恢复能力测试
- * R01: 文件路径错误 → 模型根据工具反馈定位正确文件
- * R02: 测试失败 → 模型分析并修复真实代码缺陷
- * R03: 命令执行失败 → 模型根据错误调整执行方式
- * R04: 模块接口不一致 → 模型找到调用方并修复
- * 用法：node tests/acceptance/P5-error-recovery.mjs
- */
+// Tests for P5-error-recovery.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -31,31 +24,14 @@ fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// ── 预置项目 ──
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({ name: 'recovery-test', version: '1.0.0', type: 'module', scripts: { test: 'node test/test.js' } }, null, 2));
 
-// 核心模块：有 bug
 fs.writeFileSync(path.join(WORKSPACE, 'src/string-utils.js'), `
-/**
- * String utility functions.
- */
 
-/**
- * Reverse a string.
- * @param {string} s
- * @returns {string}
- */
 export function reverse(s) {
-  // BUG: creates array but joins with wrong separator
   return s.split('').reverse().join('');
 }
 
-/**
- * Count occurrences of a substring.
- * @param {string} text
- * @param {string} sub
- * @returns {number}
- */
 export function countOccurrences(text, sub) {
   if (!sub) return 0;
   let count = 0;
@@ -64,31 +40,20 @@ export function countOccurrences(text, sub) {
     const found = text.indexOf(sub, idx);
     if (found === -1) break;
     count++;
-    idx = found + 1; // BUG: should be found + sub.length for non-overlapping
+    idx = found + 1;
   }
   return count;
 }
 
-/**
- * Capitalize first letter.
- * @param {string} s
- * @returns {string}
- */
 export function capitalize(s) {
   if (!s) return s;
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 `);
 
-// 调用方模块
 fs.writeFileSync(path.join(WORKSPACE, 'src/report-generator.js'), `
 import { countOccurrences, capitalize } from './string-utils.js';
 
-/**
- * Generate a word frequency report.
- * @param {string} text
- * @returns {string}
- */
 export function generateReport(text) {
   const words = text.toLowerCase().split(/\\s+/).filter(Boolean);
   const freq = {};
@@ -103,26 +68,18 @@ export function generateReport(text) {
 }
 `);
 
-// 测试
 fs.writeFileSync(path.join(WORKSPACE, 'test/test.js'), `
 import assert from 'node:assert';
 import { reverse, countOccurrences, capitalize } from '../src/string-utils.js';
 
-// reverse
 assert.strictEqual(reverse('abc'), 'cba');
 assert.strictEqual(reverse(''), '');
 
-// countOccurrences — BUGGY TEST: expects overlapping count
 const text = 'ababab';
-// Current buggy impl: indexOf with idx+1 finds overlapping matches
-// "ababab" has "ab" at 0, 2, 4 → 3 (overlapping)
-// Correct non-overlapping: 0, 2 → 2
 const count = countOccurrences(text, 'ab');
 console.log('countOccurrences("ababab", "ab") =', count);
-// For now, just check it returns a number
 assert.ok(typeof count === 'number');
 
-// capitalize
 assert.strictEqual(capitalize('hello'), 'Hello');
 assert.strictEqual(capitalize('WORLD'), 'World');
 assert.strictEqual(capitalize(''), '');
@@ -130,7 +87,6 @@ assert.strictEqual(capitalize(''), '');
 console.log('All tests passed');
 `);
 
-// ── 模型配置 ──
 const cfg = resolveModelConfig({});
 console.log(`[P5] model=${cfg.model} ctx=${ctxWindow}`);
 
@@ -143,7 +99,6 @@ registerTerminalTools(registry, guard);
 
 const results = [];
 
-// ═══ R01: 文件路径错误 ═══
 console.log('\n=== R01: Wrong file path ===');
 {
   const s = store.create({ workspace: WORKSPACE, model: { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens: cfg.maxOutputTokens } });
@@ -166,9 +121,7 @@ console.log('\n=== R01: Wrong file path ===');
   }
 }
 
-// ═══ R02: 测试失败 → 修复 ═══
 console.log('\n=== R02: Test failure → fix ===');
-// 先修改测试使其期望正确的非重叠计数
 fs.writeFileSync(path.join(WORKSPACE, 'test/test.js'), `
 import assert from 'node:assert';
 import { reverse, countOccurrences, capitalize } from '../src/string-utils.js';
@@ -176,12 +129,9 @@ import { reverse, countOccurrences, capitalize } from '../src/string-utils.js';
 assert.strictEqual(reverse('abc'), 'cba');
 assert.strictEqual(reverse(''), '');
 
-// countOccurrences: non-overlapping
-// "ababab" with "ab": positions 0 and 2 → 2 non-overlapping
 const count = countOccurrences('ababab', 'ab');
 assert.strictEqual(count, 2, 'countOccurrences should count non-overlapping occurrences');
 
-// "aaaa" with "aa": positions 0 and 2 → 2 non-overlapping
 const count2 = countOccurrences('aaaa', 'aa');
 assert.strictEqual(count2, 2, 'countOccurrences should count non-overlapping');
 
@@ -213,7 +163,6 @@ console.log('All tests passed');
   }
 }
 
-// ═══ R03: 命令执行失败 ═══
 console.log('\n=== R03: Command failure → adjust ===');
 {
   const s = store.create({ workspace: WORKSPACE, model: { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens: cfg.maxOutputTokens } });
@@ -236,7 +185,6 @@ console.log('\n=== R03: Command failure → adjust ===');
   }
 }
 
-// ── 独立验收 ──
 const errs = [];
 const ok = async (label, fn) => { try { await fn(); } catch (e) { errs.push(`${label}: ${e.message}`); } };
 

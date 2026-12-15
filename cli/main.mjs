@@ -1,18 +1,4 @@
-#!/usr/bin/env node
-/**
- * 【做什么】Feather CLI：run / chat / sessions / log / doctor，唯一交互入口，中英文双语。
- * 【为什么存在】P8 要求最小可用入口；且明确禁止为演示另写一套简化 Agent Loop。
- * 【如何实现】解析参数 → 组装 config → 调用 core/loop.runTask（与未来 UI 完全同一套 Core）。
- * 所有面向用户的文字经 core/i18n 取值；语言按 --lang > 配置 language > 系统区域 > zh 判定。
- * 程序根由 runtime/appRoot 推导，配置/数据/日志都跟着程序走，不依赖 cwd。
- * 【与谁关联】core/loop、core/i18n、tools/*storage/session、models/gateway、runtime/appRoot。
- * 【不可破坏的约定】
- * - 绝不打印 apiKey（只显示是否已配置）。
- * - 必须真实反映任务终态（COMPLETED/FAILED/CANCELLED），不得美化。
- * - Ctrl+C 必须触发取消并让任务落入 CANCELLED。
- * - doctor / sessions / log 在没有模型、模型离线时也必须可用。
- * - 语言只影响展示，绝不改变任何控制流。
- */
+// CLI entry point: parses arguments, loads config, runs tasks via the shared core.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +26,6 @@ import { planTaskAssignment, decideReviewRisk, resolveAdaptiveExecution } from '
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
 
-/** 版本号从 package.json 读，避免和发行包不一致 */
 function readVersion() {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,11 +51,6 @@ function parseArgs(argv) {
   return args;
 }
 
-/**
- * 取值优先级：CLI 参数 > 环境变量（非空）> 配置文件 > 默认值。
- * 【为什么环境变量要压过配置】FEATHER_* 这类环境变量是"当前这一次运行的显式意图"
- * （CI、临时切换端点、排查问题），必须能覆盖持久化的配置文件；否则一次改配置就再也没法临时覆盖。
- */
 function pick(cliVal, envVal, cfgVal, def) {
   if (cliVal !== undefined && cliVal !== true) return cliVal;
   if (envVal !== undefined && envVal !== '') return envVal;
@@ -79,7 +59,6 @@ function pick(cliVal, envVal, cfgVal, def) {
 }
 
 function loadConfig(cliArgs) {
- // 程序根由 runtime/appRoot 推导（env > 便携标记 > 代码根），绝不用 cwd
   const { home, source: homeSource } = resolveHome();
   const hp = homePaths(home);
 
@@ -88,21 +67,16 @@ function loadConfig(cliArgs) {
   if (fs.existsSync(cfgPath)) {
     try { fileCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); }
     catch (e) {
- // 此时 i18n 还没建立，用最简中英双语兜底，绝不用裸栈
       console.error(`配置解析失败 / Failed to parse config ${cfgPath}: ${e.message}`);
       process.exit(2);
     }
   }
 
- // 模型配置统一解析
- // CLI 是产品入口，allowDefault=true：无有效配置时保留通用端点兜底（向后兼容），
- // 与 scripts/* 共用同一解析优先级（cli > env > config）。
   const mc = resolveModelConfig({
     cliBase: cliArgs['base-url'],
     cliModel: cliArgs.model,
     allowDefault: true,
   });
- // context-window 仍支持 CLI/env 覆盖（mc 只取 config 文件的 contextWindow），保持原有优先级
   const contextWindow = Number(pick(cliArgs['context-window'], process.env.FEATHER_CONTEXT_WINDOW, mc.contextWindow, 32768));
   const maxOutputTokens = Number(cliArgs['max-output'] ?? fileCfg.maxOutputTokens ?? mc.maxOutputTokens);
   const temperature = Number(cliArgs.temperature ?? fileCfg.temperature ?? mc.temperature);
@@ -111,23 +85,12 @@ function loadConfig(cliArgs) {
   const apiKey = mc.apiKey;
   const maxSteps = Number(cliArgs['max-steps'] ?? fileCfg.maxSteps ?? 12);
   const timeoutMs = Number(cliArgs.timeout ?? fileCfg.requestTimeout ?? 120000);
- // workspace 是"用户任务目录"，语义上就该是 cwd；dataDir 是"灵羽自己的数据"，必须跟着程序走
   const workspace = path.resolve(cliArgs.workspace ?? fileCfg.workspace ?? process.cwd());
   const dataDir = path.resolve(cliArgs['data-dir'] ?? fileCfg.dataDir ?? hp.dataDir);
   const lang = detectLang(cliArgs.lang === true ? undefined : cliArgs.lang ?? fileCfg.language);
   const commandPolicy = fileCfg.commandPolicy ?? { mode: 'deny-list' };
-  // 用户个性化指令：从配置文件读取，进入 Agent 系统提示（不覆盖安全规则）
   const persona = String(fileCfg.persona || '');
 
- // 核心能力开关
- // delegation 为三态（ 区分"能力存在"与"能力激活"）：
- // off → 从不注册 delegate_task（对照组 A/C）
- // on → 总是注册 delegate_task（对照组 D 全开，向后兼容旧 boolean true）
- // auto → 按需分层（模式 E）：任务启动时按目标文本做一次确定性判定，整会话保持稳定
- // —— 简单任务不注册（省常驻 schema token），复杂任务才注册（保留分层能力）。
- // 判定在 cmdRun 注册前完成，且会话内不再改变 → 不破坏 KV 前缀缓存。
- // CLI 优先级：--no-delegation → off；--delegation <off|on|auto> 或 --delegation(无值=on) → 用 CLI 值；
- // 否则回退配置文件 delegation；最后默认 on（能力可用）。
   const delegationRaw = cliArgs['no-delegation']
     ? 'off'
     : (cliArgs.delegation !== undefined ? cliArgs.delegation : fileCfg.delegation);
@@ -135,11 +98,9 @@ function loadConfig(cliArgs) {
     delegationRaw === false ? 'off'
     : delegationRaw === true ? 'on'
     : delegationRaw === 'off' || delegationRaw === 'on' || delegationRaw === 'auto' ? delegationRaw
-    : 'on'; // 默认 on（能力可用），可用 auto 省简单任务成本
+    : 'on';
   const workingSet = cliArgs['no-working-set'] ? false : (fileCfg.workingSet !== false);
   const compaction = cliArgs['no-compaction'] ? false : (fileCfg.compaction !== false);
- // 最小命令授权：--allow-commands "a,b,c" 用户显式授权的可信命令前缀
- // 未授权时终端执行受黑名单最小拦截；授权仅在本进程内生效，由程序维护（非模型可自授予）。
   const allowCommands = cliArgs['allow-commands']
     ? String(cliArgs['allow-commands']).split(',').map((s) => s.trim()).filter(Boolean)
     : (Array.isArray(fileCfg.allowCommands) ? fileCfg.allowCommands : []);
@@ -149,17 +110,11 @@ function loadConfig(cliArgs) {
     maxSteps, timeoutMs, workspace, dataDir, cfgPath, lang,
     home, homeSource, logsDir: hp.logsDir, configDir: hp.configDir, commandPolicy,
     delegation, workingSet, compaction, allowCommands, persona,
-    // 【NRF-WO-065 P01】透出 models[] 数组：双 Agent 自由模型组合必须按角色从
-    // models[] 精确解析各自端点/provider/apiKey。此前 loadConfig 未导出 models，
-    // 导致 CLI 双 Agent 的 dev/rev 角色解析恒失配、双双回落到活动模型的同一端点
-    // （自由模型组合在 CLI 从未生效）。resolveModelConfig 已返回 models，此处透传即可。
     models: Array.isArray(mc.models) ? mc.models : [],
-    // --inspect：检查/分析/确认类任务，跳过施工写入门禁
     inspect: cliArgs.inspect === true,
   };
 }
 
-/** 只有真正要调模型的命令才强制要求模型名 */
 function requireModel(cfg, t) {
   if (cfg.model) return;
   console.error(t('err.noModel'));
@@ -171,7 +126,6 @@ function requireModel(cfg, t) {
   process.exit(2);
 }
 
-/** 构建一次运行所需的全部组件 */
 async function bootstrap(cfg) {
   const workspace = createWorkspaceGuard(cfg.workspace);
   const store = createSessionStore(cfg.dataDir);
@@ -184,16 +138,10 @@ async function bootstrap(cfg) {
   registerDocumentTools(registry);
   registerDocumentCreateTools(registry);
   registerTerminalTools(registry);
-  // 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
-  // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
   registry.register(createHttpGetTool({ configObj: cfg }));
-  // 注册记忆检索工具（模型自主检索长期/项目记忆，小上下文友好）
   registerMemoryTools(registry, { dataDir: cfg.dataDir, workspace });
-  // P4：注册蓝图检查工具（确定性外部检查，验证蓝图与代码一致性）
   registerBlueprintCheckTools(registry, { workspace });
 
-  // P1：加载外部工具扩展（开发者自定义工具，不影响内置工具）
-  // 扩展目录默认在 dataDir/extensions/，可通过 FEATHER_EXTENSIONS_DIR 覆盖。
   const extDir = process.env.FEATHER_EXTENSIONS_DIR || path.join(cfg.dataDir, 'extensions');
   const extResult = await loadExtensions(extDir, registry, {
     onLog: (level, msg) => {
@@ -208,7 +156,6 @@ async function bootstrap(cfg) {
   return { workspace, store, registry };
 }
 
-/** 渲染事件（双语） */
 function makeRenderer(t, { quiet = false } = {}) {
   return (e) => {
     switch (e.type) {
@@ -252,15 +199,7 @@ function makeRenderer(t, { quiet = false } = {}) {
 const stateColor = (state) =>
   state === TaskState.COMPLETED ? '\x1b[32m' : state === TaskState.CANCELLED ? '\x1b[33m' : '\x1b[31m';
 
-/**
- * 组装 runTask 需要的 config。
- * 【关键】workspace 必须传 runtime/paths 的**守卫对象**（提供 resolve/relative/root），
- * 不是字符串路径 —— 传字符串会让所有文件工具在运行时炸掉。
- */
 function buildRunConfig(cfg, workspace) {
- // 最小命令授权：把用户显式授权的命令前缀并入 commandPolicy.allow。
- // 授权由**程序**在进程内维护（来自 CLI/配置），模型无法自行授予；子任务原样继承。
- // 未授权时仍受黑名单最小拦截；授权 ≠ 操作系统级沙箱（已授权命令仍可访问当前用户有权限的资源）。
   const commandPolicy = {
     ...(cfg.commandPolicy ?? { mode: 'deny-list' }),
     ...(cfg.allowCommands?.length ? { allow: cfg.allowCommands } : {}),
@@ -272,73 +211,26 @@ function buildRunConfig(cfg, workspace) {
     maxSteps: cfg.maxSteps,
     timeoutMs: cfg.timeoutMs,
     workspace,
-    // 把 dataDir 传入 runTask config，使真实聊天路径触发
-    // 运行期记忆能力（drive 内 recordTaskMemoryEnd 的归档/索引、主动召回 recallCandidates
-    // 都依赖 config.dataDir）。此前 buildRunConfig 不带 dataDir，导致 CLI 真实运行中
-    // 日期归档/月度索引/Harness 主动召回全部不触发（"灵羽必须记得走过的路"在真实路径断裂），
-    // 只有 search_memory 工具（独立 dataDir 注册）与项目记忆（靠 workspace）生效。
     dataDir: cfg.dataDir,
     apiKey: cfg.apiKey,
     commandPolicy,
-    // 用户个性化指令：传入 drive，追加到系统提示末尾
     persona: cfg.persona || '',
- //
- // delegation：任务分层（delegate_task 工具 + 子任务走同一 drive）
     delegation: cfg.delegation !== false,
- // workingSet：注意力控制（Active Working Set 上下文管理）
     workingSet: cfg.workingSet !== false,
- // compaction：自适应语义压缩（压力触发）
     compaction: cfg.compaction !== false,
-    // 工程意图接线：CLI --inspect 显式声明"检查/分析/确认"类任务，
-    // 传给 drive 后跳过施工写入门禁。不自动猜测用户意图，不扩张关键词。
     taskIntent: cfg.inspect === true ? 'inspection' : undefined,
   };
 }
 
-/**
- * 按需分层判定（ 模式 E）。
- *
- * 【设计边界】遵守设计决策全部禁令：
- * - 不调用模型判断是否分层（这里是纯文本启发式，零额外请求成本）。
- * - 不是"大量硬编码关键词规则"——只用**两个确定性信号**：目标长度 + 是否出现
- * "多目标/多对象"结构（中英文并列连接词或项目符号）。
- * - 判定在**任务启动时做一次**，整个会话内保持不变 → 工具集合会话内稳定，
- * 不破坏 KV 前缀缓存（"必须考虑动态工具集合对前缀缓存的影响"）。
- * - 能力可发现性：复杂任务仍注册 delegate_task，模型仍可用分层；
- * 简单任务不注册只是省掉常驻 schema，不会"丢失原始目标"（目标照常进入 user 消息）。
- *
- * 【为什么用这两个信号】
- * - 短目标（< 40 字）且无并列结构 → 典型单一任务（"读这个文件"、"写 fizzbuzz"），
- * 拆分层只会徒增 schema 成本而无收益（ 基准：简单任务全开多花 ~13%）。
- * - 长目标（≥ 40 字）或含"并且/和/以及/分别/多个/每个/..."等并列信号 → 任务本身已暗示
- * 多个子目标，分层有真实收益（降低单上下文认知压力，task.mjs 注释）。
- *
- * 【不破坏的能力】此判定只影响"delegate_task 是否出现在 tools 里"。即便误判为简单，
- * 模型仍能用全部基础工具（fs/terminal）在单上下文内完成任务，不会失败——
- * 只是少了一个可选的拆分手段。反之误判为复杂最多多花一点 schema token，无正确性风险。
- *
- * @param {string} goal 用户原始目标
- * @returns {boolean} true=该任务值得分层（注册 delegate_task）；false=简单任务（不注册）
- */
 export function shouldDelegate(goal) {
   const g = String(goal ?? '').trim();
   if (!g) return false;
-  const len = [...g].length; // 按码点计字（中文每字 1）
- // 信号 1：明确的多目标/多对象结构。
- // 【关键：区分"并列多目标"与"顺承单任务"】
- // - 并列（值得分层）：涉及**多个独立对象/子目标**——顿号枚举多个实体（a、b、c）、
- // 量词+复数（两个模块/三个文件）、"分别"（对各自独立操作）、"各个/每个"、
- // 英文 "X and Y modules"（and 两侧都是名词性对象）。
- // - 顺承（不值得分层）：单一动作流里的步骤——"写文件**并**运行它"、"读文件**然后**
- // 告诉我"——这里的"并/然后"连接的是同一目标的先后步骤，不是独立子目标。
- // 因此并列信号必须落在"多对象"上：顿号枚举、量词复数、"分别/各个/每个"，或英文
- // "and/each/multiple/several" + 名词对象。单纯的"并/然后/and"顺承不算。
+  const len = [...g].length;
   const hasMultiObject =
-    /、/.test(g)                              // 顿号枚举多个对象
+    /、/.test(g)
     || /(两个|三个|多个|若干|各个|每个|所有|全部|不同).{0,6}(模块|文件|函数|类|目录|组件|配置|任务|部分|章节)/.test(g)
     || /\b(two|three|multiple|several|all|each|different|various)\s+\w*(module|file|function|class|dir|component|config|task|part|section)\b/i.test(g)
-    || /分别/.test(g);                          // 对各自独立操作
- // 信号 2：足够长的目标（复杂任务的粗略代理；40 字以上才视为需要分层）
+    || /分别/.test(g);
   const isLong = len >= 40;
   return hasMultiObject || isLong;
 }
@@ -359,17 +251,10 @@ function printSummary(task, session, t) {
 async function cmdRun(cfg, goal, opts, t) {
   const { workspace, store, registry } = await bootstrap(cfg);
 
-  // 【NRF-WO-067 P03】自适应执行接线（默认开启；用户显式 --model/--dual-model 优先，不擅改）。
-  // WO-066 的规划只是建议、从未进入执行链；这里把 resolveAdaptiveExecution 的决策真正用于
-  // 选执行模型。原则：
-  //   - 用户显式指定模型（--model 或 --dual-model/--rev-model）→ 尊重用户，不做自适应替换。
-  //   - 否则按任务难度自适应：简单任务选本地模型单跑；困难/高风险选本地执行 + 独立审核。
-  // 只从用户已配置的 models[] 里选，不硬编码模型、不改配置、不加第二套调度中心。
   let adaptive = null;
   const userChoseModel = !!(opts.model || opts.dualModel || opts.revModel);
   if (opts.adaptive !== false && !userChoseModel && Array.isArray(cfg.models) && cfg.models.length > 0) {
     const { probeModels } = await import('../runtime/model-config.mjs');
-    // 可用状态探测（短超时，失败=unreachable，不当作可用），只探测一次，避免反复请求。
     const probe = {};
     const bases = [...new Set(cfg.models.map((m) => m.baseURL).filter(Boolean))];
     await Promise.all(bases.map(async (b) => {
@@ -387,7 +272,6 @@ async function cmdRun(cfg, goal, opts, t) {
     }
   }
 
-  // 执行模型：用户显式指定优先；否则用自适应决策选中的条目（按 name 精确解析连接信息）。
   const execSelector = (userChoseModel ? (opts.dualModel || opts.model) : (adaptive?.executorName)) || cfg.model;
   const execResolved = resolveModelByName(cfg, execSelector);
   const effectiveModel = {
@@ -404,11 +288,6 @@ async function cmdRun(cfg, goal, opts, t) {
   if (!session) { console.error(t('err.sessionNotFound', { id: opts.session })); process.exit(2); }
   session.artifactDir = store.artifactDirOf(session.id);
 
- // 任务分层：按三态 delegation 决定是否注册 delegate_task
- // off → 从不注册（对照组 A/C）
- // on → 总是注册（对照组 D）
- // auto → 按需分层（模式 E）：启动时按目标文本判定一次，整会话稳定（不破坏前缀缓存）
- // 子任务经 core/task 不再递归（depth>0 时 registerDelegationTool 直接返回）。
   let delegationActive = false;
   if (cfg.delegation === 'on') {
     delegationActive = true;
@@ -432,34 +311,18 @@ async function cmdRun(cfg, goal, opts, t) {
     }
   }
 
- // R3: 双 Agent 入口（Default: SparkLLM/Spark-X2.6-4B:q8_0 dev + SparkLLM/Spark-X2.6-1.7B:q8_0 rev）
- // 仅当 --dual-agent 时启用。runtime gate 仍由 buildRunConfig 维护。
   const ac = new AbortController();
   const onSigint = () => { process.stdout.write(`\n\x1b[33m[${t('run.cancelling')}]\x1b[0m\n`); ac.abort(); };
   process.on('SIGINT', onSigint);
-  // 【NRF-WO-071 P02 修复】--abort-after-ms 测试钩子必须在 dual 分支之前注册：
-  // 此前它位于 dual 分支 return 之后，导致 --dual-agent 时取消钩子永远不注册，
-  // 双 Agent 的自动取消无法验收。现在单/双两条路径共享同一个 AbortController 定时器。
   let abortTimer = null;
   if (opts.abortAfterMs && Number(opts.abortAfterMs) > 0) {
     abortTimer = setTimeout(() => { ac.abort(); }, Number(opts.abortAfterMs));
   }
-  // 【NRF-WO-067 P03】进入双 Agent 的条件：用户显式 --dual-agent，或自适应决策判定需要协作
-  // （困难区/高风险）。这是"让模型选择真正进入执行链"的关键——adaptive 不再是纯展示。
   const useDualAgent = !!opts.dualAgent || (adaptive?.mode === 'dual');
   if (useDualAgent) {
     const devGoal = goal;
-    // 【NRF-WO-064 P01 自由模型组合】模型角色由用户指定（--dual-model / --rev-model 传
-    // 配置条目名或真实 modelId）；未指定时回退到当前活动模型（不硬编码任何模型名）。
-    // 【NRF-WO-067 P03】自适应模式下未显式选角色时，用决策选中的执行者/审核者作为 dev/rev。
-    // 按名字精确解析各角色模型 → 支持 Dev/Rev 不同端点/不同 provider 的自由组合。
     const dev0 = opts.dualModel || (adaptive?.executorName) || cfg.model;
     const rev0 = opts.revModel || (adaptive?.reviewerName) || cfg.model;
-    // 【NRF-WO-065 P01 修复】统一走 resolveModelByName（name 优先 + modelId 次之，歧义 Fail-Closed）。
-    // 此前 CLI 自带 matchModel 走 cfg.models，但 loadConfig 未导出 models → 恒失配、双双回落到
-    // 活动端点；且即使取到条目也丢弃了该条目自己的 apiKey。现在：
-    //   - 按角色精确解析各自 baseURL/provider/contextWindow/apiKey（支持本地 Dev + 云端 Rev 等自由组合）；
-    //   - 未命中该条目时才回退全局端点（不静默串到别的模型条目）。
     const devResolved = resolveModelByName(cfg, dev0);
     const revResolved = resolveModelByName(cfg, rev0);
     if (!opts.quiet) {
@@ -468,7 +331,6 @@ async function cmdRun(cfg, goal, opts, t) {
       process.stdout.write(`\n\x1b[35m[dual-agent] dev=${dev0} (${dBase})  rev=${rev0} (${rBase})\x1b[0m\n`);
     }
 
-    // 最强AI 竞赛注入（--champion）：创建/加载比赛，注入游戏介绍与真实星数
     let champion = null;
     let comp = null;
     if (opts.champion) {
@@ -485,7 +347,6 @@ async function cmdRun(cfg, goal, opts, t) {
         champion = {
           devIntro: championIntro({ role: 'developer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
           revIntro: championIntro({ role: 'reviewer', devStars: comp.dev.stars, revStars: comp.rev.stars }),
-          // 上一轮已裁决结果反馈（真实账本；无裁决时为空，不注入）。
           devFeedback: competitionFeedback(comp, { role: 'developer' }),
           revFeedback: competitionFeedback(comp, { role: 'reviewer' }),
         };
@@ -497,11 +358,6 @@ async function cmdRun(cfg, goal, opts, t) {
       }
     }
 
-    // 【NRF-WO-064 P01 / NRF-WO-065 P01 修复】每个角色的模型解析为独立连接信息：
-    // 命中配置条目 → 用该条目自己的 baseURL/modelId/provider/apiKey（本地 Dev + 云端 Rev 等
-    // 不同端点/不同 provider/不同认证的自由组合）；未命中 → 沿用全局端点 + 真实 modelId。
-    // apiKey 语义：命中条目时用条目自己的 key（即使为空也不回退全局——避免把云端 key 发到
-    // 本地端点）；未命中条目才用全局 key。
     const mkRoleCfg = (mdl, resolved) => ({
       ...buildRunConfig(cfg, workspace),
       model: {
@@ -512,14 +368,9 @@ async function cmdRun(cfg, goal, opts, t) {
         provider: resolved?.provider || cfg.provider || 'ollama',
       },
       apiKey: resolved ? (resolved.apiKey || '') : cfg.apiKey,
-      // 【NRF-WO-073 P1 修复】尊重模型条目上配置的 reasoningEffort（resolveModelByName 已解析），
-      // 与 GUI 双 Agent 路径保持一致；此前 CLI 双 Agent 完全忽略该字段。
       reasoningEffort: resolved?.reasoningEffort,
       dataDir: cfg.dataDir,
     });
-    // 【NRF-WO-065 P02 修复】整改执行者：'developer'（默认，原 Developer 整改）|
-    // 'reviewer'（用户显式授权 Reviewer 直接整改）。此前 CLI 未接该参数，导致 CLI 无法
-    // 使用授权整改（与 GUI 不一致）。默认值保持旧行为不变。
     const remediateExecutor = opts.remediateExecutor === 'reviewer' ? 'reviewer' : 'developer';
     if (!opts.quiet && remediateExecutor === 'reviewer') {
       process.stdout.write(`\x1b[35m[dual-agent] remediateExecutor=reviewer（用户授权 Reviewer 接管整改）\x1b[0m\n`);
@@ -542,7 +393,6 @@ async function cmdRun(cfg, goal, opts, t) {
         process.stdout.write(`\x1b[90m[dual-agent] dev tools=${d.dev.toolCount} maxSteps=${d.dev.maxSteps} | rev tools=${d.rev.toolCount} maxSteps=${d.rev.maxSteps}\x1b[0m\n`);
       }
       process.stdout.write(`\n\x1b[33m[dual-agent] finalReport (${(r3Result.finalReport ?? '').length} chars)\x1b[0m\n`);
-      // 【NRF-WO-065 P06】按角色聚合 Token：云端 Reviewer 的真实成本可追踪（Dev/Rev 分归因）
       {
         const u = summarizeDualUsage(r3Result);
         process.stdout.write(`\x1b[90m[dual-agent] tokens: dev=${u.developer.total} rev=${u.reviewer.total} total=${u.total.total} (reqs dev=${u.developer.requests} rev=${u.reviewer.requests})\x1b[0m\n`);
@@ -554,7 +404,7 @@ async function cmdRun(cfg, goal, opts, t) {
     }
     printSummary({ state: r3Result.devFirst?.state, stopReason: r3Result.devFirst?.stopReason }, session, t);
     process.off('SIGINT', onSigint);
-    if (abortTimer) clearTimeout(abortTimer); // 【NRF-WO-071 P02】dual 路径完成后释放取消定时器
+    if (abortTimer) clearTimeout(abortTimer);
     return { state: TaskState.COMPLETED, result: r3Result };
   }
 
@@ -562,14 +412,6 @@ async function cmdRun(cfg, goal, opts, t) {
     session: session.id, model: cfg.model, window: cfg.contextWindow, maxSteps: cfg.maxSteps,
   })}\x1b[0m\n`);
 
-  // 测试钩子 abortTimer 已在 dual 分支前注册（见 :440）；此处不再重复注册。
-  // 【NRF-WO-071 P01 修复】单 Agent 执行的 config：只要执行模型命中了某个配置条目，
-  // 就用该条目自己的 apiKey（本地条目为空、云端条目有自己的 key），避免把全局 key 发到
-  // 错误端点 / 用户显式 --model 选云端条目却拿不到它自己的 key。
-  // 此前仅在 adaptive 分支覆盖（execResolved && adaptive），导致显式 --model 时
-  // adaptive=null，仍沿用全局 active 的 key，形成身份串扰。
-  // 语义与 dual 路径 mkRoleCfg（:507）完全一致：命中用条目自身 key（空也不回退全局），
-  // 未命中才用全局 key。
   const runCfg = buildRunConfig(cfg, workspace);
   if (execResolved) {
     runCfg.apiKey = execResolved.apiKey || '';
@@ -589,7 +431,6 @@ async function cmdRun(cfg, goal, opts, t) {
 
 async function cmdResume(cfg, taskId, opts, t) {
   const { workspace, store, registry } = await bootstrap(cfg);
- // 续作必须能在所有会话里找到该任务
   const found = store.findTask(taskId);
   if (!found) { console.error(t('resume.notFound', { id: taskId })); process.exit(2); }
 
@@ -694,21 +535,10 @@ function cmdLog(cfg, sessionId, tail, t) {
   })}${recovered}\n`);
 }
 
-/**
- * 【NRF-WO-066 P03】cmdPlan —— 本地优先自适应规划（只读，不产生模型调用）。
- * 【做什么】打印：① 各模型能力档案（参数量/类型/位置/可用）② 任务难度区/风险 ③ 建议主模型与
- *   是否建议升级云端 ④ 是否建议独立审核。纯展示，不改动任何状态、不调用任何模型。
- * 【为什么】工作令要求"展示运行结果和选择原因即可，不堆砌开关"；本命令把 P03 的
- *   planTaskAssignment / decideReviewRisk 决策可视化，让用户看见"为什么选这个模型"。
- * 【与谁关联】复用 runtime/model-config 的 buildModelCapabilityProfile + probeModels（探测可用），
- *   core/adaptive 的 planTaskAssignment/decideReviewRisk。
- * 【不可破坏的约定】只读；探测用短超时且不因不可达而报错（可用状态如实标 unknown/unreachable）。
- */
 async function cmdPlan(cfg, goal, opts, t) {
   const { probeModels } = await import('../runtime/model-config.mjs');
   const models = Array.isArray(cfg.models) ? cfg.models : [];
 
-  // 探测各端点可用性（短超时，失败不致命）
   const probe = {};
   const bases = [...new Set(models.map((m) => m.baseURL).filter(Boolean))];
   await Promise.all(bases.map(async (b) => {
@@ -760,7 +590,6 @@ async function cmdDoctor(cfg, t) {
   process.stdout.write(`${t('doctor.workspace', { path: cfg.workspace })}\n`);
   process.stdout.write(`${t('doctor.window', { n: cfg.contextWindow })}\n\n`);
 
- // 模型服务不可用不得让程序本身失败
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -780,7 +609,7 @@ async function cmdDoctor(cfg, t) {
   } catch (e) {
     process.stdout.write(`${t('doctor.modelOffline', { msg: e.message })}\n`);
     process.stdout.write(`${t('doctor.modelOfflineHint')}\n`);
-    process.exitCode = 0; // 模型离线不是灵羽自身故障
+    process.exitCode = 0;
   }
 }
 
@@ -813,7 +642,6 @@ async function main() {
   }
 
   if (cmd === 'run' || cmd === 'chat' || cmd === 'resume') {
- // 可写性前置检查：目录不可写时给出人话错误，而不是让 fs 抛栈
     ensureWritableDirs(cfg.home);
     requireModel(cfg, t);
   }
@@ -839,9 +667,6 @@ async function main() {
   } else if (cmd === 'doctor') {
     await cmdDoctor(cfg, t);
   } else if (cmd === 'plan') {
-    // 【NRF-WO-066 P03】本地优先自适应规划：只读，不强制要求模型，不产生任何模型调用。
-    // 用法：feather plan "<goal>" [--risk low|med|high] [--difficulty easy|hard]
-    // 输出：模型能力档案 + 任务难度/风险 + 建议模型与原因 + 是否建议独立审核。
     const goal = args._.slice(1).join(' ').trim();
     if (!goal) { console.error('feather plan "<goal>"'); process.exit(2); }
     await cmdPlan(cfg, goal, { risk: args.risk, difficulty: args.difficulty, fileCount: args['file-count'] ? Number(args['file-count']) : undefined }, t);
@@ -853,7 +678,6 @@ async function main() {
 
 main().catch((e) => {
   console.error('FATAL', e?.message ?? e);
- // 绿色发行没有安装器，出问题时用户需要能贴给我们一份日志
   try {
     const { home } = resolveHome();
     const dir = homePaths(home).logsDir;
@@ -862,7 +686,6 @@ main().catch((e) => {
     fs.writeFileSync(f, `${e?.stack ?? e?.message ?? String(e)}\n`, 'utf8');
     console.error(`Diagnostic log / 诊断日志: ${f}`);
   } catch {
- /* 日志写入失败不得掩盖原始错误 */
   }
   process.exit(1);
 });

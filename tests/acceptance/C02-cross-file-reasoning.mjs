@@ -1,10 +1,4 @@
-/**
- * C02：跨文件事实关联（真实模型，上下文压力测试）
- * 目标：给定一个 12 文件项目，其中分散在 6 个文件中的 4 个事实需要关联推理。
- * 要求 Agent 回答 4 个需要跨文件推理才能得出答案的问题。
- * 上下文压力来源：需要同时理解 6+ 个文件才能关联出答案。
- * 用法：node tests/acceptance/C02-cross-file-reasoning.mjs [ctxWindow]
- */
+// Tests for C02-cross-file-reasoning.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -31,17 +25,13 @@ fs.mkdirSync(path.join(WORKSPACE, 'docs'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// ── 12 个文件，4 个事实分散在 6 个文件中 ──
 
-// src/core/protocol.js — 协议定义
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/protocol.js'), `
-// 协议版本常量
 export const PROTOCOL_VERSION = 3;
 export const MAX_PAYLOAD_BYTES = 65536;
 export const SUPPORTED_ENCODINGS = ['json', 'msgpack', 'protobuf'];
 `);
 
-// src/core/connection.js — 连接管理
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/connection.js'), `
 import { PROTOCOL_VERSION } from './protocol.js';
 
@@ -62,7 +52,6 @@ export class Connection {
 }
 `);
 
-// src/core/router.js — 路由
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/router.js'), `
 export class Router {
   constructor() {
@@ -85,12 +74,10 @@ export class Router {
 }
 `);
 
-// src/services/auth.js — 认证服务
 fs.writeFileSync(path.join(WORKSPACE, 'src/services/auth.js'), `
 import { Router } from '../core/router.js';
 
 export function registerAuthRoutes(router) {
-  // 认证中间件
   router.use(async (req, next) => {
     if (req.path.startsWith('/auth/')) return next();
     if (!req.headers['authorization']) {
@@ -116,7 +103,6 @@ export function registerAuthRoutes(router) {
 }
 `);
 
-// src/services/users.js — 用户服务
 fs.writeFileSync(path.join(WORKSPACE, 'src/services/users.js'), `
 import { Router } from '../core/router.js';
 
@@ -134,7 +120,6 @@ export function registerUserRoutes(router) {
 }
 `);
 
-// src/services/orders.js — 订单服务
 fs.writeFileSync(path.join(WORKSPACE, 'src/services/orders.js'), `
 import { Router } from '../core/router.js';
 
@@ -151,7 +136,6 @@ export function registerOrderRoutes(router) {
 }
 `);
 
-// src/config/defaults.js — 默认配置
 fs.writeFileSync(path.join(WORKSPACE, 'src/config/defaults.js'), `
 export const DEFAULTS = {
   server: {
@@ -171,7 +155,6 @@ export const DEFAULTS = {
 };
 `);
 
-// src/config/routes.js — 路由注册
 fs.writeFileSync(path.join(WORKSPACE, 'src/config/routes.js'), `
 import { Router } from '../core/router.js';
 import { registerAuthRoutes } from '../services/auth.js';
@@ -187,7 +170,6 @@ export function createAppRouter() {
 }
 `);
 
-// src/index.js — 主入口
 fs.writeFileSync(path.join(WORKSPACE, 'src/index.js'), `
 import { Connection } from './core/connection.js';
 import { createAppRouter } from './config/routes.js';
@@ -200,7 +182,6 @@ export function createApp() {
 }
 `);
 
-// docs/ARCHITECTURE.md — 架构文档（包含关键事实）
 fs.writeFileSync(path.join(WORKSPACE, 'docs/ARCHITECTURE.md'), `# Architecture
 
 This system uses a protocol version defined in src/core/protocol.js.
@@ -218,14 +199,12 @@ The user service has 3 routes (list, get, create).
 The order service has 3 routes (list, create, get).
 `);
 
-// package.json
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   name: 'nexus-api', version: '1.0.0', type: 'module',
   description: 'A microservice API with protocol routing',
   main: 'src/index.js',
 }, null, 2));
 
-// test/smoke.js — 冒烟测试
 fs.writeFileSync(path.join(WORKSPACE, 'test/smoke.js'), `
 import { createApp } from '../src/index.js';
 const app = createApp();
@@ -237,7 +216,6 @@ if (app.router.routeCount() < 8) { console.error('Expected at least 8 routes'); 
 console.log('Smoke test passed');
 `);
 
-// ── 执行 ──
 const cfg = resolveModelConfig({});
 const store = createSessionStore(DATA_DIR);
 const guard = createWorkspaceGuard(WORKSPACE);
@@ -275,7 +253,6 @@ const task = await runTask({
 const elapsed = (performance.now() - t0) / 1000;
 const metrics = events.find(e => e.type === 'task.metrics');
 
-// 独立验收：运行冒烟测试
 import { execSync } from 'node:child_process';
 let smoke = 'FAIL';
 try {
@@ -285,7 +262,6 @@ try {
   smoke = 'FAIL: ' + (e.stdout || e.message).slice(0, 80);
 }
 
-// 提取 Agent 的 JSON 回答
 let agentAnswer = 'N/A';
 for (const e of events) {
   if (e.type === 'task.done' && e.data?.message) {

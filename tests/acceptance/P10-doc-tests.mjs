@@ -1,9 +1,4 @@
-/**
- * WO-040 P10: 文档解析能力验收测试。
- * 创建真实结构的测试文件，通过 readDocument 工具读取，验证解析正确性。
- * 覆盖: TXT(编码) / Markdown / HTML / CSV / JSON / XML / YAML / DOCX / XLSX / PPTX / PDF / 图片
- * 零第三方依赖，纯 Node 内置模块。
- */
+// Tests for P10-doc-tests.
 
 import { strict as assert } from 'node:assert';
 import fs from 'node:fs';
@@ -20,11 +15,8 @@ import {
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-doc-'));
 
-// ── 工具：创建最小有效 OOXML 文件 ─────────────────────────────────
 
-/** 创建最小 ZIP 文件（含指定条目），用于测试 DOCX/XLSX/PPTX 解析 */
 function createMinimalZip(entries) {
-  // entries: [{ name, content: Buffer }]
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -33,43 +25,40 @@ function createMinimalZip(entries) {
     const nameBuf = Buffer.from(e.name, 'utf8');
     const contentBuf = e.content;
 
-    // Local File Header
     const lfh = Buffer.alloc(30 + nameBuf.length);
-    lfh.writeUInt32LE(0x04034b50, 0); // signature
-    lfh.writeUInt16LE(20, 4);         // version
-    lfh.writeUInt16LE(0, 6);          // flags
-    lfh.writeUInt16LE(0, 8);          // compression: stored
-    lfh.writeUInt16LE(0, 10);         // mod time
-    lfh.writeUInt16LE(0, 12);         // mod date
-    // CRC32
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0, 6);
+    lfh.writeUInt16LE(0, 8);
+    lfh.writeUInt16LE(0, 10);
+    lfh.writeUInt16LE(0, 12);
     lfh.writeUInt32LE(crc32(contentBuf), 14);
-    lfh.writeUInt32LE(contentBuf.length, 18); // compressed size
-    lfh.writeUInt32LE(contentBuf.length, 22); // uncompressed size
+    lfh.writeUInt32LE(contentBuf.length, 18);
+    lfh.writeUInt32LE(contentBuf.length, 22);
     lfh.writeUInt16LE(nameBuf.length, 26);
-    lfh.writeUInt16LE(0, 28);          // extra length
+    lfh.writeUInt16LE(0, 28);
     nameBuf.copy(lfh, 30);
 
     localParts.push(lfh, contentBuf);
 
-    // Central Directory Header
     const cdh = Buffer.alloc(46 + nameBuf.length);
-    cdh.writeUInt32LE(0x02014b50, 0);  // signature
-    cdh.writeUInt16LE(20, 4);          // version made
-    cdh.writeUInt16LE(20, 6);          // version needed
-    cdh.writeUInt16LE(0, 8);           // flags
-    cdh.writeUInt16LE(0, 10);          // compression
-    cdh.writeUInt16LE(0, 12);          // mod time
-    cdh.writeUInt16LE(0, 14);          // mod date
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0, 8);
+    cdh.writeUInt16LE(0, 10);
+    cdh.writeUInt16LE(0, 12);
+    cdh.writeUInt16LE(0, 14);
     cdh.writeUInt32LE(crc32(contentBuf), 16);
     cdh.writeUInt32LE(contentBuf.length, 20);
     cdh.writeUInt32LE(contentBuf.length, 24);
     cdh.writeUInt16LE(nameBuf.length, 28);
-    cdh.writeUInt16LE(0, 30);          // extra
-    cdh.writeUInt16LE(0, 32);          // comment
-    cdh.writeUInt16LE(0, 34);          // disk
-    cdh.writeUInt16LE(0, 36);          // internal attrs
-    cdh.writeUInt32LE(0, 38);          // external attrs
-    cdh.writeUInt32LE(offset, 42);     // local header offset
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(0, 38);
+    cdh.writeUInt32LE(offset, 42);
     nameBuf.copy(cdh, 46);
 
     centralParts.push(cdh);
@@ -79,21 +68,19 @@ function createMinimalZip(entries) {
   const cdStart = offset;
   const cdBuf = Buffer.concat(centralParts);
 
-  // End of Central Directory
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);            // disk
-  eocd.writeUInt16LE(0, 6);            // cd disk
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
   eocd.writeUInt16LE(entries.length, 8);
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(cdBuf.length, 12);
   eocd.writeUInt32LE(cdStart, 16);
-  eocd.writeUInt16LE(0, 20);           // comment length
+  eocd.writeUInt16LE(0, 20);
 
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-// CRC32 实现
 function crc32(buf) {
   let table = crc32.table;
   if (!table) {
@@ -113,7 +100,6 @@ function crc32(buf) {
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
-/** 创建最小 DOCX */
 function createMinimalDocx() {
   const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -148,7 +134,6 @@ function createMinimalDocx() {
   ]);
 }
 
-/** 创建最小 XLSX */
 function createMinimalXlsx() {
   const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -201,7 +186,6 @@ function createMinimalXlsx() {
   ]);
 }
 
-/** 创建最小 PPTX */
 function createMinimalPptx() {
   const slide1 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -253,9 +237,7 @@ function createMinimalPptx() {
   ]);
 }
 
-/** 创建最小 PDF（原生文本型）*/
 function createMinimalPdf() {
-  // 构建简单 PDF：1 页，包含 "Hello PDF" 文本
   const objects = [];
   let objNum = 0;
   const offsets = [];
@@ -267,41 +249,31 @@ function createMinimalPdf() {
     return objNum;
   };
 
-  // Catalog
   const catalogId = addObject(`<< /Type /Catalog /Pages 2 0 R >>`);
-  // Pages
   const pagesId = addObject(`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`);
-  // Page
   const pageId = addObject(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>`);
-  // Content stream: "Hello PDF"
   const text = 'Hello PDF';
   const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
   const contentId = addObject(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-  // Font
   const fontId = addObject(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>`);
 
-  // 组装 PDF
   let pdf = '%PDF-1.4\n';
   const bodyStart = pdf.length;
   const body = objects.join('');
   pdf += body;
 
-  // xref table
   const xrefStart = pdf.length;
   pdf += `xref\n0 ${objNum + 1}\n`;
   pdf += '0000000000 65535 f \n';
-  // 简化 xref：所有条目指向同一位置（测试解析不依赖 xref 准确性）
   for (let i = 1; i <= objNum; i++) {
     pdf += `0000000001 00000 n \n`;
   }
 
-  // trailer
   pdf += `trailer\n<< /Size ${objNum + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
 
   return Buffer.from(pdf, 'latin1');
 }
 
-// ── 测试 ─────────────────────────────────────────────────────────
 
 describe('WO-040 P10: 文档解析能力验收', () => {
 
@@ -316,7 +288,7 @@ describe('WO-040 P10: 文档解析能力验收', () => {
   test('DOC-01b: 中文 TXT (UTF-8 BOM)', () => {
     const f = path.join(TMP, 'doc01b-bom.txt');
     fs.writeFileSync(f, Buffer.concat([
-      Buffer.from([0xEF, 0xBB, 0xBF]), // UTF-8 BOM
+      Buffer.from([0xEF, 0xBB, 0xBF]),
       Buffer.from('BOM 文件测试内容', 'utf8'),
     ]));
     const text = readWithEncoding(f);
@@ -328,7 +300,7 @@ describe('WO-040 P10: 文档解析能力验收', () => {
     const f = path.join(TMP, 'doc01c-utf16.txt');
     const content = 'UTF-16 编码测试';
     const buf = Buffer.concat([
-      Buffer.from([0xFF, 0xFE]), // UTF-16 LE BOM
+      Buffer.from([0xFF, 0xFE]),
       Buffer.from(content, 'utf16le'),
     ]);
     fs.writeFileSync(f, buf);
@@ -456,7 +428,6 @@ def hello():
 
   test('DOC-12: 图片文件识别', () => {
     const f = path.join(TMP, 'doc12.png');
-    // 最小 PNG: 1x1 透明像素
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
       'base64'
@@ -500,7 +471,6 @@ def hello():
     fs.writeFileSync(f, Buffer.from('not a zip file at all'));
     const r = readDocument({ path: f }, { workspace: { resolve: (p) => p, relative: (p) => p } });
     assert.ok(r.content.length > 0, '应返回非空结果');
-    // 不应抛异常
   });
 
   test('DOC-15: 不存在的文件', () => {
@@ -545,7 +515,6 @@ def hello():
 
 });
 
-// ── 清理 ─────────────────────────────────────────────────────────
 process.on('exit', () => {
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 });

@@ -1,10 +1,4 @@
-/**
- * 【做什么】 文件工作区回归测试：
- * 1. workspace guard 路径安全（Fail-Closed）
- * 2. Markdown 渲染器：基本语法 + HTML 安全
- * 【为什么存在】文件工作区是 GUI 新增能力，必须验证路径安全与 Markdown 安全。
- * 【与谁关联】runtime/paths.mjs、gui/public/static/app.js（renderMarkdown/inlineMd）
- */
+// Tests for unit.file-workspace.
 
 import { test, before } from 'node:test';
 import assert from 'node:assert';
@@ -12,31 +6,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
-//  测试用工作空间（使用项目本身，避免临时目录生命周期问题）
-const testWs = path.resolve('..'); // 项目根目录
+const testWs = path.resolve('..');
 assert.ok(fs.existsSync(testWs), '项目根目录必须存在');
 
-//  Markdown 渲染器提取
 const appSrc = fs.readFileSync(path.resolve('gui/public/static/app.js'), 'utf8');
 
-/** 最小 esc（与 app.js 逻辑一致：转义 & < > "） */
 function esc(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// 提取 renderMarkdown + inlineMd 函数体
 const mdStart = appSrc.indexOf('function renderMarkdown');
 const mdEnd = appSrc.indexOf('// ── End of File Workspace ──');
 assert.ok(mdStart > 0, 'renderMarkdown 函数必须在 app.js 中存在');
 assert.ok(mdEnd > mdStart, 'End marker 必须存在');
 
-// 用 Function 构造器在独立作用域中求值（ESM 中 eval 作用域受限）
 const factory = new Function('esc', appSrc.slice(mdStart, mdEnd) + '\nreturn { renderMarkdown, inlineMd };');
 const { renderMarkdown, inlineMd } = factory(esc);
 
-// ═══════════════════════════════════════════════════════════════════════
-// Workspace Guard 测试
-// ═══════════════════════════════════════════════════════════════════════
 
 test('workspace guard: 相对路径解析正确', () => {
   const guard = createWorkspaceGuard(testWs);
@@ -62,9 +48,6 @@ test('workspace guard: workspace 内绝对路径允许', () => {
   assert.ok(abs.startsWith(testWs));
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// Markdown 渲染器测试
-// ═══════════════════════════════════════════════════════════════════════
 
 test('markdown: H1-H6 标题', () => {
   const html = renderMarkdown('# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6');
@@ -149,7 +132,6 @@ test('markdown: 中英文混排', () => {
   assert.ok(html.includes('<em>English</em>'));
 });
 
-//  安全测试
 test('markdown security: <script> 标签不执行', () => {
   const html = renderMarkdown('<script>alert("xss")</script>');
   assert.ok(!html.includes('<script>'), '不应包含原始 <script> 标签');

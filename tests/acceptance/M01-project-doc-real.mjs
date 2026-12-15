@@ -1,21 +1,4 @@
-#!/usr/bin/env node
-/**
- * M01 真实运行验收：跨会话项目约定（工作令 §15 M01 / §20）
- *
- * 【做什么】同一工作区顺序开两个**独立会话**（各自 store.create，模拟用户关掉再新开），
- * 每个会话跑一个简单任务，从事件日志读取 system token 与是否包含约定正文。
- *
- * 【为什么需要真实运行】单元测试只能证明"函数加载了文件"，不能证明
- * "这条约定真的进入了发给模型的请求"。本脚本用 context.built.budget.system 的
- * 真实 token 变化作为证据（有约定 vs 无约定对照），不依赖模型是否"遵守"约定。
- *
- * 【用例】
- *   A 组：工作区**无** AGENTS.md → 记录 system tokens（基线）
- *   B 组：同工作区**有** AGENTS.md → 两个会话各自的 system tokens
- * 断言：B 组 system tokens 明显大于 A 组，且两个会话一致（跨会话持续生效）。
- *
- * 用法：node tests/acceptance/M01-project-doc-real.mjs [ctxWindow]
- */
+// Tests for M01-project-doc-real.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -98,8 +81,8 @@ console.log('\n=== M01 判定 ===');
 console.log(`无约定 system=${a} | 会话1=${b1} | 会话2=${b2} | 增量=${delta}`);
 const pass =
   a != null && b1 != null && b2 != null
-  && delta > 30                 // 约定确实进入了请求
-  && Math.abs(b1 - b2) <= 2     // 两个会话一致 → 跨会话持续生效
+  && delta > 30
+  && Math.abs(b1 - b2) <= 2
   && out['A-无约定'].state === 'COMPLETED'
   && out['B1-有约定-会话1'].state === 'COMPLETED'
   && out['B2-有约定-会话2'].state === 'COMPLETED';

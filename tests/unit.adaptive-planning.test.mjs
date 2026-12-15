@@ -1,25 +1,9 @@
-/**
- * NRF-WO-066 本地优先自适应双模型协作——纯函数确定性验证（P02–P06）
- *
- * 【做什么】对 core/adaptive.mjs 与 runtime/model-config.mjs 的纯规划/决策函数做确定性断言，
- *   覆盖工作令 P07 的 12 场景中"可离线确定"的核心逻辑：
- *   A 系列(P03) 本地优先分配：容易区→本地最小、难度区→本地最强、本地偏小+高风险→建议云端、
- *     只有云端→回退云端、无模型→null（不假成功）。
- *   B 系列(P04) 升级/交接：云端不可用→Fail-Closed、升级预算耗尽→停止、正常推进→本地、
- *     接管/方案/分析各分支、交接上下文携带完整字段。
- *   C 系列(P05) 风险审核：low→不强制、hard→启用、high→启用+更强模型。
- *   D 系列(P06) 成本记录：本地/云端归因、整改按执行者归因、usage 缺失→0 不伪造。
- *   E 系列(P02) 模型能力档案：参数量推导、MoE 总/激活分记、位置 local/cloud、可用状态、unknown 不伪造。
- * 【为什么存在】本轮核心是"本地为主力、云端按需"，纯函数是可确定性验证的部分；
- *   真实模型调用在 P07 用真实本地模型另行验收（不在此文件）。
- * 【与谁关联】core/adaptive.mjs、runtime/model-config.mjs。
- */
+// Tests for unit.adaptive-planning.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planTaskAssignment, decideEscalation, decideReviewRisk, buildHandoffContext, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { buildModelCapabilityProfile } from '../runtime/model-config.mjs';
 
-// ── 共享 fixture：两个本地 + 一个云端 ─────────────────────────────────────
 const CFG = {
   models: [
     { name: 'local-small', baseURL: 'http://127.0.0.1:11434/v1', modelId: 'qwen3.5:4b' },
@@ -33,32 +17,30 @@ const PROBE = {
 };
 const profiles = buildModelCapabilityProfile(CFG, PROBE);
 
-// ═══ A 系列：本地优先自适应分配（P03）══════════════════════════════════
 
 test('A01: 容易区 → 本地最小模型（不贪大，不碰云端）', () => {
   const p = planTaskAssignment({ goal: 'rename a local helper and update its 2 call sites', profiles });
   assert.equal(p.zone, 'easy');
-  assert.equal(p.primaryName, 'local-small');      // 最小够用
-  assert.equal(p.upgradeToCloud, false);           // 容易区绝不建议云端
-  assert.equal(p.needsReview, false);              // 低风险不强制审核
+  assert.equal(p.primaryName, 'local-small');
+  assert.equal(p.upgradeToCloud, false);
+  assert.equal(p.needsReview, false);
 });
 
 test('A02: 难度区 → 本地最强模型承担主体', () => {
   const p = planTaskAssignment({ goal: 'refactor the cross-module session scheduler', profiles, hints: { risk: 'med' } });
   assert.equal(p.zone, 'hard');
-  assert.equal(p.primaryName, 'local-strong');     // 本地最强(27B)
-  assert.equal(p.needsReview, true);               // hard → 启用独立审核
+  assert.equal(p.primaryName, 'local-strong');
+  assert.equal(p.needsReview, true);
 });
 
 test('A03: 本地最强偏小(<16B) + 高风险 + 有云端 → 建议关键判断升级云端', () => {
-  // 只有一个小本地模型(4B) + 一个真实云端(openai)
   const cloudModel = { name: 'cloud', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 };
-  const cfg = { models: [CFG.models[0], cloudModel] }; // local-small + cloud
+  const cfg = { models: [CFG.models[0], cloudModel] };
   const prof = buildModelCapabilityProfile(cfg, PROBE);
   const p = planTaskAssignment({ goal: 'fix the payment reconciliation concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
   assert.equal(p.zone, 'hard');
-  assert.equal(p.primaryName, 'local-small');       // 主模型仍是本地（本地优先）
-  assert.equal(p.upgradeToCloud, true);             // 但建议关键判断升级云端
+  assert.equal(p.primaryName, 'local-small');
+  assert.equal(p.upgradeToCloud, true);
   assert.equal(p.cloudName, 'cloud');
 });
 
@@ -81,11 +63,9 @@ test('A06: 本地全不可达 + 云端可用 → 回退云端（本地优先但�
     'http://127.0.0.1:8085/v1': { ok: false, ids: [] },
   });
   const p = planTaskAssignment({ goal: 'rename a function', profiles: prof });
-  // 本地 unreachable 被排除，cloud 无 probe → available=unknown（仍可用）
   assert.equal(p.primaryName, 'cloud');
 });
 
-// ═══ B 系列：动态升级与交接（P04）══════════════════════════════════════
 
 test('B01: 云端不可用 → 即使本地卡住也 Fail-Closed（不升级、不无限重试）', () => {
   const d = decideEscalation({ stuck: true, cloudAvailable: false, escalationsUsed: 0, maxEscalations: 2 });
@@ -138,7 +118,6 @@ test('B07: 交接上下文携带全部必要字段（不从头探索）', () => 
   }
 });
 
-// ═══ C 系列：交叉审核（P05）════════════════════════════════════════════
 
 test('C01: 普通小任务（easy+low）→ 不强制双模型', () => {
   const d = decideReviewRisk({ zone: 'easy', risk: 'low' });
@@ -158,7 +137,6 @@ test('C03: 高风险 → 启用 + 有更强模型则建议复核', () => {
   assert.equal(without.useStrongerModel, false);
 });
 
-// ═══ D 系列：成本与 Token 归因（P06）═══════════════════════════════════
 
 const fakeR = {
   devFirst: { usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, requests: 2, source: 'measured' } },
@@ -176,7 +154,6 @@ test('D01: 全本地（Dev+Rev 都本机）→ 本地 Token 全量、云端 0', 
 
 test('D02: Dev 本地 + Reviewer 云端 → 审核 Token 归云端', () => {
   const rec = buildRunCostRecord(fakeR, { devIsLocal: true, reviewerIsLocal: false });
-  // review 阶段(280) 归云端；build(150)+remediate(100, executor=dev→local) 归本地
   assert.equal(rec.cloud.total, 280);
   assert.equal(rec.phases.review.cloud.total, 280);
   assert.equal(rec.local.total, 250);
@@ -195,18 +172,14 @@ test('D04: usage 缺失 → 0，不伪造数字', () => {
   assert.equal(rec.byRole.total.total, 0);
 });
 
-test('D06: 【NRF-WO-069 P02】裁决格式补全 usage 计入 review 阶段（与 byRole 一致）', () => {
   const r = {
     ...fakeR,
     verdictCompletion: { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, requests: 1 } },
   };
   const rec = buildRunCostRecord(r, { devIsLocal: true, reviewerIsLocal: false });
-  // byRole.reviewer 与 phases.review.cloud 必须都含补全的 120 token，不能一边算一边漏
-  // executor=developer → reviewer = revResult0(280) + completion(120) + recheck(0) = 400
   assert.equal(rec.byRole.reviewer.total, fakeR.revResult0.usage.total_tokens + 120);
   assert.equal(rec.phases.review.cloud.total, fakeR.revResult0.usage.total_tokens + 120);
   assert.equal(rec.cloud.total, rec.phases.review.cloud.total, '补全属云端 Reviewer → 归 review/云端');
-  // 无补全时向后兼容
   const rec2 = buildRunCostRecord(fakeR, { devIsLocal: true, reviewerIsLocal: false });
   assert.equal(rec2.phases.review.cloud.total, fakeR.revResult0.usage.total_tokens);
 });
@@ -222,7 +195,6 @@ test('D05: 选择/升级/接管记录如实写入（有则记，无则 null）',
   assert.equal(rec2.decisions.escalation, null);
 });
 
-// ═══ E 系列：模型能力档案（P02）═══════════════════════════════════════
 
 test('E01: 参数量从 modelId 推导 + 位置 local + 可用状态', () => {
   const p = profiles.find((x) => x.name === 'local-strong');
@@ -238,13 +210,12 @@ test('E02: MoE 总参数量与激活参数量分别记录（不把激活当总�
   assert.equal(p.modelType, 'moe');
   assert.equal(p.paramTotalB, 46);
   assert.equal(p.paramActiveB, 12);
-  assert.notEqual(p.paramTotalB, p.paramActiveB); // 总≠激活
+  assert.notEqual(p.paramTotalB, p.paramActiveB);
 });
 
 test('E03: 云端模型位置=cloud（非 local），私有/未知端点=unknown（不臆断）', () => {
   const cloud = buildModelCapabilityProfile({ models: [{ name: 'c', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 }] }, {})[0];
   assert.equal(cloud.location, 'cloud');
-  // 私有内网/未知域名 → unknown（不臆断为 cloud，符合"无法获取标 unknown"边界）
   const unknown = buildModelCapabilityProfile({ models: [{ name: 'p', baseURL: 'http://10.0.0.5:9000/v1', modelId: 'x' }] }, {})[0];
   assert.equal(unknown.location, 'unknown');
 });
@@ -262,25 +233,22 @@ test('E05: 端点不可达 → available=unreachable（如实标，不当作可�
   assert.equal(p.available, 'unreachable');
 });
 
-// ═══ F 系列：resolveAdaptiveExecution 执行接线（NRF-WO-067 P03）════════════
-
 test('F01: 简单任务 → 单本地模型执行，不启动审核/云端（省成本）', () => {
   const d = resolveAdaptiveExecution({ goal: 'rename a local helper and update its 2 call sites', profiles });
   assert.equal(d.zone, 'easy');
   assert.equal(d.mode, 'single');
-  assert.equal(d.executorName, 'local-small');   // 本地最小够用
-  assert.equal(d.reviewerName, null);            // 不启动第二模型
-  assert.equal(d.escalation, null);              // 不升级云端
+  assert.equal(d.executorName, 'local-small');
+  assert.equal(d.reviewerName, null);
+  assert.equal(d.escalation, null);
 });
 
 test('F02: 困难区任务 → 双 Agent（本地执行 + 独立审核），审核用另一个本地模型（不调用云端）', () => {
   const d = resolveAdaptiveExecution({ goal: 'refactor the cross-module session scheduler', profiles, hints: { risk: 'med' } });
   assert.equal(d.zone, 'hard');
   assert.equal(d.mode, 'dual');
-  assert.equal(d.executorName, 'local-strong');  // 本地最强
-  assert.equal(d.reviewerName, 'local-small');   // 另一个本地模型审核，避免自己审自己
+  assert.equal(d.executorName, 'local-strong');
+  assert.equal(d.reviewerName, 'local-small');
   assert.ok(d.reasons.some((r) => r.includes('不调用云端')));
-  // 审核模型与执行模型不同（避免自己审自己），文案如实（不谎称"更强"）
   assert.notEqual(d.reviewerName, d.executorName);
   assert.ok(!d.reasons.some((r) => r.includes('更强的本地模型')), '审核模型较弱时不得谎称更强');
 });
@@ -290,8 +258,8 @@ test('F03: 本地偏小 + 高风险 + 有云端 → 执行留本地，升级/审
   const prof = buildModelCapabilityProfile({ models: [CFG.models[0], cloudModel] }, PROBE);
   const d = resolveAdaptiveExecution({ goal: 'fix the payment reconciliation concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
   assert.equal(d.mode, 'dual');
-  assert.equal(d.executorName, 'local-small');   // 施工仍本地（本地优先）
-  assert.equal(d.reviewerName, 'cloud');         // 关键判断交云端
+  assert.equal(d.executorName, 'local-small');
+  assert.equal(d.reviewerName, 'cloud');
   assert.ok(d.escalation && d.escalation.to === 'cloud');
 });
 
@@ -319,13 +287,11 @@ test('F06: 决策对象包含完整可展示原因（GUI started 事件可直接
 
 test('F07: 升级 Fail-Closed —— 云端不可达时不升级、如实报告、不生成假交接包', () => {
   const cloudModel = { name: 'cloud', baseURL: 'https://api.openai.com/v1', modelId: 'gpt-4o', paramTotalB: 120 };
-  // 云端探测不可达
   const prof = buildModelCapabilityProfile({ models: [CFG.models[0], cloudModel] }, {
     'http://127.0.0.1:11434/v1': { ok: true, ids: ['qwen3.5:4b'] },
     'https://api.openai.com/v1': { ok: false, ids: [] },
   });
   const d = resolveAdaptiveExecution({ goal: 'fix payment concurrency bug', profiles: prof, hints: { risk: 'high', fileCount: 10 } });
-  // 云端不可达 → plan 阶段就把云端排除出可用池 → 根本不产生升级意图（Fail-Closed）
   assert.equal(d.escalation, null, '云端不可达 → 不产生升级决策（不假升级）');
   assert.equal(d.handoff, null, '未升级 → 不生成交接包');
   assert.equal(d.reviewerName, 'local-small', '云端不可用时审核退回本地模型');

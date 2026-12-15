@@ -1,9 +1,4 @@
-/**
- * B01：多文件程序开发（真实模型）
- * 目标：灵羽从空目录创建 calculator 项目（3 模块 + 测试），运行测试通过。
- * 验证：真实模型能力、工具调用、文件创建、命令执行、多步任务。
- * 用法：node tests/acceptance/B01-multifile-dev.mjs [contextWindow]
- */
+// Tests for B01-multifile-dev.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -24,7 +19,6 @@ const ctxWindow = Number(process.argv[2] || 32768);
 const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-b01-workspace');
 const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-b01-data');
 
-// 清理并重建
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.mkdirSync(WORKSPACE, { recursive: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });
@@ -73,7 +67,6 @@ const task = await runTask({
 });
 const elapsed = Date.now() - t0;
 
-// 验证
 const files = ['src/add.js', 'src/multiply.js', 'src/index.js', 'test/test.js', 'package.json'];
 const missing = files.filter((f) => !fs.existsSync(path.join(WORKSPACE, f)));
 

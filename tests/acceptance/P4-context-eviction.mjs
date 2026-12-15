@@ -1,9 +1,4 @@
-/**
- * P4：真实上下文淘汰测试
- * 使用同一项目，在 8K/16K/32K 逻辑窗口下执行多轮任务。
- * 验证：历史超预算→真实淘汰→任务继续→约束仍有效→最终代码正确。
- * 用法：node tests/acceptance/P4-context-eviction.mjs [8K|16K|32K]
- */
+// Tests for P4-context-eviction.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -32,7 +27,6 @@ fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'docs'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// ── 预置项目 ──
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({ name: 'ctx-test', version: '1.0.0', type: 'module', scripts: { test: 'node test/test.js' } }, null, 2));
 
 fs.writeFileSync(path.join(WORKSPACE, 'docs/PROJECT.md'), `# 项目规范
@@ -44,9 +38,6 @@ fs.writeFileSync(path.join(WORKSPACE, 'docs/PROJECT.md'), `# 项目规范
 `);
 
 fs.writeFileSync(path.join(WORKSPACE, 'src/calculator.js'), `
-/**
- * Calculator with basic operations.
- */
 export function add(a, b) { return a + b; }
 export function subtract(a, b) { return a - b; }
 export function multiply(a, b) { return a * b; }
@@ -67,7 +58,6 @@ assert.throws(() => divide(1, 0));
 console.log('All tests passed');
 `);
 
-// ── 模型配置 ──
 const cfg = resolveModelConfig({});
 console.log(`[P4-${label}] model=${cfg.model} ctx=${ctxWindow}`);
 
@@ -78,7 +68,6 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
-// ── 多轮任务（同一 session 保留历史） ──
 const TASKS = [
   '阅读项目代码，理解 calculator.js 的功能。',
   '在 calculator.js 中增加 power(a, b) 函数，返回 a 的 b 次方。在 test/test.js 中增加测试 power(2, 3) === 8。运行测试确认通过。',
@@ -109,7 +98,6 @@ for (let i = 0; i < TASKS.length; i++) {
   }
 }
 
-// ── 独立验收 ──
 const errs = [];
 const ok = async (label, fn) => { try { await fn(); } catch (e) { errs.push(`${label}: ${e.message}`); } };
 

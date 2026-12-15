@@ -1,24 +1,4 @@
-#!/usr/bin/env node
-/**
- * 【做什么】 四组 A/B/C/D × S/M/L 任务规模对照基准。
- * 【为什么存在】 P7 要求：独立工作目录、关键对照重复 ≥3 次、完整成本（含子任务/摘要/重试），
- * 用真实收益决定默认策略，而不是拍脑袋。 只跑了 A/D 两端，B/C 中间组缺失（G24 PARTIAL）。
- * 【四组开关】
- * A = 分层关 + 注意力关（--no-delegation --no-working-set）—— 最小基线
- * B = 分层开 + 注意力关（--no-working-set）
- * C = 分层关 + 注意力开（--no-delegation）
- * D = 全开（默认）
- * 压缩(compaction)在本轮基准中保持开启（它是"必要时才触发"的安全网，不参与 A/B/C/D 的主对照维度，
- * 避免把"注意力开关"和"压缩开关"两个变量混在一个维度里；注意力=working-set 才是 P7 的主对照轴）。
- * 【三档任务规模】
- * S = 小任务（读 2 个文件并汇总）—— 测"简单任务是否承受不必要的机制开销"
- * M = 中任务（读 6 个文件并汇总）
- * L = 大任务（读 15 个文件并汇总）—— 累计信息压力递增，测注意力控制/压缩的真实收益
- * 【重复】D 组（默认策略候选）S/M/L 各重复 3 次取均值，其余组各 1 次（关键对照重复落在默认候选上）。
- * 【独立核验】每组跑完后程序自己数 stdout 里 KEY 命中数，不信任模型自述。
- * 【输出】docs/audits/ENCHMARK.json（机器可读）+ 控制台摘要。
- * 【不可破坏的约定】所有指标从事件日志独立解析；模型离线 → BLOCKED（不冒充）；独立核验不达标 → FAIL。
- */
+// Benchmark: A/B comparison of agent configurations under controlled conditions.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +25,6 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // 统一配置来源
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -53,7 +32,6 @@ async function modelAvailable() {
   return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
-/** 从 data-dir 独立解析真实指标（与 verify-core.mjs 同口径，含子任务 token/无进展/压缩/淘汰） */
 function metricsOf(dataDir) {
   const sdir = path.join(dataDir, 'sessions');
   const out = {
@@ -110,7 +88,6 @@ function record(id, name, status, detail, metrics, evidence) {
   if (detail) log(`     ${detail}`);
 }
 
-/** 造 N 个文件，每个含一个 KEY=KnXXX，累计信息量随 N 递增 */
 function setupWorkspace(ws, n) {
   for (let i = 1; i <= n; i++) {
     const lines = [`FILE-${i} KEY=K${i}000`];
@@ -156,7 +133,7 @@ async function main() {
   const env = { FEATHER_BASE: ma.base, FEATHER_MODEL: ma.model || ma.ids[0] };
   log(`模型: ${ma.base} · ${env.FEATHER_MODEL}`);
 
-  const agg = {}; // key `${g}${s}` → { runs:[], totalTokens:[], requests:[], hits:[] }
+  const agg = {};
   const runAndRecord = async (g, s, idx) => {
     const key = `${g}${s}`;
     const res = await runOnce(g, s, env, idx);
@@ -174,7 +151,6 @@ async function main() {
     );
   };
 
- // 完整 4×3 矩阵，每组 1 次；D 组（默认候选）额外 2 次重复 → D 每档共 3 次
   for (const g of Object.keys(GROUPS)) {
     for (const s of Object.keys(SIZES)) {
       await runAndRecord(g, s, 1);
@@ -185,7 +161,6 @@ async function main() {
     }
   }
 
- // 汇总：按组比较（D 取 3 次均值，A/B/C 取单次）
   log('\n──────── 对照汇总（总token / 请求 / 成功率）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {
@@ -196,7 +171,6 @@ async function main() {
     summary[key] = { avgTok, avgReq, succ, n: a.runs.length, hits: a.hits };
     log(`${key.padEnd(3)} 总token均值=${String(avgTok).padStart(6)} 请求均值=${String(avgReq).padStart(4)} 成功=${succ}/${a.runs.length}`);
   }
- // 默认策略决策：D(全开) vs A(基线) 在各档的成本对比
   log('\n──────── 默认策略决策（D 全开 vs A 基线）────────');
   for (const s of Object.keys(SIZES)) {
     const A = summary[`A${s}`], D = summary[`D${s}`];

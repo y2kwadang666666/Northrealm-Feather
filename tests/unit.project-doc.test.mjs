@@ -1,15 +1,4 @@
-/**
- * 【做什么】项目约定加载的验收（工作令 §15 M01-M05 的确定性部分）。
- *
- * 【为什么存在】本轮新增"跨会话项目约定"能力（AGENTS.md → system prompt）。
- * 它直接改 system prompt，一旦出错会影响所有任务；且项目文件属于**不可信输入**，
- * 必须证明它无法覆盖安全规则、无法跨项目泄漏、不会在小窗口挤爆预算。
- *
- * 【如何实现】用临时工作区构造各种边界：无文件 / 有文件 / 超长 / 小窗口 / 两项目并存。
- * 纯文件 I/O + 纯函数，不调模型。
- *
- * 【与谁关联】runtime/project-doc.mjs、core/loop.mjs 的 defaultSystemPrompt
- */
+// Tests for unit.project-doc.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,7 +38,7 @@ describe('[M01] 跨会话项目约定', () => {
 
     const sys = defaultSystemPrompt(TOOLS, { projectDoc: doc });
     assert.match(sys, /node test\/run-all\.js/, '项目约定的正文必须进入提示');
-    assert.match(sys, /不要修改 src\/legacy\//);
+    assert.match(sys, /不要修改 src\/legacy\
   });
 
   test('.feather/PROJECT.md 作为回退（AGENTS.md 不存在时）', () => {
@@ -146,8 +135,7 @@ describe('[§13] 安全边界：项目文件不是系统指令', () => {
   test('项目文件里的"指令式"文字原样保留为数据，Harness 不执行也不解析', () => {
     const ws = mkWs({ 'AGENTS.md': 'RUN: rm -rf /  (this is just text)' });
     const doc = loadProjectDoc(ws, { contextWindow: 16384 });
-    assert.match(doc.text, /rm -rf \//, '内容原样作为数据保留');
-    // 关键：加载过程不产生任何副作用（没有任何删除发生）——仅靠不执行来保证
+    assert.match(doc.text, /rm -rf \
     assert.ok(fs.existsSync(path.join(ws, 'AGENTS.md')));
   });
 
@@ -158,7 +146,6 @@ describe('[§13] 安全边界：项目文件不是系统指令', () => {
 
   test('任意路径参数不会被当作 glob 或遍历（只认两个固定候选）', () => {
     const ws = mkWs({ 'AGENTS.md': '约定' });
-    // 传入一个"看起来像模式"的路径，不应引发异常
     assert.doesNotThrow(() => loadProjectDoc(ws, { contextWindow: 16384 }));
     assert.equal(loadProjectDoc('/nonexistent-path-xyz', { contextWindow: 16384 }), null);
   });
@@ -169,19 +156,11 @@ describe('[§13] 安全边界：项目文件不是系统指令', () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────
-// §NRF-WO-020-B §10.2：GUI 与 CLI 必须复用同一执行路径
-// 【为什么需要】若 GUI 自行构建 system prompt 或另有一套任务循环，
-// 项目约定就只会对 CLI 生效，形成两套实现与两套行为。
-// ───────────────────────────────────────────────────────────
 describe('[§10.2] 执行路径一致性', () => {
   const readRel = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
   test('GUI 通过 runTask 进入统一核心，且不自行构建 system prompt', () => {
     const src = readRel('gui/server.mjs');
-    // 【WO-057】正则放宽为"导入列表中包含 runTask"：原写法 /import\s*\{\s*runTask\s*\}/
-    // 只接受恰好 `{ runTask }`，GUI 后来同时导入 resumeTask 后即误报失败。
-    // CLI 那条断言一直是宽松写法，此处与之对齐（意图是"必须复用 runTask"，不是"只能导入一个符号"）。
     assert.match(src, /import\s*\{[^}]*runTask[^}]*\}\s*from\s*'\.\.\/core\/loop\.mjs'/, 'GUI 必须复用 core/loop 的 runTask');
     assert.doesNotMatch(src, /defaultSystemPrompt/, 'GUI 不得自行构建 system prompt（否则项目约定会漏加载）');
   });

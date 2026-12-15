@@ -1,18 +1,4 @@
-/**
- * 【做什么】工具与模型协议容错的确定性验收（工作令 §7 / §20）。
- *
- * 【为什么存在】下一阶段要换更弱的模型，它们必然会犯工具错误：参数类型错、路径错、
- * find 不匹配、call_id 不存在、JSON 非法…… 如果这些错误处理不好，任务会在第一步就死掉，
- * 或者更糟——错误信息泄露内部堆栈、或让模型误以为"已经执行成功"。
- *
- * 【如何实现】**真实调用**工具/注册表的执行路径（不是 mock），逐项断言：
- *   1. 返回的是内容（不抛异常把任务打断）；
- *   2. 说明"是否执行/是否有副作用"；
- *   3. 不含堆栈、不含绝对路径、不含密钥类字段；
- *   4. 明确正确的参数形态，便于模型自我纠正。
- *
- * 【与谁关联】tools/registry.mjs（execute）、tools/fs.mjs、core/contracts.mjs（ToolOutcome）
- */
+// Tests for unit.tool-error-tolerance.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,7 +22,6 @@ function setup() {
   return { dir, guard, registry };
 }
 
-/** 以最小合法结构执行一次工具调用 */
 async function exec(registry, guard, name, args, extra = {}) {
   return registry.execute(
     { id: 'c' + Math.random().toString(36).slice(2, 8), name, arguments: args },
@@ -45,7 +30,7 @@ async function exec(registry, guard, name, args, extra = {}) {
 }
 
 const CONTENT = (r) => String(r?.content ?? '');
-const LEAK = [/at\s+\w+\s+\(.*:\d+:\d+\)/, /\bC:\\Users\\/i, /\/home\//, /api[_-]?key/i, /Bearer\s+\w+/i];
+const LEAK = [/at\s+\w+\s+\(.*:\d+:\d+\)/, /\bC:\\Users\\/i, /\/home\
 
 function assertNoLeak(text) {
   for (const re of LEAK) {
@@ -78,8 +63,6 @@ describe('[§7] 工具错误容错：文件类', () => {
   });
 
   test('max_lines 传非法类型 → 明确告知正确类型且允许重试（不得静默忽略）', async () => {
-    // 【实测行为】registry 的参数校验会返回 "参数错误：max_lines 应为 integer。请修正后重试。"
-    // 这比"忽略非法值并照样返回"更安全：模型不会误以为自己的参数生效了。
     const { registry, guard } = setup();
     const r = await exec(registry, guard, 'read_file', { path: 'a.js', max_lines: 'abc' });
     const c = CONTENT(r);
@@ -117,8 +100,6 @@ describe('[§7] 工具错误容错：文件类', () => {
 
 describe('[§7] 工具错误容错：历史召回', () => {
   test('call_id 不存在（会话日志存在但无此 ID）→ 明确提示并给出替代路径', async () => {
-    // 【为什么要造 events.jsonl】不提供 sessionDir 时走的是"环境不支持"分支（Fail-Closed），
-    // 那是另一条路径。要测"日志在、但找不到这个 call_id"，必须真的给一个会话目录。
     const { registry, guard, dir } = setup();
     const sessDir = path.join(dir, '.sess', 's1');
     fs.mkdirSync(sessDir, { recursive: true });
@@ -149,7 +130,6 @@ describe('[§7] 协议与注册表层容错', () => {
     try {
       r = await exec(registry, guard, 'definitely_not_a_tool', {});
     } catch (e) {
-      // 抛异常也可接受，但必须带可读原因（不能是裸 Error）
       assert.ok(e && typeof e.message === 'string' && e.message.length > 0);
       return;
     }
@@ -179,7 +159,6 @@ describe('[§7] 协议与注册表层容错', () => {
       { id: 'tr1', name: 'read_file', arguments: { path: 'a.js' }, complete: false },
       { workspace: guard, artifactDir: null },
     );
-    // 无论执行或拒绝，都必须给出明确内容（不得静默）
     assert.ok(CONTENT(r).length > 0);
   });
 });
@@ -205,12 +184,6 @@ describe('[§7] 错误反馈质量', () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────
-// §NRF-WO-020-B §7.1-C：错误信息必须真正进入下一次模型请求
-// 【为什么单独验证】"工具安全拒绝了错误"（B 层）与"模型能据此恢复"（C/D/E 层）
-// 是两件事。中间的必要条件是：错误内容必须留在会话历史里，并出现在后续请求中。
-// 若错误只是被丢弃或只在事件日志里，模型永远看不到，恢复就无从谈起。
-// ───────────────────────────────────────────────────────────
 describe('[§7.1-C] 错误反馈进入请求', async () => {
   const { buildContext } = await import('../core/context.mjs');
 

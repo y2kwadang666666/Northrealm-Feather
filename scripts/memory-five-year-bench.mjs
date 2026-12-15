@@ -1,17 +1,4 @@
-/**
- * 五年模拟记忆性能基准（纯 CPU / 文件系统检索，不依赖模型）
- *
- * 构造 1月 / 1年 / 5年（可选10年）明确标记的模拟历史，测量：
- * - 全局索引读取、月度索引搜索、原文回退、精确对话定位 耗时
- * - 磁盘占用 / 索引占用 / 每会话开销
- * - RSS / heapUsed
- * - 召回候选受预算约束（验证"历史总量增长，单次召回大小受控"）
- *
- * 重点：随历史总量增长，单次检索耗时与进入模型的记忆大小受控（核心）。
- * 全部为临时测试数据，跑完即删。
- *
- * 使用：node scripts/memory-five-year-bench.mjs [--years 5]
- */
+// Memory benchmark: measures long-term memory recall accuracy.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

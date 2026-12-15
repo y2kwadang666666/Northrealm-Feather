@@ -1,11 +1,4 @@
-/**
- * §NRF-WO-038-R2 回收站数据可靠性 + 删除拦截增强测试
- *
- * 覆盖：
- * 1. 删除拦截增强（带空格/绝对路径/引号路径 + Git 覆盖操作 reset--hard/restore/checkout/switch）
- * 2. 回收站数据可靠性（符号链接/重复恢复/冲突保留/元数据损坏/恢复新目录）
- * 3. Git 代理真实连通性（完整成功请求证据）
- */
+// Tests for unit.trash-r2.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,9 +20,6 @@ function makeCtx(workspaceRoot, configObj = {}) {
   };
 }
 
-// ═══════════════════════════════════════════════════════
-// 第一部分：删除拦截增强（R2 新增场景）
-// ═══════════════════════════════════════════════════════
 
 test('D20: rm -rf "my project" (带空格引号路径) → 拦截', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2d20-'));
@@ -135,9 +125,6 @@ test('D30: git reset (无 --hard) → 不拦截', async () => {
   fs.rmSync(proj, { recursive: true, force: true });
 });
 
-// ═══════════════════════════════════════════════════════
-// 第二部分：回收站数据可靠性（R2 补充）
-// ═══════════════════════════════════════════════════════
 
 test('T21: 符号链接 → 移动链接本身，不删除目标', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t21-'));
@@ -149,7 +136,6 @@ test('T21: 符号链接 → 移动链接本身，不删除目标', async () => {
     assert.ok(fs.existsSync(path.join(proj, 'real.txt')), '原始文件应保留（不跟随符号链接）');
     assert.ok(!fs.existsSync(path.join(proj, 'link.txt')), '符号链接应被移走');
   } catch (e) {
-    // Windows 可能需要管理员权限创建符号链接，跳过
     console.log('符号链接创建失败（环境限制），跳过: ' + e.message);
   }
   fs.rmSync(proj, { recursive: true, force: true });
@@ -171,13 +157,11 @@ test('T23: 冲突恢复 → 拒绝覆盖，回收站文件保留', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t23-'));
   fs.writeFileSync(path.join(proj, 'f.txt'), 'original');
   const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
-  // 在原始位置创建同名文件
   fs.writeFileSync(path.join(proj, 'f.txt'), 'occupied');
   const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(!res.success, '冲突恢复应失败');
   assert.ok(res.conflict, '应标记冲突');
   assert.ok(fs.readFileSync(path.join(proj, 'f.txt'), 'utf8') === 'occupied', '原文件未被覆盖');
-  // 回收站文件应保留
   const list = listTrash(proj);
   assert.ok(list.entries.length === 1, '回收站应有记录');
   assert.strictEqual(list.entries[0].status, 'STORED', '状态仍为 STORED（未恢复）');
@@ -187,11 +171,9 @@ test('T23: 冲突恢复 → 拒绝覆盖，回收站文件保留', async () => {
 test('T24: 损坏元数据 → listTrash 跳过，不影响正常条目', async () => {
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'r2t24-'));
   const trashBase = path.join(proj, '.feather-trash', 'projects', 'p1');
-  // 损坏的 op1
   fs.mkdirSync(path.join(trashBase, 'op1', 'files'), { recursive: true });
   fs.writeFileSync(path.join(trashBase, 'op1', 'files', 'f.txt'), 'x');
   fs.writeFileSync(path.join(trashBase, 'op1', 'metadata.json'), '{broken json');
-  // 正常的 op2
   fs.mkdirSync(path.join(trashBase, 'op2', 'files'), { recursive: true });
   fs.writeFileSync(path.join(trashBase, 'op2', 'files', 'g.txt'), 'y');
   fs.writeFileSync(path.join(trashBase, 'op2', 'metadata.json'), JSON.stringify({

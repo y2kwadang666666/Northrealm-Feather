@@ -1,5 +1,4 @@
-// 复现真实 PROTOCOL_INVALID：模型在单条 assistant 里发起多个并行 tool_call，
-// trim 淘汰该轮 + dedupe 折叠重复结果后，是否产生孤儿 tool 结果。
+// Tests for p5-protocol-repro.
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { buildContext } from '../core/context.mjs';
@@ -15,8 +14,7 @@ function mkMsgs({ rounds, toolsPerRound, resultLen, duplicateContent = false }) 
       m.push({ role: 'tool', tool_call_id: id, content: (duplicateContent ? 'SAME-SAME-SAME' : `file ${n} content`) + 'X'.repeat(resultLen) });
       n++;
     }
-    m[m.length - 1 - toolsPerRound + 1]; // no-op
- // 重新组织：assistant 放在其 tool 结果之前
+    m[m.length - 1 - toolsPerRound + 1];
     const toolMsgs = m.splice(m.length - toolsPerRound, toolsPerRound);
     m.push({ role: 'assistant', content: '', tool_calls: calls });
     m.push(...toolMsgs);
@@ -25,7 +23,6 @@ function mkMsgs({ rounds, toolsPerRound, resultLen, duplicateContent = false }) 
 }
 
 test('P5 多并行 tool_call + 重复结果：trim+dedupe 后协议必须完整', async () => {
- // 模拟真实：每轮 3 个并行 read_file，结果内容部分重复，小窗口逼出 trim
   const msgs = mkMsgs({ rounds: 6, toolsPerRound: 3, resultLen: 150, duplicateContent: true });
   let threw = null, r = null;
   try {

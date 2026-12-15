@@ -1,12 +1,4 @@
-/**
- * 【做什么】NRF-WO-075 P02：守护竞争裁决 verdictId 的确定性幂等契约。
- * 【为什么存在】verdictId 曾由 Date.now() 生成，双击同一裁决按钮产生不同 ID 绕过服务端幂等，
- * 造成同一结果重复结算（真实复现 1000/1000→998/1002）。修复为 (比赛+kind+reason) 派生确定性 ID。
- * 本守卫防止未来改动回退到时间戳/随机数生成方式。
- * 【如何验证】读取 gui/public/static/app.js，断言 submitChampVerdict 中 verdictId 不含 Date.now()
- * 且使用确定性派生；并在 node 内复现同一哈希函数验证重复点击同 ID、不同决定不同 ID。
- * 【与谁关联】gui/public/static/app.js::submitChampVerdict、core/competition.mjs::applyVerdict 幂等。
- */
+// Tests for unit.verdict-id-guard.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

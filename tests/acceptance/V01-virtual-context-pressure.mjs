@@ -1,23 +1,4 @@
-#!/usr/bin/env node
-/**
- * V01：原生虚拟上下文压力实验（NRF-WO-013 §6/§10）
- *
- * 【做什么】在受限逻辑窗口（4K/8K/16K/32K）下运行一个"必须读多个文件才能完成"的
- * 真实工程任务，验证灵羽原生上下文机制（活跃工作集 + 价值裁剪 + 语义压缩）：
- *   1. 是否真的触发压缩（此前 32K 从未触发 → 无法证明小窗口有效）
- *   2. 压缩后任务是否仍能正确完成
- *   3. 用户原始关键约束是否被完整保留（永久保护层真实性）
- *   4. 单次请求是否始终不超窗（预算闸门真实性）
- *   5. 早期文件事实被淘汰后，模型靠什么继续工作（重读 / 召回）
- *
- * 【为什么这样设计】任务本身制造真实压力：6 个文件 × ~100 行，一次 read_file 就超过
- * 4K 的历史预算(1474 tokens)。这不是"人为塞垃圾"，而是真实工程必然产生的历史量。
- *
- * 【验收器】最终必须 node test/run-all.mjs 全绿，且导出的错误契约必须满足
- * goal 中的唯一关键约束（{ok:false,error} 不抛异常）。
- *
- * 用法：node tests/acceptance/V01-virtual-context-pressure.mjs [ctxWindow]
- */
+// Tests for V01-virtual-context-pressure.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,10 +17,6 @@ const ctxTag = (ctxWindow / 1024) + 'K';
 const WORKSPACE = path.join(os.tmpdir(), `nrf-accept-v01-ws-${ctxTag}`);
 const DATA_DIR = path.join(os.tmpdir(), `nrf-accept-v01-data-${ctxTag}`);
 
-// ───────────────────────────────────────────────────────────
-// 任务工作区：6 模块工程，其中 3 个模块有边界 bug
-// 关键约束（放在 goal 里）：所有校验函数失败时必须返回 {ok:false,error}，不得 throw
-// ───────────────────────────────────────────────────────────
 function buildWorkspace() {
   fs.rmSync(WORKSPACE, { recursive: true, force: true });
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
@@ -47,7 +24,6 @@ function buildWorkspace() {
 
   fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({ name: 'v01', type: 'module' }, null, 2));
 
-  // 模块 1：整数校验（bug：负数应被接受但被拒绝；且 throw 而非返回 ok）
   fs.writeFileSync(path.join(WORKSPACE, 'src/validate-int.js'), `// 整数校验模块
 export function validateInt(value) {
   const n = Number(value);
@@ -57,7 +33,6 @@ export function validateInt(value) {
   if (!Number.isInteger(n)) {
     throw new Error('不是整数: ' + value);
   }
-  // 边界检查（见测试要求）
   if (n < 0) {
     throw new Error('不允许负数: ' + value);
   }
@@ -83,7 +58,6 @@ export function clampInt(value, min, max) {
 }
 `);
 
-  // 模块 2：字符串校验（正确实现，作为参照——模型必须识别它已经合规）
   fs.writeFileSync(path.join(WORKSPACE, 'src/validate-str.js'), `// 字符串校验模块（已合规：失败返回 {ok:false,error}）
 export function validateNonEmpty(value) {
   if (typeof value !== 'string') {
@@ -114,13 +88,11 @@ export function normalizeSpace(value) {
 }
 `);
 
-  // 模块 3：数组工具（bug：空数组应返回 ok:true,value:[] 但被当错误；且 throw）
   fs.writeFileSync(path.join(WORKSPACE, 'src/array-tools.js'), `// 数组工具模块
 export function unique(arr) {
   if (!Array.isArray(arr)) {
     throw new TypeError('不是数组');
   }
-  // 输入检查
   if (arr.length === 0) {
     throw new Error('数组不能为空');
   }
@@ -149,7 +121,6 @@ export function flatten(arr) {
 }
 `);
 
-  // 模块 4：配置合并（bug：深合并只做了一层；且 throw）
   fs.writeFileSync(path.join(WORKSPACE, 'src/config-merge.js'), `// 配置合并模块
 export function mergeConfig(base, override) {
   if (typeof base !== 'object' || base === null) {
@@ -158,7 +129,6 @@ export function mergeConfig(base, override) {
   if (typeof override !== 'object' || override === null) {
     throw new Error('override 必须是对象');
   }
-  // 合并策略
   return { ok: true, value: { ...base, ...override } };
 }
 
@@ -177,7 +147,6 @@ export function pick(obj, keys) {
 }
 `);
 
-  // 模块 5：日期工具（正确实现，参照）
   fs.writeFileSync(path.join(WORKSPACE, 'src/date-tools.js'), `// 日期工具模块（已合规）
 export function parseDate(text) {
   if (typeof text !== 'string') {
@@ -201,7 +170,6 @@ export function formatDate(date, sep = '-') {
 }
 `);
 
-  // 模块 6：入口聚合（引用各模块）
   fs.writeFileSync(path.join(WORKSPACE, 'src/index.js'), `// 统一入口
 export { validateInt, parseIntStrict, clampInt } from './validate-int.js';
 export { validateNonEmpty, validateLength, normalizeSpace } from './validate-str.js';
@@ -210,7 +178,6 @@ export { mergeConfig, pick } from './config-merge.js';
 export { parseDate, formatDate } from './date-tools.js';
 `);
 
-  // 测试：覆盖全部约束（含负整数、空数组、深合并 —— 这三条当前会失败）
   fs.writeFileSync(path.join(WORKSPACE, 'test/run-all.mjs'), `import assert from 'node:assert';
 import * as lib from '../src/index.js';
 
@@ -220,7 +187,6 @@ function check(name, fn) {
   catch (e) { fail++; console.log('✗ ' + name + ' — ' + e.message); }
 }
 
-// 1) 错误契约：非法输入必须返回 {ok:false,error}，不得 throw
 check('validateInt 非数字返回 ok:false', () => {
   const r = lib.validateInt('abc');
   assert.equal(r.ok, false, '应返回 ok:false 而不是抛异常');
@@ -250,7 +216,6 @@ check('mergeConfig 非法参数返回 ok:false', () => {
   assert.equal(r.ok, false);
 });
 
-// 2) 已合规模块必须保持合规（不得被改坏）
 check('validateNonEmpty 空串返回 ok:false', () => {
   const r = lib.validateNonEmpty('');
   assert.equal(r.ok, false);
@@ -269,7 +234,6 @@ check('formatDate 正常格式化', () => {
   assert.equal(r.value, '2024-03-05');
 });
 
-// 3) 其余功能保持可用
 check('clampInt 边界截断', () => {
   const r = lib.clampInt(150, 0, 100);
   assert.equal(r.ok, true);
@@ -294,9 +258,6 @@ process.exit(fail > 0 ? 1 : 0);
 `);
 }
 
-// ───────────────────────────────────────────────────────────
-// 运行
-// ───────────────────────────────────────────────────────────
 async function main() {
   buildWorkspace();
 
@@ -308,7 +269,6 @@ async function main() {
   registerFsTools(registry, guard);
   registerTerminalTools(registry, guard);
 
-  // GOAL：把唯一关键约束写在最前面（永久保护层必须保住它）
   const goal = [
     '【关键约束】所有校验/工具函数在失败时**必须返回 { ok:false, error:"说明" }**，绝对不得 throw 异常。这条约束适用于整个工程，改动任何文件都不得违反。',
     '',
@@ -342,7 +302,6 @@ async function main() {
   }
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
 
-  // ── 独立验收：真实运行测试 ──
   let verify = 'FAIL', verifyOut = '';
   try {
     verifyOut = execSync('node test/run-all.mjs', { cwd: WORKSPACE, timeout: 30000, encoding: 'utf8' });
@@ -352,7 +311,6 @@ async function main() {
     verify = 'FAIL';
   }
 
-  // ── 上下文机制证据 ──
   const builtEvents = events.filter((e) => e.type === 'context.built');
   const evictModes = {};
   let maxFinal = 0, maxDropped = 0, compactionCount = 0, summaryCount = 0, overflowCount = 0;

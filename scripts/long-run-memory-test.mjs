@@ -1,13 +1,4 @@
-/**
- * 真实模型连续运行（同 session 递增任务，验证长会话记忆+上下文治理）
- *
- * 第二阶段：同一 Agent 进程/同一 session/同一项目，任务内容持续产生实际变化，
- * 逐步 20/50/100 任务。本轮先做 20 任务（Ollama 稳定性约束下可控），跨原 L02 T116 失效区
- * （ 已验证 30 任务 0 溢出，本轮 20 任务作记忆体系叠加后的回归验证）。
- *
- * 每个任务独立成果验收（程序验证文件），RSS 采样，逐任务持久化（中断保留已完成）。
- * 使用：node scripts/long-run-memory-test.mjs [--model qwen3.5:9b] [--tasks 20]
- */
+// Memory benchmark: measures long-term memory recall accuracy.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, appendFileSync, openSync, closeSync } from 'node:fs';
 import path from 'node:path';
@@ -35,7 +26,6 @@ function runCli(goal, ws, dataDir, timeoutMs = 120000) {
 function rssOf(pid) {
   try {
     const { execSync } = require('node:child_process');
-    // 用 process 自身 RSS 近似（子进程已退出，读不到）→ 改读当前进程
   } catch {}
   return process.memoryUsage().rss;
 }
@@ -52,11 +42,9 @@ async function main() {
 
   for (let i = 1; i <= TASKS; i++) {
     const file = `task${i}.js`;
-    // 递增任务：每个任务创建/扩展不同内容的文件（非重复模板）
     const goal = `创建 ${file}，里面写一个函数 f${i}(n) 返回 n * ${i}，并导出。这是第 ${i}/${TASKS} 个任务。`;
     const r = await runCli(goal, ws, dataDir);
     const content = existsSync(path.join(ws, file)) ? readFileSync(path.join(ws, file), 'utf8') : '';
-    // 独立验收：文件存在 + 含函数 f{i} + 含 n*i 逻辑
     const hasFn = content.includes(`f${i}`);
     const hasMul = content.includes(`* ${i}`) || content.includes(`*${i}`);
     const pass = r.code === 0 && hasFn && hasMul;
@@ -64,7 +52,7 @@ async function main() {
     results.items.push(item);
     if (pass) ok++; else fail++;
     console.log(`[T${i}] ${pass ? 'PASS' : 'FAIL'} code=${r.code} f${i}=${hasFn} *${i}=${hasMul}`);
-    persist(); // 逐任务持久化（中断保留已完成）
+    persist();
   }
   results.endTs = new Date().toISOString();
   results.durationS = Math.round((Date.now() - t0) / 1000);

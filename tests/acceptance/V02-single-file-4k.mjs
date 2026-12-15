@@ -1,16 +1,4 @@
-#!/usr/bin/env node
-/**
- * V02：4K 单文件粒度验证（NRF-WO-013 §10.2）
- *
- * 【做什么】在 4K 极小窗口下运行**只涉及一个文件**的真实修复任务。
- * 【为什么需要】V01 证明 4K 无法完成"同时编辑 3 个文件"的任务——但那可能是
- * **任务粒度不匹配**，而不是 4K 完全不可用。本实验区分这两者：
- *   - 若 4K 单文件任务成功 → 4K 的边界是"任务粒度"，正确策略是任务分层/缩小工作集；
- *   - 若仍失败 → 4K 在固定开销下确实不可行，应诚实报告最小可行窗口。
- * 【验收器】node test/run-all.mjs 全绿。
- *
- * 用法：node tests/acceptance/V02-single-file-4k.mjs [ctxWindow]
- */
+// Tests for V02-single-file-4k.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,10 +23,8 @@ function buildWorkspace() {
   for (const d of ['src', 'test']) fs.mkdirSync(path.join(WORKSPACE, d), { recursive: true });
   fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({ name: 'v02', type: 'module' }, null, 2));
 
-  // 单文件、单缺陷：sum 应忽略非数字，当前实现会得到 NaN
   fs.writeFileSync(path.join(WORKSPACE, 'src/sum.js'), `// 求和模块（单缺陷）
 export function sum(values) {
-  // BUG: 未过滤非数字，遇到 'x' 会产生 NaN
   let total = 0;
   for (const v of values) {
     total += v;

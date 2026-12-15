@@ -1,17 +1,4 @@
-/**
- * 【做什么】 阶段 D：长期运行稳定性压力测试。
- * 【为什么存在】要求验证 20 任务 / 60 分钟 / 4 小时 / 恢复测试。
- * 本脚本在当前环境（Ollama 11434 本地模型）做可执行的稳定性验证：
- * ① 10 个连续真实任务（含文件创建/修改/测试/多步工程），验证无内存泄漏、
- * 无累积错误、任务成功率；
- * ② 一次模型服务中断（故障代理 reset）→ 等待恢复 → resumeTask 自动续作；
- * ③ RSS 内存监控（每任务采样），检测增长趋势。
- * 【如何实现】复用灵羽真实执行链 runTask/resumeTask（core/loop.mjs）+
- * 故障注入代理（透传到 Ollama，reset 时 destroy 连接模拟服务中断）+
- * 健康监控（runtime/model-health.mjs）。独立 dataDir + 临时工作区隔离，
- * 不碰生产数据。
- * 【使用】node scripts/stability-test.mjs [--model qwen3.5:9b] [--base http://127.0.0.1:11434/v1] [--tasks 10]
- */
+// Long-run stability test: sustained task execution over an extended period.
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -41,7 +28,6 @@ const MODEL = args.model || 'qwen3.5:9b';
 const OLLAMA_HOST = '127.0.0.1';
 const OLLAMA_PORT = 11434;
 
-// 故障注入代理：透传到 Ollama，reset 模式 destroy 连接
 let faultMode = 'none';
 const proxy = http.createServer((req, res) => {
   if (faultMode === 'reset') { res.destroy(); return; }
@@ -71,8 +57,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rssNow = () => process.memoryUsage.rss();
 
 const N_TASKS = Number(args.tasks || 10);
-// L02/L03/L04：支持按持续时间运行（如 --duration 3600000 = 60 分钟）。
-// 时间到达前循环执行任务；超时后停止并报告实际运行时长。
 const DURATION_MS = Number(args.duration || 0);
 const stats = {
   tasksCompleted: 0, tasksBusinessOk: 0, tasksFailed: 0,
@@ -87,10 +71,6 @@ const deadline = tStart + DURATION_MS;
 const log = [];
 const record = (line) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${line}`);
 
-/**
- * 10 个连续真实任务：从简单到综合，覆盖文件创建/修改/测试/多步工程。
- * 任务之间共享同一工作区，验证跨任务状态连续性。
- */
 const TASKS = [
   '创建 lib/utils.js，导出 function clamp(v, lo, hi) 返回 v 夹在 [lo, hi] 区间。创建 lib/utils.test.js 用 node:assert 测试 clamp(5,0,10)===5、clamp(-1,0,10)===0、clamp(20,0,10)===10，运行 node lib/utils.test.js 应无输出。',
   '在 lib/utils.js 新增 function mean(arr) 返回数组均值（空数组返回 0）。更新 lib/utils.test.js 增加 mean([1,2,3])===2、mean([])===0 测试。运行 node lib/utils.test.js 验证全部通过。',
@@ -123,7 +103,6 @@ async function runTaskWithRecovery(goal, label) {
     record(`${label} → ${task.state} (${task.stopReason}), 等待模型恢复...`);
     const wStart = Date.now();
     const monitor = getHealthMonitor(PROXY, MODEL);
-    // 最长等 30s 让故障窗口自然结束（不主动恢复，验证真实恢复路径）
     for (let i = 0; i < 15; i++) {
       await sleep(2000);
       if (monitor.state === ModelServiceState.AVAILABLE) break;
@@ -164,11 +143,9 @@ if (isDurationMode) {
   record(`阶段 D 稳定性测试开始: model=${MODEL} tasks=${N_TASKS} ws=${tmpWs}`);
 }
 
-// 连续任务：第 5 个任务前注入一次模型中断（持续 8s，确保任务进入 WAITING）
-const FAULT_AT = 4; // 第 5 个任务
+const FAULT_AT = 4;
 const FAULT_DURATION_MS = 8000;
 let faultTimer = null;
-// 长周期模式：循环执行任务直到 deadline；短周期模式：执行 N_TASKS 个
 let i = 0;
 while (true) {
   if (isDurationMode) {
@@ -176,13 +153,11 @@ while (true) {
       record(`达到持续时间 ${DURATION_MS}ms，停止执行`);
       break;
     }
-    // 每 10 个任务采样一次 RSS（防止样本过多）
     if (i % 10 === 0) stats.rssSamples.push(rssNow());
   } else {
     if (i >= Math.min(N_TASKS, TASKS.length)) break;
   }
   const label = `T${i + 1}`;
-  // 长周期模式下每隔 5 个任务注入一次故障（模拟间歇性服务中断）
   if (isDurationMode && i > 0 && i % 5 === 0) {
     faultMode = 'reset';
     record(`${label} 前注入模型中断（reset，持续 ${FAULT_DURATION_MS}ms）`);
@@ -192,15 +167,13 @@ while (true) {
     record(`${label} 前注入模型中断（reset，持续 ${FAULT_DURATION_MS}ms）`);
     faultTimer = setTimeout(() => { faultMode = 'none'; record(`故障窗口结束，模型服务已恢复`); }, FAULT_DURATION_MS);
   }
-  // 任务目标循环（长周期模式下重复 10 个任务模板）
   const goal = TASKS[i % TASKS.length];
   await runTaskWithRecovery(goal, label);
   i++;
-  if (!isDurationMode) break; // 短模式只跑一次
+  if (!isDurationMode) break;
 }
 if (faultTimer) clearTimeout(faultTimer);
 
-// 资源与最终验收
 stats.rssSamples.push(rssNow());
 const totalDur = Date.now() - tStart;
 record(`稳定性测试完成: 总耗时=${totalDur}ms 工作=${stats.workMs}ms 模型等待=${stats.modelWaitMs}ms`);
@@ -212,7 +185,6 @@ if (isDurationMode) {
 }
 if (stats.failures.length) record(`失败详情: ${JSON.stringify(stats.failures)}`);
 
-// 最终文件验收
 const files = ['lib/utils.js', 'lib/utils.test.js', 'app.js', 'README.md'];
 const finalOk = files.every((f) => fs.existsSync(path.join(tmpWs, f)));
 let finalTest = false;
@@ -235,7 +207,6 @@ const report = {
   passRate: stats.tasksCompleted ? (stats.tasksBusinessOk / stats.tasksCompleted * 100).toFixed(1) : '0',
 };
 fs.mkdirSync(DOCS, { recursive: true });
-// 长周期模式用独立文件名（避免覆盖短周期结果）
 const outFile = isDurationMode
   ? path.join(DOCS, `stability-${MODEL.replace(/:/g, '_')}-${Math.round(DURATION_MS / 60000)}min.json`)
   : path.join(DOCS, 'stability-results.json');

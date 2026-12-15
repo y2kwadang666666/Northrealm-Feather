@@ -1,11 +1,4 @@
-/**
- * 连续工作与资源稳定性测试
- * 有实际工作内容的连续运行，纳入模型中断场景。
- * 内容：多步骤开发任务序列 + 一次模型中断（故障注入）+ 等待恢复 + 自动继续 + 后续新任务。
- * 记录：实际工作时长 / 模型等待时长 / 完成任务数 / 业务成功数 / 失败数及原因 / 自动恢复次数 /
- * 恢复成功次数 / 重复工具执行次数 / 模型请求次数 / 总Token / RSS变化 / 活跃连接 / 未完成任务状态。
- * 注意：不能将长时间等待模型上线计为有效工作时间。
- */
+// Script: p10-continuous.
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -24,7 +17,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REAL_BASE = 'http://127.0.0.1:8080/v1';
 const MODEL = 'ALI QWEN4';
 
-// 故障注入代理
 let faultMode = 'none';
 const proxy = http.createServer((req, res) => {
   if (faultMode === 'reset') { res.destroy(); return; }
@@ -78,12 +70,10 @@ async function run(goal, label) {
   stats.totalCached += task.usage?.cached_tokens ?? 0;
 
   if (task.state === 'WAITING') {
- // 模型中断 → 等待恢复
     record(`${label} → WAITING (${task.stopReason}), 等待模型恢复...`);
     const wStart = Date.now();
-    faultMode = 'none'; // 恢复服务
+    faultMode = 'none';
     const monitor = getHealthMonitor(PROXY, MODEL);
- // 轮询等待恢复（最多 30s）
     for (let i = 0; i < 15; i++) {
       await sleep(2000);
       if (monitor.state === ModelServiceState.AVAILABLE) break;
@@ -117,27 +107,20 @@ async function run(goal, label) {
   return { ok };
 }
 
-// 任务序列（有实际工作内容）
 record('P10 连续工作开始');
 
-// T1: 创建工具库
 await run('创建 lib/math.js 导出 add(a,b) 和 mul(a,b)。创建 lib/math.test.js 用 node:assert 测试 add(1,2)===3 和 mul(3,4)===12，运行 node lib/math.test.js 应无输出。', 'T1 创建工具库');
 
-// T2: 扩展
 await run('在 lib/math.js 新增 div(a,b) 返回 a/b（b=0 抛错）。更新 lib/math.test.js 增加 div(10,2)===5 测试。运行 node lib/math.test.js 验证。', 'T2 扩展 div');
 
-// T3: 模型中断 + 恢复
 faultMode = 'reset';
 await run('运行 node lib/math.test.js 确认所有测试通过，报告结果。', 'T3 中断恢复');
 faultMode = 'none';
 
-// T4: 后续新任务
 await run('创建 app.js 导入 lib/math 的 add，计算 add(100, 23) 并打印。运行 node app.js 应打印 123。', 'T4 后续任务');
 
-// T5: 综合
 await run('读取所有文件，确认 math.js 有 add/mul/div 三个函数且都正确导出，确认所有测试通过。总结项目结构。', 'T5 综合验证');
 
-// 资源审计
 const rssEnd = rssNow();
 const totalDur = Date.now() - tStart;
 record(`P10 完成: 总耗时=${totalDur}ms 工作=${stats.workMs}ms 等待=${stats.modelWaitMs}ms`);
@@ -146,7 +129,6 @@ record(`任务: 完成=${stats.tasksCompleted} 业务成功=${stats.tasksBusines
 record(`Token: 总=${stats.totalTokens} 缓存=${stats.totalCached} 请求=${stats.totalRequests}`);
 if (stats.failures.length) record(`失败详情: ${JSON.stringify(stats.failures)}`);
 
-// 最终文件验收
 const finalOk = ['lib/math.js', 'lib/math.test.js', 'app.js'].every((f) => fs.existsSync(path.join(tmpWs, f)));
 const finalTest = (() => { try { execSync('node lib/math.test.js', { cwd: tmpWs, timeout: 15000, stdio: 'pipe' }); return true; } catch { return false; } })();
 record(`最终文件验收: files=${finalOk} test=${finalTest}`);

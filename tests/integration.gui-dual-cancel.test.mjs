@@ -1,12 +1,4 @@
-/**
- * 【做什么】NRF-WO-073 GUI 双 Agent 取消真实链路 E2E。
- * 【为什么存在】审计发现 /api/dual-agent 此前不注册 runningTasks、也不向 runDualAgent 传 signal，
- *   前端"停止"只断开 SSE，服务端两个角色继续真实执行（浪费 Token、无法中断）。
- *   本测试验证修复后：运行中 /api/cancel 能真正中止双 Agent 请求。
- * 【如何验证】spawn 真实 GUI server + mock 端点（持续工具调用，永不自行完成），
- *   发 /api/dual-agent 后中途 /api/cancel，断言服务端任务以 CANCELLED 收尾（不再持续请求）。
- * 【与谁关联】gui/server.mjs（/api/dual-agent runningTasks + signal、/api/cancel）、core/task.mjs。
- */
+// Tests for gui-dual-cancel.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -75,7 +67,6 @@ test('DC01: 双 Agent 运行中 /api/cancel 真实中止（服务端不再持续
     const created = await req(port, 'POST', '/api/sessions', {});
     const sessionId = created.json.id;
 
-    // 发 dual-agent 请求（不 await，稍后取消）
     const data = JSON.stringify({ goal: 'list the directory repeatedly', devModel: 'mock', revModel: 'mock', sessionId });
     const abort = new AbortController();
     const dualPromise = new Promise((resolve) => {
@@ -87,12 +78,10 @@ test('DC01: 双 Agent 运行中 /api/cancel 真实中止（服务端不再持续
       r.on('error', () => resolve(''));
       r.write(data); r.end();
     });
-    await new Promise((r) => setTimeout(r, 1200)); // 让任务进入运行
+    await new Promise((r) => setTimeout(r, 1200));
 
     const cancel = await req(port, 'POST', '/api/cancel', { sessionId });
     assert.equal(cancel.status, 200);
-    // 【NRF-WO-073 P1】修复前该端点返回 no-running-task；修复后应命中并 cancel。
-    // /api/cancel 成功 action 为 'cancelled'（区别于 /api/inject 的 'cancelling'）。
     assert.ok(cancel.json.ok === true && ['cancelling', 'cancelled'].includes(cancel.json.action),
       `dual-agent 应可取消，实际 ${JSON.stringify(cancel.json)}`);
 
@@ -100,7 +89,6 @@ test('DC01: 双 Agent 运行中 /api/cancel 真实中止（服务端不再持续
     await Promise.race([dualPromise, new Promise((r) => setTimeout(r, 5000))]);
     await new Promise((r) => setTimeout(r, 300));
 
-    // 服务端真实停止证据：磁盘会话事件流应出现 CANCELLED 迁移（或 dual-agent 请求被中止）
     const evFile = path.join(home, 'data', 'sessions', sessionId, 'events.jsonl');
     const raw = fs.existsSync(evFile) ? fs.readFileSync(evFile, 'utf8') : '';
     assert.match(raw, /"to":"CANCELLED"|\[CANCELLED/,

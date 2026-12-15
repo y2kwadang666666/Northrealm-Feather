@@ -1,13 +1,4 @@
-/**
- * 【做什么】NRF-WO-075 P04：配置导入路径的 API Key 落盘加密回归测试。
- * 【为什么存在】WO-075 独立审计发现 /api/config/import 合并 models 时直接落盘，
- * 若导入文件携带明文 apiKey 会明文写入 feather.json，违反"落盘必加密"不变量
- * （save-model 路径已加密，import 路径遗漏）。本测试锁定该安全缺口的最小修复。
- * 【如何验证】spawn 真实 GUI server + 临时 FEATHER_HOME：POST /api/config/import
- * 携带明文 Key → 读磁盘断言密文 + 不回显 + 重启后可解密 + 删除后失效。
- * 【与谁关联】gui/server.mjs(/api/config/import、encryptApiKey)、
- * runtime/model-config.mjs(decryptApiKey)、tests/unit.apikey-lifecycle.test.mjs。
- */
+// Tests for unit.apikey-import.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -75,7 +66,6 @@ test('I1: 配置导入携带明文 apiKey → 落盘为密文、不回显、重�
     } });
     assert.equal(imp.status, 200, `import 应成功：${imp.body}`);
 
-    // 落盘必加密（本测试锁定的核心缺口）
     const diskRaw = fs.readFileSync(cfgFile, 'utf8');
     assert.ok(!diskRaw.includes(IMPORT_PLAIN), '导入的明文 Key 不得出现在磁盘配置文件');
     const diskCfg = JSON.parse(diskRaw);
@@ -83,14 +73,11 @@ test('I1: 配置导入携带明文 apiKey → 落盘为密文、不回显、重�
     assert.ok(imported.apiKey.startsWith('enc:'), '导入的 Key 应落盘为 enc: 密文');
     assert.ok(imported.credentialWorkspace, '导入的 Key 应写入 credentialWorkspace 绑定');
 
-    // 不回显
     const cfgRes = await req(port, 'GET', '/api/config');
     assert.ok(!cfgRes.body.includes(IMPORT_PLAIN), '/api/config 不应回显明文 Key');
     assert.ok(!cfgRes.body.includes('enc:'), '/api/config 不应回显密文');
-    // 日志不泄漏
     assert.ok(!log.includes(IMPORT_PLAIN), '日志不应泄漏导入的 Key');
 
-    // 重启后仍可解密（模拟程序重启）
     child.kill();
     await new Promise((r) => setTimeout(r, 300));
     child = spawnServer(port, env);
@@ -104,7 +91,6 @@ test('I1: 配置导入携带明文 apiKey → 落盘为密文、不回显、重�
     assert.equal(live?.apiKey, IMPORT_PLAIN, '重启后导入的 Key 应可解密还原');
     delete process.env.FEATHER_CONFIG;
 
-    // 删除后失效
     const del = await req(port, 'POST', '/api/config/delete-model', { name: 'imported' });
     assert.equal(del.status, 200, '删除模型应成功');
     const diskDel = fs.readFileSync(cfgFile, 'utf8');

@@ -1,8 +1,4 @@
-/**
- * B04-R：连续运行复测（动态预算版）
- * 与原始 B04 相同条件，唯一变量为动态执行预算机制。
- * 用法：node tests/acceptance/B04R-continuous.mjs [minutes]
- */
+// Tests for B04R-continuous.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -34,7 +30,6 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
-// 任务序列（循环执行直到超时）
 const TASKS = [
   {
     name: 'T1-创建模块',

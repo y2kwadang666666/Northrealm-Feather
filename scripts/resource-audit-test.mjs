@@ -1,17 +1,4 @@
-/**
- * 【做什么】 第四阶段：资源生命周期审计 + 20 任务连续运行。
- * 【为什么存在】/
- * 上一轮 10 任务 67.6s 不能替代长期运行。
- * RSS 增长 12.8MB 需查明来源（泄漏 vs 正常日志积累）。
- * 本轮：20 任务连续 + 资源采样（RSS/heapUsed/heapTotal/external/arrayBuffers）+ 空闲后对比。
- * 【测什么】
- * L01: 20 任务连续运行（9B），每任务独立验收
- * 资源采样: 基线 → 每 5 任务 → 20 任务后 → 空闲 30s 后
- * 【判断】
- * RSS 线性增长 + 空闲后不回落 → 可能泄漏
- * RSS 增长 + 空闲后回落 → 正常 GC
- * RSS 稳定 → 无增长
- */
+// Script: resource-audit-test.
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -31,7 +18,6 @@ const CTX = '16384';
 
 function safeName(s) { return String(s).replace(/[^A-Za-z0-9._-]/g, '_'); }
 
-// 任务模板：简单、快速、可验收
 const TASK_TEMPLATES = [
   { goal: '读取 data.txt，告诉我项目代号。', setup: (ws) => writeFile(join(ws, 'data.txt'), '项目代号：Feather\n') },
   { goal: '读取 notes.md，总结内容。', setup: (ws) => writeFile(join(ws, 'notes.md'), '# Notes\n\nThis is a test project for Agent capability evaluation.\n') },
@@ -50,7 +36,6 @@ const TASK_TEMPLATES = [
 ];
 
 function getMemStats() {
-  // 使用 process.memoryUsage 获取当前进程内存
   const mem = process.memoryUsage();
   return {
     rssKB: Math.round(mem.rss / 1024),
@@ -95,7 +80,6 @@ async function main() {
 
   for (let i = 0; i < N_TASKS; i++) {
     const t = TASK_TEMPLATES[i % TASK_TEMPLATES.length];
-    // 清理上轮文件，设置新文件
     try { await rm(join(ws, 'data.txt'), { force: true }); } catch {}
     try { await rm(join(ws, 'notes.md'), { force: true }); } catch {}
     try { await rm(join(ws, 'a.txt'), { force: true }); } catch {}
@@ -115,7 +99,6 @@ async function main() {
     results.push({ task: i + 1, status, dur });
     console.log(`  T${i + 1}: ${status} ${dur}ms`);
 
-    // 每 5 任务采样
     if ((i + 1) % 5 === 0) {
       const s = getMemStats();
       samples.push({ phase: `after-T${i + 1}`, ...s, tasks: i + 1 });
@@ -123,26 +106,23 @@ async function main() {
     }
   }
 
-  // 20 任务后采样
   const after = getMemStats();
   samples.push({ phase: 'after-all', ...after, tasks: N_TASKS });
   console.log(`\nAfter ${N_TASKS} tasks: RSS=${after.rssKB}KB heap=${after.heapUsedKB}KB`);
 
-  // 等待 30s 让 GC 运行
   console.log('Waiting 30s for GC...');
   await sleep(30000);
   const idle = getMemStats();
   samples.push({ phase: 'idle-30s', ...idle, tasks: N_TASKS });
   console.log(`Idle 30s: RSS=${idle.rssKB}KB heap=${idle.heapUsedKB}KB`);
 
-  // 分析
   const growth = {
     rssKB: after.rssKB - baseline.rssKB,
     heapKB: after.heapUsedKB - baseline.heapUsedKB,
     extKB: after.externalKB - baseline.externalKB,
   };
   const idleRecovery = {
-    rssKB: idle.rssKB - after.rssKB, // 负值 = 回落
+    rssKB: idle.rssKB - after.rssKB,
     heapKB: idle.heapUsedKB - after.heapUsedKB,
   };
   const perTask = {

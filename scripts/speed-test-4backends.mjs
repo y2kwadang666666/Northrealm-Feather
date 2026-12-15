@@ -1,25 +1,6 @@
-#!/usr/bin/env node
-/**
- * End-to-end speed test through the harness's own chatStream path.
- *
- * Measures TTFT (time to first token), total duration, throughput (tok/s),
- * tool-call handling, and stream integrity against a single local backend.
- * The target endpoint is supplied via FEATHER_SPEED_TEST_BASE_URL and
- * FEATHER_SPEED_TEST_MODEL; the four reference backend classes (Ollama,
- * vLLM, llama.cpp MTP, llama.cpp MoE) are listed for context only and are
- * not contacted by this script.
- *
- * Run:  node scripts/speed-test-4backends.mjs
- * Env:  FEATHER_SPEED_TEST_BASE_URL  (e.g. your local llama.cpp /v1 endpoint)
- *       FEATHER_SPEED_TEST_MODEL     (the model id that endpoint reports)
- *
- * Read-only: it issues inference requests only. It does not start, stop, or
- * restart any model service, kill any process, or change GPU configuration.
- */
+// Benchmark script: measures model inference speed across backends.
 import { chatStream } from '../models/gateway.mjs';
 
-// Reference backend classes (documentation only — not contacted by this script).
-// Each maps to the load profile the harness would detect for that class.
 const BACKEND_CLASSES = [
   { name: 'Ollama (single-process)', profile: 'ollama / conservative' },
   { name: 'vLLM (batch server)',     profile: 'vllm / high-throughput' },

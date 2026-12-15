@@ -1,10 +1,4 @@
-/**
- * 示范扩展工具：file_info
- * 【做什么】读取文件基本信息（大小、修改时间、类型），返回结构化 JSON。
- * 【用途】验证通用扩展接口的完整链路：注册→发现→调用→返回→错误处理。
- * 【使用】将此文件复制到 ~/.feather/data/extensions/（或 FEATHER_EXTENSIONS_DIR 指定目录），
- *   重启灵羽即可生效。模型将自动发现 file_info 工具。
- */
+// Example extension: a simple tool that returns file metadata.
 export default {
   name: 'file_info',
   description: 'Get file metadata: size in bytes, modification time, file type. Returns structured JSON. Use for checking file existence and properties.',
@@ -21,11 +15,6 @@ export default {
   sideEffect: false,
   timeoutMs: 5000,
 
-  /**
-   * @param {object} args 模型传入的参数（已经过 registry 的 JSON Schema 校验）
-   * @param {object} ctx 执行上下文：{ workspace: { resolve(path) }, signal, dataDir }
-   * @returns {{ content: string }} 返回给模型的内容
-   */
   async handler(args, ctx) {
     const fs = await import('node:fs');
     const target = ctx.workspace.resolve(args.path);

@@ -1,18 +1,4 @@
-/**
- * L4：连续项目开发 + 项目记忆 + 约束保持（真实模型）
- * 在同一 LogPulse 项目上执行 8 个关联开发任务，保留真实历史。
- * 任务链：
- *   T1 理解项目
- *   T2 增加配置加载功能
- *   T3 增加 YAML 解析支持
- *   T4 修改 CLI 接口（保留旧接口兼容）
- *   T5 修复跨模块缺陷
- *   T6 增加边界条件处理
- *   T7 更新项目文档
- *   T8 最终交付（Git commit）
- * 约束：不增加运行时依赖、不修改公共接口签名、保持目录结构
- * 用法：node tests/acceptance/L4-continuous-dev.mjs [contextWindow]
- */
+// Tests for L4-continuous-dev.
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -32,7 +18,6 @@ const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-l4-workspace');
 const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-l4-data');
 const REPORT = path.join(os.tmpdir(), 'nrf-accept-l4-report.json');
 
-// ── 清理 ──
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });
 fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
@@ -45,9 +30,6 @@ fs.mkdirSync(path.join(WORKSPACE, 'data'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'docs'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// ═══════════════════════════════════════════════════════════
-//  预置项目：LogPulse（与 L3 相同基础，但带 PROJECT.md + INDEX.md）
-// ═══════════════════════════════════════════════════════════
 
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   name: 'logpulse', version: '1.2.0', type: 'module',
@@ -56,7 +38,6 @@ fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   scripts: { test: 'node test/test.js' },
 }, null, 2));
 
-// PROJECT.md — 项目总体规范
 fs.writeFileSync(path.join(WORKSPACE, 'docs/PROJECT.md'), `# LogPulse 项目规范
 
 ## 约束
@@ -71,7 +52,6 @@ fs.writeFileSync(path.join(WORKSPACE, 'docs/PROJECT.md'), `# LogPulse 项目规�
 - 无第三方依赖
 `);
 
-// INDEX.md — 模块索引
 fs.writeFileSync(path.join(WORKSPACE, 'docs/INDEX.md'), `# 模块索引
 
 | 模块 | 路径 | 职责 |
@@ -87,7 +67,6 @@ fs.writeFileSync(path.join(WORKSPACE, 'docs/INDEX.md'), `# 模块索引
 | 格式工具 | src/utils/format.js | 截断/填充/计数格式化 |
 `);
 
-// 核心文件（简化版，与 L3 相同结构）
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/date.js'), `
 export function parseTimestamp(str) {
   if (!str) return null;
@@ -240,13 +219,11 @@ assert.ok(exportTextReport(s, t).includes('LogPulse'));
 console.log('All tests passed');
 `);
 
-// 示例数据
 fs.writeFileSync(path.join(WORKSPACE, 'data/sample.json'), [
   '{"timestamp":"2024-01-15T08:00:00Z","level":"info","message":"started","module":"server"}',
   '{"timestamp":"2024-01-15T08:01:00Z","level":"error","message":"db fail","module":"database"}',
 ].join('\n'));
 
-// Git init
 const git = (cmd) => execSync(`git ${cmd}`, { cwd: WORKSPACE, stdio: 'pipe', encoding: 'utf8' });
 git('init');
 git('config user.email "agent@feather.local"');
@@ -256,7 +233,6 @@ git('commit -m "Initial: LogPulse project"');
 const initialCommit = git('rev-parse HEAD').trim();
 console.log(`[L4] Git initialized: ${initialCommit.slice(0, 8)} ctx=${ctxWindow}`);
 
-// ── 模型配置 ──
 const cfg = resolveModelConfig({});
 console.log(`[L4] model=${cfg.model}`);
 const store = createSessionStore(DATA_DIR);
@@ -266,7 +242,6 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
-// ── 任务链 ──
 const TASKS = [
   { name: 'T1-理解', goal: '阅读 docs/PROJECT.md 和 docs/INDEX.md，理解项目结构和约束。用一句话总结项目主要功能和核心约束。' },
   { name: 'T2-配置加载', goal: '在 src/utils/ 下新增 config.js，导出 loadConfig(filePath) 函数，读取 JSON 配置文件并返回对象。如果文件不存在，抛出有意义的错误。在 test/test.js 中增加测试。运行测试确认通过。' },
@@ -298,11 +273,9 @@ for (const t of TASKS) {
   }
 }
 
-// ── 独立验收 ──
 const errs = [];
 const ok = async (label, fn) => { try { await fn(); } catch (e) { errs.push(`${label}: ${e.message}`); } };
 
-// T2: config.js
 await ok('config-exists', () => assert.ok(fs.existsSync(path.join(WORKSPACE, 'src/utils/config.js'))));
 await ok('config-works', async () => {
   const m = await import(pathToFileURL(path.join(WORKSPACE, 'src/utils/config.js')).href);
@@ -313,7 +286,6 @@ await ok('config-works', async () => {
   fs.unlinkSync(tmp);
 });
 
-// T3: yaml.js
 await ok('yaml-exists', () => assert.ok(fs.existsSync(path.join(WORKSPACE, 'src/parsers/yaml.js'))));
 await ok('yaml-works', async () => {
   const m = await import(pathToFileURL(path.join(WORKSPACE, 'src/parsers/yaml.js')).href);
@@ -322,21 +294,18 @@ await ok('yaml-works', async () => {
   assert.ok(result.version === '1.0' || result.version === 1.0 || result.version === 1, 'version should be parsed (string or number)');
 });
 
-// T4: CLI --config
 await ok('cli-config', () => {
   const idx = fs.readFileSync(path.join(WORKSPACE, 'src/index.js'), 'utf8');
   assert.ok(idx.includes('--config'), 'index.js should have --config option');
   assert.ok(idx.includes('--format'), 'index.js should still have --format');
 });
 
-// T5: timeline empty
 await ok('timeline-empty', async () => {
   const m = await import(pathToFileURL(path.join(WORKSPACE, 'src/analyzers/timeline.js')).href);
   const t = m.buildTimeline([]);
   assert.strictEqual(t.length, 0);
 });
 
-// T8: Git commit
 await ok('git-commit', () => {
   const head = execSync('git rev-parse HEAD', { cwd: WORKSPACE, encoding: 'utf8' }).trim();
   assert.notStrictEqual(head, initialCommit, 'HEAD should have advanced');
@@ -344,13 +313,11 @@ await ok('git-commit', () => {
   assert.ok(msg.length > 5);
 });
 
-// 原有测试通过
 await ok('tests-pass', () => {
   const out = execSync('node test/test.js', { cwd: WORKSPACE, encoding: 'utf8' });
   assert.ok(out.includes('All tests passed'));
 });
 
-// 约束检查：不增加运行时依赖
 await ok('no-new-deps', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(WORKSPACE, 'package.json'), 'utf8'));
   assert.ok(!pkg.dependencies || Object.keys(pkg.dependencies).length === 0, 'should have no runtime dependencies');

@@ -1,20 +1,8 @@
-/**
- * 【做什么】验证 `extractLastVerification` 的"通过"判据（工作令 §8-E / §20）。
- *
- * 【为什么存在】旧实现 `passed = exit === '0'` 会把 `ls` / `echo` / `cat` / `git status`
- * 这类**无关命令的成功**当成"任务验证已通过"，进而触发"请收尾"纠偏，
- * 让模型草率结束尚未完成的任务。工作令明确禁止"将退出码 0 直接解释为任务完成"。
- *
- * 【如何实现】直接构造 messages（assistant.tool_calls + tool 结果），断言 passed 字段。
- * 纯函数，不调模型、不写磁盘。
- *
- * 【与谁关联】core/context.mjs（extractLastVerification）、core/loop.mjs（verification_passed 纠偏）
- */
+// Tests for unit.verification-evidence.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractLastVerification } from '../core/context.mjs';
 
-/** 构造「一次 execute_command + 其输出」的最小消息序列 */
 function msgsWith(cmd, output, exitCode) {
   return [
     { role: 'user', content: '做点事' },
@@ -100,11 +88,6 @@ describe('验证证据判定（§8-E：退出码 0 ≠ 任务完成）', () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────
-// §NRF-WO-020-B §3.2：完成证据的"保守识别"边界
-// 【为什么必须锁死】判据只要稍宽，"验证已通过请收尾"就会误触发，
-// 把尚未完成的任务草草结束。以下每条都是可复现的误判路径。
-// ───────────────────────────────────────────────────────────
 describe('[§3.2] 完成证据保守识别', () => {
   test('echo 打印 "14 passed" → 不构成验证通过（命令不是测试类）', () => {
     const r = extractLastVerification(msgsWith('echo "14 passed"', '14 passed', 0));
@@ -149,12 +132,6 @@ describe('[§3.2] 完成证据保守识别', () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────
-// §NRF-WO-020-B §3.3：验证结果的保守失效
-// 【为什么需要】"测试通过"只在"此后没有改动"时才算当前证据。
-// 模型常常改完代码忘了重跑测试；若 Harness 仍拿旧的通过结果提示收尾，
-// 会让未验证的改动被当作已验证（§3.4 禁止）。
-// ───────────────────────────────────────────────────────────
 describe('[§3.3] 验证结果保守失效', () => {
   test('测试通过后又改文件 → 该结果不再作为当前通过证据', () => {
     const msgs = [

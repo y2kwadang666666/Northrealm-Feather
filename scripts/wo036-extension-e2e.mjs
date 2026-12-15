@@ -1,14 +1,4 @@
-/**
- * P3: 扩展工具端到端验证
- * 【做什么】将 file_info 扩展工具注册到灵羽完整 AgentLoop，在真实模型下验证：
- * 模型发现工具 → 生成正确参数 → 执行 → 结果返回 → 模型基于结果回答。
- * 【为什么】要求"不能只用 registry.register 的单元测试代替端到端验收"。
- * 【与谁关联】复用 core/loop.mjs 的 runTask + tools/extension.mjs 的 loadExtensions。
- * 【使用】node scripts/wo036-extension-e2e.mjs
- * 环境变量：FEATHER_EXT_E2E_BASE_URL（默认 http://127.0.0.1:8080/v1）
- * FEATHER_EXT_E2E_MODEL（默认 QWEN4）
- * FEATHER_EXT_E2E_TIMEOUT（默认 120000）
- */
+// Script: wo036-extension-e2e.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,7 +18,6 @@ const EXT_DIR = path.resolve('examples/extensions');
 const WORKSPACE = path.resolve('./wo036-e2e-workspace');
 const DATA_DIR = path.resolve('./wo036-e2e-data');
 
-// 准备测试工作区
 fs.mkdirSync(WORKSPACE, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.writeFileSync(path.join(WORKSPACE, 'sample.txt'), 'Hello, this is a test file for extension E2E verification.\n'.repeat(5));
@@ -47,7 +36,6 @@ function summary() {
   for (const r of results) {
     log(`  ${r.pass ? 'PASS' : 'FAIL'}: ${r.name} — ${r.detail}`);
   }
-  // 清理
   fs.rmSync(WORKSPACE, { recursive: true, force: true });
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   process.exit(results.every((r) => r.pass) ? 0 : 1);
@@ -64,7 +52,6 @@ async function runExtensionTask(goal, label) {
   registerFsTools(registry);
   registerTerminalTools(registry);
 
-  // 加载扩展工具
   const extResult = await loadExtensions(EXT_DIR, registry, {
     onLog: (level, msg) => log(`  [ext] ${msg}`),
   });
@@ -147,7 +134,6 @@ async function runExtensionTask(goal, label) {
     clearTimeout(timer);
   }
 
-  // 从事件日志提取最终文本
   if (!finalText) {
     try {
       const events = session.events;
@@ -165,7 +151,6 @@ async function runExtensionTask(goal, label) {
   return { pass: true, name: label, detail: `state=${taskState}, toolCalled=${toolCalled}, result=${String(toolResult).slice(0, 80)}`, toolCalled, toolResult, finalText, taskState };
 }
 
-// === 测试 1: 模型应调用 file_info 获取文件信息 ===
 log(`\n========== 后端: ${MODEL} @ ${BASE_URL} ==========`);
 log('=== 测试1: 让模型用 file_info 查看 sample.txt ===');
 const r1 = await runExtensionTask(
@@ -174,7 +159,6 @@ const r1 = await runExtensionTask(
 );
 results.push(r1);
 
-// === 测试 2: 模型应发现文件不存在 ===
 log('=== 测试2: 让模型用 file_info 查看不存在的文件 ===');
 const r2 = await runExtensionTask(
   '请使用 file_info 工具查看 ghost_file_12345.bin 的信息。如果文件不存在，请如实告知。',
@@ -182,7 +166,6 @@ const r2 = await runExtensionTask(
 );
 results.push(r2);
 
-// === 测试 3: 内置工具不受影响 ===
 log('=== 测试3: 内置工具 read_file 仍正常工作 ===');
 {
   const workspace = createWorkspaceGuard(WORKSPACE);
@@ -198,7 +181,6 @@ log('=== 测试3: 内置工具 read_file 仍正常工作 ===');
   log(`  read_file: ${builtinR.outcome} — ${builtinR.content.slice(0, 60)}`);
 }
 
-// === 测试 4: 扩展工具在列表中可见（模型可发现） ===
 {
   const registry = createToolRegistry({ maxOutputChars: 8000, artifactDir: path.join(DATA_DIR, 'artifacts') });
   registerFsTools(registry);

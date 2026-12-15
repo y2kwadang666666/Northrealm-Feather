@@ -1,29 +1,4 @@
-#!/usr/bin/env node
-/**
- * Full AgentLoop execution test: five representative tasks run through the
- * real task-execution path (goal -> plan -> tool call -> tool execution ->
- * result -> follow-up -> final artifact).
- *
- * Success is verified against the produced artifacts, not against a
- * COMPLETED state alone. Each task is independent and read/writes only its
- * own temporary workspace.
- *
- * Tasks:
- *   A  read multiple files and summarize how they relate
- *   B  create a small program and run its tests
- *   C  fix a real small bug found via a failing test
- *   D  create a simple HTML page
- *   E  read-only analysis of an existing file, producing a review
- *
- * Backends are supplied via the environment so the script can be pointed at
- * any OpenAI-compatible service:
- *   FEATHER_AGENTLOOP_BASE_URLS  comma-separated /v1 endpoints
- *   FEATHER_AGENTLOOP_MODELS     comma-separated model ids (same order)
- *
- * Safety: low-pressure short tasks only. The script does not start, stop, or
- * restart any model service and stops applying load if a backend repeatedly
- * fails.
- */
+// Script: wo035-b03-agentloop.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -135,7 +110,6 @@ const TASKS = [
     id: 'C',
     name: 'fix a real small bug from a failing test',
     setup(ws) {
-      // Intentional off-by-one bug.
       fs.writeFileSync(path.join(ws, 'sum.mjs'), 'export function sum(arr) {\n  let total = 0;\n  for (let i = 1; i <= arr.length; i++) {\n    total += arr[i];\n  }\n  return total;\n}\n');
       fs.writeFileSync(path.join(ws, 'test-sum.mjs'), 'import { sum } from "./sum.mjs";\nconst r = sum([1,2,3,4,5]);\nconsole.log(r === 15 ? "PASS" : `FAIL: got ${r}, expected 15`);\n');
     },

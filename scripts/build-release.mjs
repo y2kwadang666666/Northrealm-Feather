@@ -1,22 +1,4 @@
-/**
- * 【做什么】绿色发行构建：把仓库源码 + 内置 Node 运行时 + 启动脚本组装成一个"解压即用"的发行包，
- * 并在构建结束时**自检**（用内置运行时、清空 PATH、模型离线的情况下启动一次）。
- * 【为什么存在】 /要求产品以绿色方式发行，且运行时必须固定版本、记录来源、校验 SHA256。
- * 没有可重复的构建脚本，"绿色发行"就只是一次性手工操作，下次就不可复现。
- * 【如何实现】
- * 1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
- * 2. 复制 process.execPath（或 FEATHER_NODE_BIN）→ runtime/node/node.exe，并写 SHA256SUMS
- * 3. 复制 release/ 下的启动脚本与中文提示（.cmd 保持纯 ASCII，避免代码页乱码）
- * 4. 写便携标记、释放初始 config/data/logs/licenses、写 release-manifest.json
- * 5. 自检：内置 node --version；app doctor（PATH 只剩 System32、模型端点指向死端口）
- * 【与谁关联】读取 package.json / release/* / runtime/appRoot.mjs 的便携标记约定；
- * 产物被 scripts/acceptance 的绿色启动用例直接使用。
- * 【不可破坏的约定】
- * - 绝不把 工作用/、docs/internal/、docs/audits/、tmp/、tests/.tmp/、.feather/ 打进发行包。
- * - 绝不把任何 apiKey 写进发行包。
- * - 自检失败必须非零退出，不得"构建成功但跑不起来"。
- * - 输出目录必须位于 dist/ 之下，删除前必须校验前缀，防止误删。
- */
+// Builds the portable release package from source.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,11 +16,6 @@ const APP_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime', 'gui']
 function log(msg) { process.stdout.write(`${msg}\n`); }
 function fail(msg) { process.stderr.write(`\n[构建失败] ${msg}\n`); process.exit(1); }
 
-/**
- * 步骤追踪：同时写 stdout 与 dist/build-trace.log。
- * 【为什么需要】构建在 Windows 上可能因杀毒/索引/权限被"静默终止"（进程直接消失，异常来不及打印），
- * 没有落盘追踪就完全不知道断在哪一步。这条日志在 CI 里同样有用。
- */
 const traceFile = path.join(repoRoot, 'dist', 'build-trace.log');
 function step(name) {
   const line = `${new Date().toISOString()} ${name}`;
@@ -54,17 +31,12 @@ function sha256File(file) {
 }
 
 function gitHead() {
-  // 【R8 P2】改用 `git rev-parse HEAD` 标准命令获取提交号，不再手工解析 .git/HEAD。
-  // 旧实现曾导致 manifest gitHead=652eefb而实际 HEAD 已到 R6/R7——
-  // 根因是 .git/refs/heads/main 在 fetch 后未更新，或 build 时 HEAD 指向旧提交。
-  // 现在：spawnSync git rev-parse HEAD，失败时回退到 .git/HEAD 直读，再失败则 'unknown'。
   try {
     const { stdout, status } = spawnSync('git', ['rev-parse', 'HEAD'], {
       cwd: repoRoot, encoding: 'utf8', timeout: 5000,
     });
     if (status === 0 && stdout.trim()) return stdout.trim();
   } catch { /* git 不可用，走回退 */ }
-  // 回退：直读 .git/HEAD（受限 PATH 下 spawnSync git 可能不可用）
   try {
     const gitDir = path.join(repoRoot, '.git');
     const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
@@ -86,17 +58,11 @@ function gitHead() {
   }
 }
 
-// 0. 预检
 const nodeBin = process.env.FEATHER_NODE_BIN || process.execPath;
 if (!fs.existsSync(nodeBin)) fail(`内置运行时来源不存在: ${nodeBin}`);
 const nodeLicenseSrc = path.join(path.dirname(nodeBin), 'LICENSE');
 if (!fs.existsSync(nodeLicenseSrc)) fail(`找不到 Node 许可证文件: ${nodeLicenseSrc}`);
 
-// 【R8 P2】工作区检查：发行构建前，若仓库有未提交的**生产代码**（cli/core/models/tools/
-// storage/runtime/gui/package.json），则停止构建并报告。
-// 原因：发行包必须可溯源到某个 Git 提交；若工作区有未提交改动，发行包内的代码
-// 与 manifest.gitHead 指向的提交不一致，用户拿到的是一个"幽灵版本"。
-// 文档/报告（docs/）和测试（tests/）不影响发行包内容，不阻断构建。
 const PRODUCTION_DIRS = ['cli', 'core', 'models', 'tools', 'storage', 'runtime', 'gui'];
 const PRODUCTION_FILES = ['package.json', 'package-lock.json'];
 try {
@@ -107,14 +73,9 @@ try {
     const lines = stOut.trim().split('\n').filter(Boolean);
     const dirtyProd = [];
     for (const line of lines) {
-      // git status --porcelain 格式：XY<space>path
-      // XY 占 2 字符（X=index, Y=worktree），后面跟 1 个空格分隔符，然后是路径。
-      // 用正则稳健提取路径，避免 slice 在特殊情况下错位。
-      // XY 各 1 字符：X ∈ {M,A,D,R,C,U?,space}, Y ∈ {M,A,D,R,C,U?,space}
       const m = line.match(/^([A-Z? ])([A-Z? ])\s+(.+)$/);
       if (!m) continue;
       const filePath = m[3].trim();
-      // git 输出路径分隔符始终是 /（即使在 Windows），不用 path.sep
       const isProd =
         PRODUCTION_FILES.includes(filePath) ||
         PRODUCTION_DIRS.some((d) => filePath === d || filePath.startsWith(d + '/'));
@@ -132,7 +93,6 @@ const outName = `Northrealm-Feather-${version}-win-x64`;
 const distRoot = path.join(repoRoot, 'dist');
 const outDir = path.join(distRoot, outName);
 
-// 1. 清理（严格限制在 dist/<outName> 之下）
 if (fs.existsSync(outDir)) {
   const guardOk = outDir.startsWith(distRoot + path.sep) && path.basename(outDir) === outName;
   if (!guardOk) fail(`拒绝删除可疑路径: ${outDir}`);
@@ -140,7 +100,6 @@ if (fs.existsSync(outDir)) {
 }
 fs.mkdirSync(outDir, { recursive: true });
 
-// 2. 复制 app
 step('复制应用源码');
 const appDir = path.join(outDir, 'app');
 fs.mkdirSync(appDir, { recursive: true });
@@ -152,17 +111,12 @@ for (const d of APP_DIRS) {
 }
 fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(appDir, 'package.json'));
 
-// 复制 npm 依赖（docx/exceljs/pptxgenjs 等文档生成库）
 const nmSrc = path.join(repoRoot, 'node_modules');
 if (fs.existsSync(nmSrc)) {
   copyDir(nmSrc, path.join(appDir, 'node_modules'));
   step('  已复制 node_modules/（文档生成依赖）');
 }
 
-//
-// 之前发行包只带 Node 运行时的 MIT 许可证（runtime/node/LICENSE），产品自身的
-// Apache-2.0 LICENSE 没进包。开源发行包不带产品许可证 = 用户拿到代码却不知其许可条款，
-// 不符合开源分发规范。这里把仓库根的 LICENSE 复制到发行包根。
 const licenseSrc = path.join(repoRoot, 'LICENSE');
 if (fs.existsSync(licenseSrc)) {
   fs.copyFileSync(licenseSrc, path.join(outDir, 'LICENSE'));
@@ -193,10 +147,6 @@ fs.writeFileSync(
 );
 
 step('复制启动脚本与提示');
-// 运行支持组件：启动 GUI / 停止 / 诊断。
-// 已移除 Start.cmd（交互式 CLI）：普通用户双击会进入终端 REPL，易困惑；
-// CLI 仍可用内置运行时直接调用 app/cli/main.mjs（见 README 进阶说明）。
-// 新增脚本必须同时加入 release/ 与这里，否则发行包里缺少该组件。
 for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
   const src = path.join(repoRoot, 'release', f);
   if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
@@ -205,7 +155,6 @@ for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
 copyDir(path.join(repoRoot, 'release', 'messages'), path.join(outDir, 'messages'));
 fs.copyFileSync(path.join(repoRoot, 'release', 'README.txt'), path.join(outDir, 'README.txt'));
 
-// 5. 初始配置 / 数据 / 日志 / 许可证
 const cfgDir = path.join(outDir, 'config');
 fs.mkdirSync(cfgDir, { recursive: true });
 fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.example.json'));
@@ -246,10 +195,8 @@ fs.writeFileSync(
   'utf8',
 );
 
-// 便携标记：运行时靠它在"发行包根"与"开发仓库根"之间做出正确判断
 fs.writeFileSync(path.join(outDir, 'Northrealm-Feather.portable'), `version=${version}\n`, 'utf8');
 
-// 6. 自检（这一步才是"绿色发行"的证据，不是目录长得像）
 const verify = [];
 async function check(name, fn) {
   try {
@@ -265,14 +212,13 @@ async function check(name, fn) {
 log('\n[自检]');
 const cleanEnv = {
   ...process.env,
-  PATH: 'C:\\Windows\\System32',        // 故意不含任何 Node 安装目录
+  PATH: 'C:\\Windows\\System32',
   FEATHER_HOME: outDir,
-  FEATHER_MODEL: '',                    // 不预设模型
-  FEATHER_BASE: 'http://127.0.0.1:1/v1',// 指向必然不通的端口 = 模型离线
+  FEATHER_MODEL: '',
+  FEATHER_BASE: 'http://127.0.0.1:1/v1',
   FEATHER_LANG: 'zh',
 };
 
-// 自检步骤顺序执行（含 async GUI 启动检查），统一包进 async IIFE
 (async () => {
 await check('内置运行时版本', () => {
   const r = spawnSync(nodeDst, ['--version'], { encoding: 'utf8', env: cleanEnv });
@@ -298,7 +244,6 @@ await check('doctor 在模型离线时仍正常退出', () => {
 });
 
 await check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
- // 关键：必须去掉 FEATHER_HOME，否则来源就是 env，测不到便携标记这条路径
   const envNoHome = { ...cleanEnv };
   delete envNoHome.FEATHER_HOME;
   const r = spawnSync(nodeDst, [path.join(appDir, 'cli', 'main.mjs'), 'doctor'], {
@@ -313,10 +258,6 @@ await check('便携标记被正确识别（不设 FEATHER_HOME）', () => {
 });
 
 await check('cmd.exe 下内置运行时真实启动且中文正常', () => {
-  // 原用例通过 Start.cmd 验证；Start.cmd 已移除（交互式 CLI 对普通用户无意义）。
-  // 改为经 cmd.exe 调用内置运行时，验证同一链路：批处理 + 代码页 65001 + 中文不乱码。
-  // 注意：命令串必须全 ASCII（用相对路径 + cwd），否则中文绝对路径会被 cmd 按
-  // ANSI 代码页解析成乱码，报"不是内部或外部命令"。
   const r = spawnSync('cmd', ['/c', 'chcp 65001 >nul && runtime\\node\\node.exe app\\cli\\main.mjs --version'], {
     encoding: 'utf8',
     env: cleanEnv,
@@ -337,13 +278,9 @@ await check('数据目录跟随程序而非 cwd', () => {
   });
   const expect = path.join(outDir, 'data');
   if (!r.stdout.includes(expect)) throw new Error(`数据目录不是 ${expect}`);
-  // 清单里只记录相对路径（data/），不写入构建机盘符，保证清单可移植。
   return 'data/（跟随程序根，非 cwd）';
 });
 
-//
-// 模型未配置/离线时 GUI 仍能启动（HTTP 服务起来，浏览器可打开）。
-// 这里用"启动 GUI 服务器 → 请求 / → 关闭"的方式真实验证，而非只看目录存在。
 await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   const port = 13999 + Math.floor(Math.random() * 100);
   const env = { ...cleanEnv, FEATHER_GUI_PORT: String(port) };
@@ -374,11 +311,6 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
   });
 });
 
- // 7. 清单
-  // 【R8 P2】files/bytes 口径固定：含 manifest 自身，不重复计数。
-  // 旧实现：dirStats 在写 manifest 前跑，统计的是"不含 manifest"的文件。
-  // 新口径：先 dirStats 得到基础值（不含 manifest），再预计算 manifest JSON 大小，
-  // files+1、bytes+manifestSize，确保 manifest 记录的 files/bytes 包含它自己。
   const baseStats = dirStats(outDir);
   const manifest = {
     product: 'Northrealm Feather',
@@ -390,14 +322,12 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
     runtime: {
       kind: 'bundled-node',
       version: nodeVer,
-      // 只记录包内相对位置与校验和，不写构建机绝对路径（清单需可移植、不泄露机器信息）。
       source: 'runtime/node/node.exe',
       sha256: nodeSha,
       license: 'MIT',
     },
     entry: { gui: 'Start-GUI.cmd', stop: 'Stop-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
     homeMarker: 'Northrealm-Feather.portable',
-    // 先填基础值（不含自身），写入后校正
     files: baseStats.files,
     bytes: baseStats.bytes,
     verification: verify,
@@ -405,20 +335,16 @@ await check('GUI 绿色启动（模型未配置 + 离线）', () => {
     npmDependencies: ['docx', 'exceljs', 'pptxgenjs'],
     requiresInstall: false,
   };
-  // 预计算 manifest 自身大小，校正 files/bytes 为"含 manifest"口径
   let manifestJson = JSON.stringify(manifest, null, 2);
   let manifestSize = Buffer.byteLength(manifestJson, 'utf8');
   manifest.files = baseStats.files + 1;
   manifest.bytes = baseStats.bytes + manifestSize;
-  // 校正后大小可能微变（+1/+size 的数字位数变化），再算一次收敛
   manifestJson = JSON.stringify(manifest, null, 2);
   manifestSize = Buffer.byteLength(manifestJson, 'utf8');
   manifest.bytes = baseStats.bytes + manifestSize;
   fs.writeFileSync(path.join(outDir, 'release-manifest.json'), manifestJson, 'utf8');
 
- // 8. 汇总
   const failed = verify.filter((v) => !v.ok);
-  // 最终体积 = 含 manifest 自身（与 manifest.files/bytes 口径一致）
   const stats = { files: manifest.files, bytes: manifest.bytes };
   log(`\n发行包: ${outDir}`);
   log(`体积: ${(stats.bytes / 1024 / 1024).toFixed(1)} MB（${stats.files} 个文件）`);

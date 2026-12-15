@@ -1,30 +1,4 @@
-#!/usr/bin/env node
-/**
- * 【做什么】 + 按需分层（模式 E）对照基准。
- *
- * 【为什么存在】 不接受"默认全开（D）"作为最终方案： 基准显示全开在简单任务上
- * 多花 ~7–13% token 而无成功率收益。本轮实现"按需分层"（delegation=auto）：任务启动时按
- * 目标文本做一次确定性判定，简单任务不注册 delegate_task（省常驻 schema token），复杂任务
- * 才注册（保留分层能力）。本脚本用真实模型对比 A（基线）与 E（按需），回答 的六个问题：
- * 1. 简单任务是否接近基础模式成本？（E-S vs A-S）
- * 2. 复杂任务是否保留增强能力？（E-L 是否触发 delegate_task 且完成）
- * 3. 激活成本是多少？（E 相对 A 的 token 差）
- * 4. 缓存复用是否受影响？（记录 maxContextTokens / 前缀相关）
- * 5. 任务成功率是否下降？（E vs A 成功率）
- * 6. 总执行时间是否改善？（durations 对比）
- *
- * 【对照设计】A 与 E **各重复 3 次**（不是只对增强模式重复）：相同模型、相同初始
- * 文件、相同任务、相同窗口、相同采样（temperature=0 默认）、相同资源条件。记录全部结果、
- * 中位数、波动范围、成功率、总 Token、总耗时、缓存数据、实际机制触发情况。
- *
- * 【任务设计】
- * S = 简单任务（读 2 个文件列 KEY）—— 目标短、无并列多对象 → E 判定为"不分层"
- * L = 复杂任务（读 8 个文件，目标含"分别…并汇总"多对象信号）→ E 判定为"分层"
- * 用这两档直接对照 E 的"简单省成本 / 复杂保留能力"两个目标。
- *
- * 【独立性】指标全部从事件日志独立解析（metricsOf，与 同口径，含子任务 token / 压缩 /
- * 淘汰 / 无进展）；模型离线 → BLOCKED（不冒充）。
- */
+// Benchmark: A/B comparison of agent configurations under controlled conditions.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,7 +25,6 @@ function runCli(args, { cwd, env = {}, timeoutMs = 300000 } = {}) {
 }
 
 async function modelAvailable() {
- // 统一配置来源：端点/模型来自 FEATHER_BASE/FEATHER_MODEL 或 config/feather.json
   const { resolveModelConfig, probeModels } = await import('../runtime/model-config.mjs');
   const mc = resolveModelConfig({ allowDefault: false });
   if (!mc.configured) return { ok: false, error: mc.hint };
@@ -59,7 +32,6 @@ async function modelAvailable() {
   return { ok: r.ok, ids: r.ids, base: mc.baseURL, model: mc.model };
 }
 
-/** 从 data-dir 独立解析真实指标（与 基准同口径，含子任务 token / 压缩 / 淘汰 / 无进展） */
 function metricsOf(dataDir) {
   const sdir = path.join(dataDir, 'sessions');
   const out = {
@@ -125,13 +97,10 @@ function setupWorkspace(ws, n) {
     fs.writeFileSync(path.join(ws, `m${i}.txt`), lines.join('\n'), 'utf8');
   }
 }
-// S 简单任务：短目标、单动作顺承 → E 判定"不分层"
 const goalS = `依次读取 m1.txt 和 m2.txt 这两个文件，告诉我每个文件的 KEY 值。`;
-// L 复杂任务：多对象信号（"八个文件…分别…并汇总"）→ E 判定"分层"
 const goalL = `依次读取 m1.txt 到 m8.txt 这八个文件，分别记录每个文件的 KEY 值，然后比较它们的差异并汇总，最后按顺序完整列出全部八个 KEY（K1000…K8000）。必须全部八个。`;
 const countHits = (stdout, n) => Array.from({ length: n }, (_, i) => i + 1).filter((i) => stdout.includes(`K${i}000`)).length;
 
-// A = 基线（分层关 + 注意力关）；E = 按需分层（delegation=auto，注意力开）
 const GROUPS = {
   A: { args: ['--no-delegation', '--no-working-set'], label: '基线(分层关+注意力关)' },
   E: { args: ['--delegation', 'auto'], label: '按需分层(auto)' },
@@ -167,7 +136,7 @@ async function main() {
   const env = { FEATHER_BASE: ma.base, FEATHER_MODEL: ma.model || ma.ids[0] };
   log(`模型: ${ma.base} · ${env.FEATHER_MODEL}`);
 
-  const agg = {}; // key `${g}${s}` → { ok:[], tok:[], req:[], wall:[], cached:[], delegate:0/1, dur:[] }
+  const agg = {};
   for (const g of Object.keys(GROUPS)) {
     for (const s of Object.keys(SIZES)) {
       const key = `${g}${s}`;
@@ -181,7 +150,7 @@ async function main() {
         agg[key].cached.push(res.m.cachedTokens);
         agg[key].dur.push(...res.m.durations);
         agg[key].hits.push(res.hits);
-        if (res.m.subtaskSessions > 0) agg[key].delegate = 1; // E 是否真的激活了分层
+        if (res.m.subtaskSessions > 0) agg[key].delegate = 1;
         record(
           `${key}#${i}`,
           `${GROUPS[g].label}×${s}档(${SIZES[s].n}文件) 第${i}次`,
@@ -193,7 +162,6 @@ async function main() {
     }
   }
 
- // 汇总：A vs E，中位数 + 波动 + 成功率 + 缓存
   log('\n──────── A 基线 vs E 按需（中位数 token / 请求 / 成功率 / 缓存）────────');
   const summary = {};
   for (const key of Object.keys(agg)) {
