@@ -1695,7 +1695,7 @@ const server = http.createServer(async (req, res) => {
         '.ico': 'image/x-icon',
         '.avif': 'image/avif',
       };
-      const imageMime = IMAGE_MIME[ext];
+      const imageMime = IMAGE_MIME[ext] || (ext === '.svg' ? 'image/svg+xml' : null);
  // 下载模式：以附件形式原样返回（前端"下载"按钮用），不经过 utf8 解码
       if (url.searchParams.get('download') === '1') {
         if (stat.size > 12 * 1024 * 1024) {
@@ -1716,7 +1716,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (imageMime && (url.searchParams.get('raw') === '1' || !url.searchParams.has('json'))) {
         if (stat.size > 12 * 1024 * 1024) {
-          json(res, 413, { error: `image too large (${stat.size}B > 12MB)` });
+          json(res, 413, { error: `file too large (${stat.size}B > 12MB)` });
           return;
         }
         const buf = fs.readFileSync(abs);

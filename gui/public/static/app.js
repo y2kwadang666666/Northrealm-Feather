@@ -1348,7 +1348,8 @@ let currentDocPath = null;
 // HTML 预览：保存当前 .html 文件源码，供「源码 / 预览」切换复用。
 // docViewMode: 'source' 显示源码文本；'preview' 用 sandbox iframe 渲染成网页。
 let docHtmlSource = null;
-let docViewMode = 'source';
+let docSvgSource = null;
+let docViewMode = 'preview';
 /** 预览栏已打开的文件标签：path -> { name } */
 const openFiles = new Map();
 
@@ -1415,6 +1416,8 @@ function renderPreviewTabs() {
 function showPreviewEmpty() {
   docPath.textContent = '';
   docHtmlSource = null;
+  docSvgSource = null;
+  _revokeSvgBlob();
   setDocViewToggle(false);
   docContent.className = 'doc-content markdown-body';
   docContent.innerHTML = `<div class="doc-empty">${esc(t('docEmpty'))}</div>`;
@@ -1482,6 +1485,8 @@ async function handlePreviewAction(e) {
 
 /** 图片扩展名：走二进制流（/api/file?raw=1）渲染为 <img>，不当文本解码 */
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+/** SVG 扩展名：需要「预览 / 源码」双视图，预览态用 Blob URL 交给浏览器图片解码器 */
+const SVG_EXT_RE = /\.svg$/i;
 
 // ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
 // 【做什么】让 .html 文件在右侧预览栏可切换「源码」与「网页渲染」两种视图。
@@ -1494,6 +1499,32 @@ function setDocViewToggle(show) {
   if (toggle) toggle.hidden = !show;
 }
 
+/**
+ * 预览视图切换应用器（HTML 与 SVG 共用）。
+ * 【做什么】根据 docViewMode（'preview' | 'source'）把当前文件渲染成对应视图。
+ * 【为什么存在】原先只有 .html 有源码/预览切换；SVG 需要同样能看图像也能看 XML。
+ * 【如何实现】
+ *  - HTML：沿用 sandbox iframe + srcdoc（不放开 same-origin，保护宿主 API/localStorage）。
+ *  - SVG：用 Blob URL + <img>，交给浏览器图片资源管线渲染；
+ *    这样脚本/事件处理器/外部资源都不会在主文档 DOM 里执行。
+ *    Blob URL 在切换视图或加载下一文件时主动 revoke，避免内存泄漏。
+ *  - 源码：保留 pre 纯文本显示，保留复制/下载/路径等原有操作。
+ * 【与谁关联】loadDocContent / setDocViewToggle / initDocViewToggle / applyDocView
+ */
+let _svgBlobUrl = null;
+let _svgPreviewTimer = null;
+
+function _revokeSvgBlob() {
+  if (_svgPreviewTimer) {
+    clearTimeout(_svgPreviewTimer);
+    _svgPreviewTimer = null;
+  }
+  if (_svgBlobUrl) {
+    URL.revokeObjectURL(_svgBlobUrl);
+    _svgBlobUrl = null;
+  }
+}
+
 function applyDocView() {
   const toggle = $('#doc-view-toggle');
   if (toggle) {
@@ -1501,6 +1532,45 @@ function applyDocView() {
       b.classList.toggle('active', b.dataset.view === docViewMode);
     });
   }
+
+  // 清理旧的 SVG Blob（切换视图或文件时统一在此释放）
+  _revokeSvgBlob();
+
+  // SVG 视图
+  if (docSvgSource != null) {
+    if (docViewMode === 'preview') {
+      // 创建 Blob URL（image/svg+xml），交给主文档 <img> 渲染。
+      // 页面 CSP 禁止脚本加载/对象/外链 base，SVG 内联脚本与外部资源不会被执行。
+      _svgBlobUrl = URL.createObjectURL(new Blob([docSvgSource], { type: 'image/svg+xml' }));
+      docContent.className = 'doc-content doc-iframe-mode';
+      docContent.innerHTML = `<div class="doc-svg-preview"><img class="doc-image" alt="" src="${_svgBlobUrl}"></div>`;
+      const img = docContent.querySelector('.doc-svg-preview img');
+      // 加载失败（SVG 完全无法解析）→ 回退到源码视图
+      img.addEventListener('error', () => {
+        _revokeSvgBlob();
+        docSvgSource = docSvgSource; // keep source
+        docViewMode = 'source';
+        applyDocView();
+      }, { once: true });
+      // 超时兜底：1.5s 后仍未加载完成且无尺寸 → 回退
+      _svgPreviewTimer = setTimeout(() => {
+        const el = docContent.querySelector('.doc-svg-preview img');
+        if (el && !el.complete && !el.naturalWidth) {
+          _revokeSvgBlob();
+          docViewMode = 'source';
+          applyDocView();
+        }
+      }, 1500);
+    } else {
+      // 源码模式：直接显示 XML 文本
+      docContent.className = 'doc-content markdown-body';
+      docContent.innerHTML = `<pre class="doc-plain-text">${esc(docSvgSource)}</pre>`;
+    }
+    docContent.scrollTop = 0;
+    return;
+  }
+
+  // HTML 视图（原有逻辑）
   if (docHtmlSource == null) return;
 
   if (docViewMode === 'preview') {
@@ -1539,6 +1609,29 @@ async function loadDocContent(filePath) {
   docPath.textContent = filePath;
   syncPreviewChrome();
   try {
+ // SVG：走文本 JSON 读取，再由 applyDocView 生成「预览 / 源码」切换
+ // （位图继续走下方二进制 <img> 路径）
+    if (SVG_EXT_RE.test(filePath)) {
+      const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        const errMsg = d.error || t('docError');
+        docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
+        docContent.className = 'doc-content';
+        return;
+      }
+      const data = await r.json();
+      docPath.textContent = data.path;
+      const btnRefresh = $('#btn-doc-refresh');
+      if (btnRefresh) btnRefresh.title = t('docReload');
+      docSvgSource = data.content;
+      docHtmlSource = null;
+      setDocViewToggle(true);
+      docViewMode = 'preview';
+      applyDocView();
+      docContent.scrollTop = 0;
+      return;
+    }
  // 图片：直接用 <img src> 取二进制，不经 JSON（服务端对图片默认返回 raw）
     if (IMAGE_EXT_RE.test(filePath)) {
       const name = filePath.split('/').pop();
@@ -1565,17 +1658,23 @@ async function loadDocContent(filePath) {
     const lowerName = (data.name || '').toLowerCase();
     if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
       docHtmlSource = null;
+      docSvgSource = null;
+      _revokeSvgBlob();
       setDocViewToggle(false);
       docContent.innerHTML = renderMarkdown(data.content);
     } else if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
-      // HTML 文件：保存源码，默认显示源码，并显示「源码 / 预览」切换
+      // HTML 文件：保存源码，默认显示「预览」（网页渲染），可切回「源码」
       docHtmlSource = data.content;
+      docSvgSource = null;
+      _revokeSvgBlob();
       setDocViewToggle(true);
-      docViewMode = 'source';
+      docViewMode = 'preview';
       applyDocView();
     } else {
       // 其他纯文本
       docHtmlSource = null;
+      docSvgSource = null;
+      _revokeSvgBlob();
       setDocViewToggle(false);
       docContent.innerHTML = `<pre class="doc-plain-text">${esc(data.content)}</pre>`;
     }
