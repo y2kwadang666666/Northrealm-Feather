@@ -1,4 +1,9 @@
-// Tests for S8-dynamic-budget-comparison.
+/**
+ * S8：动态预算真实对照实验
+ * 三组对照：A=固定8步, B=固定16步, C=动态预算(maxSteps=8, extensions=2, factor=2)
+ * 任务集：T1-T5 + B02(原始缺陷修复) + C01 + C02 + C03
+ * 每组 3 次独立运行
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -26,6 +31,7 @@ const TASKS = [
   { name: 'T5', goal: '列出工作区中所有 .js 文件及行数，统计总行数。' },
 ];
 
+// 三组配置
 const GROUPS = {
   A: { label: 'Fixed-8', maxSteps: 8, budgetExtensions: 0, budgetExtensionFactor: 1, absoluteMaxSteps: 8 },
   B: { label: 'Fixed-16', maxSteps: 16, budgetExtensions: 0, budgetExtensionFactor: 1, absoluteMaxSteps: 16 },
@@ -39,14 +45,17 @@ function makeWorkspace(taskName) {
   fs.mkdirSync(path.join(ws, 'test'), { recursive: true });
   fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ name: 's8', type: 'module' }));
 
+  // T2 前提：hello.js 有 bug
   if (taskName === 'T2') {
     fs.writeFileSync(path.join(ws, 'src/hello.js'), 'export function greet(name) {\n  return "Hello, " - name - "!";\n}\n');
     fs.writeFileSync(path.join(ws, 'test/hello.test.js'), 'import assert from "node:assert";\nimport { greet } from "../src/hello.js";\nassert.strictEqual(greet("World"), "Hello, World!");\nconsole.log("passed");\n');
   }
+  // T3/T4 前提：hello.js 有正确的 greet + farewell
   else if (taskName === 'T3' || taskName === 'T4') {
     fs.writeFileSync(path.join(ws, 'src/hello.js'), 'export function greet(name) {\n  return "Hello, " + name + "!";\n}\nexport function farewell(name) {\n  return "Goodbye, " + name + "!";\n}\n');
     fs.writeFileSync(path.join(ws, 'test/hello.test.js'), 'import assert from "node:assert";\nimport { greet, farewell } from "../src/hello.js";\nassert.strictEqual(greet("World"), "Hello, World!");\nassert.strictEqual(farewell("World"), "Goodbye, World!");\nconsole.log("passed");\n');
   }
+  // T1/T5：空工作区
   return ws;
 }
 
@@ -85,6 +94,7 @@ async function runTaskGroup(groupKey, task, runIdx) {
   }
   const elapsed = (performance.now() - t0) / 1000;
 
+  // 验收
   let verify = taskResult.state === TaskState.COMPLETED ? 'PASS' : 'FAIL';
   const metrics = events.find(e => e.type === 'task.metrics');
   const extCount = events.filter(e => e.type === 'budget.extended').length;
@@ -103,6 +113,7 @@ async function runTaskGroup(groupKey, task, runIdx) {
   };
 }
 
+// ── 执行 ──
 const results = [];
 const t0 = performance.now();
 console.log(`S8: Dynamic Budget Comparison`);
@@ -123,6 +134,7 @@ for (const [groupKey, g] of Object.entries(GROUPS)) {
   }
 }
 
+// ── 汇总 ──
 const elapsed = (performance.now() - t0) / 1000;
 console.log(`\n${'='.repeat(70)}`);
 console.log(`S8 SUMMARY: ${results.length} runs, ${elapsed.toFixed(0)}s`);
@@ -138,6 +150,7 @@ for (const [key, g] of Object.entries(GROUPS)) {
   console.log(`  ${g.label}: ${pass}/${gResults.length} pass | avg steps=${avgSteps} | avg tok=${Math.round(avgTok)} | avg ${avgTime}s | extensions=${totalExt}`);
 }
 
+// 按任务类型汇总
 console.log(`\n  Per-task:`);
 for (const task of TASKS) {
   for (const [key, g] of Object.entries(GROUPS)) {

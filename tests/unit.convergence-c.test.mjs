@@ -1,4 +1,16 @@
-// Tests for unit.convergence-c.
+/**
+ * 收敛语义 C 系列测试（意图判定 / 施工完成判定边界）
+ *
+ * 【做什么】验证"纯问答任务必须完成""含开发关键词但无产出的任务不得伪装成功"
+ *   ""工程任务经 nudge 后可正常完成"这三类收敛语义。
+ * 【为什么存在】此文件在 WO-056-R1 期间以不存在的 `AgentLoop` 类草稿写成，
+ *   引用缺失的 scripts/mock-gateway.mjs，从未真正运行过（2026-12-13 核实）。
+ *   现按 core/loop.mjs 真实导出 `runTask` + 真实 Registry + 脚本化模型服务重写，
+ *   保证每条断言都走生产路径，不再是逻辑模拟。
+ * 【如何实现】复用 unit.completion-evidence.test.mjs 的 setup 范式：
+ *   临时工作区 + createWorkspaceGuard + createToolRegistry + startMockModel。
+ * 【与谁关联】core/loop.mjs（reqImpl 判定、nudge 逻辑）、tests/helpers/mock-model-server.mjs。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,6 +68,8 @@ test('C01: 纯问答（无工程关键词、无工具）→ COMPLETED', async ()
 });
 
 test('C02: 概念讨论含 develop 词根但零产出 → 不得因关键词被误判为施工失败', async () => {
+  // "Describe a development strategy" 命中 reqImpl 的 /develop/，但这是概念咨询，
+  // 不应要求写文件。此处记录真实行为：若为 FAILED 即暴露关键词判定的误判缺陷。
   const { task } = await run([{ text: 'A good approach is to iterate.' }],
     'Describe a development strategy');
   assert.notEqual(task.state, 'FAILED',

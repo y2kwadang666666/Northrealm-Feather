@@ -1,4 +1,19 @@
-// Tests for S5-kv-swap-experiment.
+/**
+ * S5：物理 KV 交换实验（任务切换场景）
+ * 目的：验证 Strata conversation_cache 在任务切换时的实际 KV park/restore 行为。
+ *
+ * 实验设计：
+ * - 任务 A：执行一个多步任务（产生较长上下文）
+ * - 任务 B：执行另一个独立任务（触发 A 的 KV park）
+ * - 返回任务 A：继续 A（触发 A 的 KV restore）
+ *
+ * 记录：
+ * - 每次请求的 prompt_tokens / reused / prompt_read / prompt_ms / hit_rate
+ * - 任务切换前后的缓存状态变化
+ * - 实际 TTFT / decode 速度
+ *
+ * 用法：node tests/acceptance/S5-kv-swap-experiment.mjs
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -62,7 +77,7 @@ async function step(label, messages) {
     prompt_tokens: r.usage?.prompt_tokens,
     completion_tokens: r.usage?.completion_tokens,
     total_tokens: r.usage?.total_tokens,
-    ttft: null,
+    ttft: null, // 非流式无 TTFT
     reused: lastReq?.reused,
     prompt_read: lastReq?.prompt_read,
     prompt_ms: lastReq?.prompt_ms,
@@ -76,9 +91,11 @@ async function step(label, messages) {
 console.log('S5: KV 交换实验（任务切换场景）');
 console.log('Model: ' + cfg.model);
 
+// 获取基线 metrics
 const baseMetrics = await getMetrics();
 console.log(`\n基线: conversation_cache slots=${baseMetrics.conversation_cache?.slots}, parked=${baseMetrics.conversation_cache?.parked}, bytes=${(baseMetrics.conversation_cache?.bytes/1024/1024).toFixed(1)}MiB, parks=${baseMetrics.conversation_cache?.parks}, restores=${baseMetrics.conversation_cache?.restores}`);
 
+// === 任务 A：多步工程任务 ===
 console.log('\n--- 任务 A: 多步工程分析 ---');
 const sysPrompt = 'You are a senior software engineer. Be concise and precise. When asked to analyze code, provide specific findings with file names and line numbers. When asked to write code, produce complete working code.';
 const tools = [
@@ -87,11 +104,13 @@ const tools = [
   { type: 'function', function: { name: 'list_directory', description: 'List files in a directory', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: [] } } },
 ];
 
+// A1: 初始请求（冷启动）
 await step('A1-冷启动', [
   { role: 'system', content: sysPrompt },
   { role: 'user', content: 'I am building a task scheduling system in Node.js. The project has these files: src/scheduler.js (main scheduler), src/queue.js (priority queue), src/task.js (task definition), src/event-bus.js (event system), src/validator.js (task validation). Please analyze the architecture and identify the main design patterns used.' },
 ], 200);
 
+// A2: 追加（同任务，前缀应被缓存）
 await step('A2-同任务追加', [
   { role: 'system', content: sysPrompt },
   { role: 'user', content: 'I am building a task scheduling system in Node.js. The project has these files: src/scheduler.js (main scheduler), src/queue.js (priority queue), src/task.js (task definition), src/event-bus.js (event system), src/validator.js (task validation). Please analyze the architecture and identify the main design patterns used.' },
@@ -99,6 +118,7 @@ await step('A2-同任务追加', [
   { role: 'user', content: 'Now identify potential bottlenecks in this design and suggest specific improvements.' },
 ], 200);
 
+// A3: 继续（同任务第三轮）
 await step('A3-同任务第三轮', [
   { role: 'system', content: sysPrompt },
   { role: 'user', content: 'I am building a task scheduling system in Node.js. The project has these files: src/scheduler.js (main scheduler), src/queue.js (priority queue), src/task.js (task definition), src/event-bus.js (event system), src/validator.js (task validation). Please analyze the architecture and identify the main design patterns used.' },
@@ -108,6 +128,7 @@ await step('A3-同任务第三轮', [
   { role: 'user', content: 'Write the improved scheduler.js that uses event-driven wake-up instead of polling.' },
 ], 200);
 
+// === 任务 B：完全不同的任务（触发 A 的 KV park）===
 console.log('\n--- 任务 B: 独立任务（触发 A 的 KV park）---');
 const sysPromptB = 'You are a data analyst. Be concise. Provide specific numbers and percentages.';
 await step('B1-独立任务', [
@@ -122,6 +143,7 @@ await step('B2-同任务B追加', [
   { role: 'user', content: 'If Q1 next year follows the same growth rate, what would be the projected revenue?' },
 ], 100);
 
+// === 返回任务 A（触发 A 的 KV restore）===
 console.log('\n--- 返回任务 A: 继续（触发 A 的 KV restore）---');
 await step('A4-返回A', [
   { role: 'system', content: sysPrompt },
@@ -134,6 +156,7 @@ await step('A4-返回A', [
   { role: 'user', content: 'Now add graceful shutdown support to this scheduler. When stop() is called, wait for the current task to finish before exiting.' },
 ], 150);
 
+// === 再次返回任务 B ===
 console.log('\n--- 再次返回任务 B ---');
 await step('B3-返回B', [
   { role: 'system', content: sysPromptB },
@@ -144,6 +167,7 @@ await step('B3-返回B', [
   { role: 'user', content: 'What factors could cause Q1 to underperform relative to this projection?' },
 ], 100);
 
+// === 最终 metrics ===
 const finalMetrics = await getMetrics();
 const cc = finalMetrics.conversation_cache;
 console.log('\n=== 最终 conversation_cache 状态 ===');
@@ -152,5 +176,6 @@ console.log(`parks: ${cc?.parks}, restores: ${cc?.restores}, evictions: ${cc?.ev
 console.log(`last_event: ${cc?.last_event}, last_tokens: ${cc?.last_tokens}`);
 console.log(`disk_on: ${cc?.disk_on}`);
 
+// 保存完整结果
 fs.writeFileSync(path.join(os.tmpdir(), 'nrf-accept-s5-kv-report.json'), JSON.stringify({ results, finalCache: cc, hardware: finalMetrics.hardware }, null, 2));
 console.log('\nReport: (系统临时目录) nrf-accept-s5-kv-report.json');

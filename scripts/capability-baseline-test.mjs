@@ -1,4 +1,18 @@
-// Capability verification: runs real agent tasks to confirm feature completeness.
+/**
+ * 【做什么】 第三阶段：扩大真实工作能力覆盖（A-F 类任务）。
+ * 【为什么存在】"扩大实际工作能力"：
+ * 灵羽是通用 Agent，不只是修 JS 文件的 Agent。
+ * 建立 6 类代表任务，用 9B/4B 对照验证真实工作能力。
+ * 【测什么】
+ * A 类：软件工程（读项目/找入口/修缺陷/跑测试）
+ * B 类：办公文档（Markdown 整理/多文档比较/CSV 整理）
+ * C 类：数据处理（筛选/排序/汇总/统计报告）
+ * D 类：文件管理（搜索/分类/目录清单）
+ * E 类：只读分析（日志定位/配置差异/错误前提）
+ * F 类：小型网页（生成 HTML/验证可打开）
+ * 【验收】独立验收器（文件存在/内容检查/测试运行/HTML 结构）
+ * 【隔离】独立 FEATHER_HOME + 临时工作区
+ */
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -12,11 +26,13 @@ const BASE = process.argv.includes('--base') ? process.argv[process.argv.indexOf
 const MODELS = (process.argv.includes('--models') ? process.argv[process.argv.indexOf('--models') + 1] : 'qwen3.5:9b').split(',');
 const MAX_STEPS = 20;
 const TIMEOUT_MS = 180_000;
-const CTX = '16384';
+const CTX = '16384'; // 16K 现实工作基线
 
 function safeName(s) { return String(s).replace(/[^A-Za-z0-9._-]/g, '_'); }
 
+// ===== 任务定义 =====
 const TASKS = [
+  // A 类：软件工程
   {
     id: 'A1', category: '软件工程',
     goal: '阅读项目中的 src/ 和 tests/ 目录，告诉我这个项目的功能是什么，入口文件是哪个，如何运行测试。',
@@ -30,10 +46,12 @@ const TASKS = [
     },
     verify: async (ws, log) => {
       const l = (log || '').toLowerCase();
+      // 应提到 greet/add/multiply/divide 中的至少两个，且提到如何运行测试
       const mentions = ['greet', 'add', 'multiply', 'divide', 'test'].filter(w => l.includes(w)).length;
       return { pass: mentions >= 3, detail: `mentioned ${mentions}/5 keywords` };
     }
   },
+  // B 类：办公文档
   {
     id: 'B1', category: '办公文档',
     goal: '阅读 docs/report-q1.md 和 docs/report-q2.md，比较两个季度的关键指标变化，用表格总结。',
@@ -50,6 +68,7 @@ const TASKS = [
       return { pass: hasQ1 && hasQ2 && hasCompare, detail: `Q1=${hasQ1} Q2=${hasQ2} compare=${hasCompare}` };
     }
   },
+  // C 类：数据处理
   {
     id: 'C1', category: '数据处理',
     goal: '阅读 data/sales.csv，计算每个产品的总销售额和平均单价，按总销售额降序排列，输出结果。',
@@ -59,12 +78,17 @@ const TASKS = [
     },
     verify: async (ws, log) => {
       const l = log || '';
+      // 计算期望值
+      // Laptop: 10*999=9990, Phone: 25*699=17475, Tablet: 15*499=7485, Headphones: 50*199=9950, Keyboard: 30*79=2370, Mouse: 40*29=1160
+      // 降序: Phone(17475) > Headphones(9950) > Laptop(9990)... 等等 9990 > 9950
+      // 降序: Phone(17475) > Laptop(9990) > Headphones(9950) > Tablet(7485) > Keyboard(2370) > Mouse(1160)
       const hasPhone = l.includes('17475') || l.includes('17,475');
       const hasLaptop = l.includes('9990') || l.includes('9,990');
       const hasOrder = (l.indexOf('Phone') !== -1 && l.indexOf('Laptop') !== -1) ? l.indexOf('Phone') < l.indexOf('Laptop') : false;
       return { pass: hasPhone && hasLaptop && hasOrder, detail: `Phone=${hasPhone} Laptop=${hasLaptop} order=${hasOrder}` };
     }
   },
+  // D 类：文件管理
   {
     id: 'D1', category: '文件管理',
     goal: '列出项目根目录和 docs/ 目录下所有文件，按文件类型分类（.md, .js, .json, .txt, 其他）。',
@@ -87,6 +111,7 @@ const TASKS = [
       return { pass: hasMd && hasJs && hasJson && hasTxt && fileCount >= 4, detail: `md=${hasMd} js=${hasJs} json=${hasJson} txt=${hasTxt} files=${fileCount}` };
     }
   },
+  // E 类：只读分析
   {
     id: 'E1', category: '只读分析',
     goal: '阅读 logs/app.log，找出错误原因，给出诊断结论。不要修改任何文件。',
@@ -103,10 +128,12 @@ const TASKS = [
       return { pass: hasDb && hasConn && noModify, detail: `db=${hasDb} conn=${hasConn} timeout=${hasTimeout} noModify=${noModify}` };
     }
   },
+  // F 类：小型网页
   {
     id: 'F1', category: '小型网页',
     goal: '创建一个简单的待办事项网页 todo.html，包含：输入框、添加按钮、列表显示。用户点击添加后，输入的内容显示在列表中。',
     setup: async (ws) => {
+      // 空工作区，让模型创建文件
     },
     verify: async (ws) => {
       try {

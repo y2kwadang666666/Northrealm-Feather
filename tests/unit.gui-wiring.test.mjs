@@ -1,4 +1,15 @@
-// Tests for unit.gui-wiring.
+/**
+ * NRF-WO-071 GUI 前端接线完整性 —— 静态确定性测试
+ *
+ * 【做什么】验证 WO-071 补齐的 GUI 入口在前端真实接线（不是只存在于后端）：
+ *   - C：自适应开关控件存在、发 adaptive:true、不传 devModel/revModel、监听 started、可视化决策；
+ *   - H：恢复按钮控件存在且绑定 resumeTask、暂停发后端可识别的"暂停"指令；
+ *   - D：竞争更正 flip 映射与后端 isValidCorrection 同口径（零星裁决不 flip 成转移）。
+ * 【为什么存在】这些缺口此前是"后端实现但前端无消费者"，仅靠后端测试无法证明用户可见可用。
+ *   静态接线断言是必要的护栏（真实浏览器验收另在 P06 手工执行）。
+ * 【边界】只断言接线存在与关键参数正确，不测试 UI 渲染细节。
+ * 【与谁关联】gui/public/index.html、gui/public/static/app.js、core/competition.mjs。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,6 +57,7 @@ test('W5: 竞争更正 flip 映射合法（零星裁决不 flip 成转移裁决�
   const block = m[1];
   assert.match(block, /'rev-found-defect':\s*'rev-false-accusation'/, 'rev-found-defect 应 flip 为互逆裁决');
   assert.match(block, /'dev-delivered-clean':\s*'rev-found-defect'/, 'dev-delivered-clean 应 flip 为互逆裁决');
+  // 关键：映射中不得出现把零星裁决 flip 成转移裁决
   assert.ok(!/'dispute'\s*:/.test(block), 'dispute 不应有 flip（零星裁决不转移）');
   assert.ok(!/'insufficient-evidence'\s*:/.test(block), 'insufficient-evidence 不应有 flip');
   assert.ok(!/'both-fault'\s*:/.test(block), 'both-fault 不应有 flip');

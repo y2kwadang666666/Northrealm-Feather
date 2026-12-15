@@ -1,4 +1,12 @@
-// Tests for unit.attachment.
+/**
+ * 【做什么】附件闭环与安全回归测试（NRF-WO-010-B）
+ * 1. read_attachment 工具：正常读取 / 跨会话隔离 / 不存在 / 路径穿越 / 分块
+ * 2. registry outcome 透传：handler 返回 FAILED 时 registry 不再强制 COMPLETED
+ * 3. 图片 magic bytes：detectImageMagic 函数
+ * 4. 重复去重逻辑（同 hash 不重复存储）
+ * 【为什么存在】上一轮附件功能 117/117 测试中无附件专项测试，本轮补齐 A01-A16 行为级测试。
+ * 【与谁关联】tools/fs.mjs (readAttachment)、tools/registry.mjs (execute outcome 透传)、gui/server.mjs (detectImageMagic)
+ */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +18,7 @@ import { createToolRegistry } from '../tools/registry.mjs';
 import { registerFsTools } from '../tools/fs.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
+// ── 测试辅助：搭建临时会话环境 ─────────────────────────────────────────
 function setupTestSession(dataDir, sessionId, attachments) {
   const sessDir = path.join(dataDir, 'sessions', sessionId);
   fs.mkdirSync(path.join(sessDir, 'attachments'), { recursive: true });
@@ -38,6 +47,9 @@ function makeRegistry(dataDir) {
   return registry;
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// A04: 附件与消息持久关联 — read_attachment 正常读取
+// ═══════════════════════════════════════════════════════════════════════
 test('A04 read_attachment: 正常读取附件内容', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a04-'));
   const sessId = 'sess-a04';
@@ -55,6 +67,9 @@ test('A04 read_attachment: 正常读取附件内容', async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// A14: 附件跨会话访问拒绝
+// ═══════════════════════════════════════════════════════════════════════
 test('A14 read_attachment: 跨会话读取被拒绝（session 不存在）', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a14-'));
   const sessId = 'sess-a14';
@@ -62,6 +77,7 @@ test('A14 read_attachment: 跨会话读取被拒绝（session 不存在）', asy
     { id: 'att-x', filename: 'x.txt', mime: 'text/plain', hash: 'hx', storedName: 'att-x_x.txt', content: 'secret' },
   ]);
   const registry = makeRegistry(dataDir);
+  // 用不存在的 session 读取
   const r = await registry.execute(
     { id: 'c1', name: 'read_attachment', arguments: { attachment_id: 'att-x', session_id: 'nonexistent' }, complete: true },
     { signal: undefined },
@@ -73,6 +89,7 @@ test('A14 read_attachment: 跨会话读取被拒绝（session 不存在）', asy
 
 test('A14 read_attachment: 跨会话读取被拒绝（同 ID 不同 session）', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a14b-'));
+  // 两个会话各有自己的附件
   setupTestSession(dataDir, 'sess-1', [
     { id: 'shared-id', filename: 's1.txt', mime: 'text/plain', hash: 'h1', storedName: 'sh_s1.txt', content: 'session1 data' },
   ]);
@@ -80,6 +97,7 @@ test('A14 read_attachment: 跨会话读取被拒绝（同 ID 不同 session）',
     { id: 'shared-id', filename: 's2.txt', mime: 'text/plain', hash: 'h2', storedName: 'sh_s2.txt', content: 'session2 data' },
   ]);
   const registry = makeRegistry(dataDir);
+  // sess-2 的 shared-id 应该返回 sess-2 的内容，不是 sess-1 的
   const r = await registry.execute(
     { id: 'c1', name: 'read_attachment', arguments: { attachment_id: 'shared-id', session_id: 'sess-2' }, complete: true },
     { signal: undefined },
@@ -90,6 +108,9 @@ test('A14 read_attachment: 跨会话读取被拒绝（同 ID 不同 session）',
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// A15: 路径穿越及恶意 ID
+// ═══════════════════════════════════════════════════════════════════════
 test('A15 read_attachment: 路径穿越 session_id 被拒绝', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a15-'));
   setupTestSession(dataDir, 'sess-a15', [
@@ -118,6 +139,9 @@ test('A15 read_attachment: 不存在的附件 ID 返回 FAILED', async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// A08: 大文件按需读取（分块）
+// ═══════════════════════════════════════════════════════════════════════
 test('A08 read_attachment: 分块读取（offset/limit）', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a08-'));
   const bigContent = 'A'.repeat(20000);
@@ -135,12 +159,16 @@ test('A08 read_attachment: 分块读取（offset/limit）', async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// Registry outcome 透传（核心修复验证）
+// ═══════════════════════════════════════════════════════════════════════
 test('registry: handler 返回 FAILED 时不再强制 COMPLETED', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-registry-'));
   setupTestSession(dataDir, 'sess-reg', [
     { id: 'att-r', filename: 'r.txt', mime: 'text/plain', hash: 'hr', storedName: 'att-r.txt', content: 'data' },
   ]);
   const registry = makeRegistry(dataDir);
+  // 不存在的 session → handler 返回 FAILED
   const r = await registry.execute(
     { id: 'c1', name: 'read_attachment', arguments: { attachment_id: 'att-r', session_id: 'ghost' }, complete: true },
     { signal: undefined },
@@ -150,6 +178,9 @@ test('registry: handler 返回 FAILED 时不再强制 COMPLETED', async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// 图片 magic bytes 验证（从 server.mjs 提取逻辑）
+// ═══════════════════════════════════════════════════════════════════════
 function detectImageMagic(buf) {
   if (!buf || buf.length < 4) return null;
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return { mime: 'image/png' };
@@ -190,6 +221,9 @@ test('A15 图片 magic bytes: 空 buffer 返回 null', () => {
   assert.equal(detectImageMagic(null), null);
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// A02: 多附件属于同一会话
+// ═══════════════════════════════════════════════════════════════════════
 test('A02 多附件同会话：两个附件在同一 session 的 events.jsonl 中', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-a02-'));
   setupTestSession(dataDir, 'sess-a02', [

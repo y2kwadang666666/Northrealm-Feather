@@ -1,4 +1,12 @@
-// Tests for L3-foreign-project.
+/**
+ * L3：陌生项目开发能力（真实模型）
+ * 项目 A：日志分析器（~600行，CLI + 数据处理 + 模块关联）
+ * 任务：
+ *   L3-01 项目理解（回答项目结构/功能/模块关系）
+ *   L3-02 真实功能开发（新增 CSV 导出 + 时间范围过滤，跨多模块）
+ *   L3-03 缺陷修复（日期解析边界 bug）
+ * 用法：node tests/acceptance/L3-foreign-project.mjs [contextWindow]
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -18,6 +26,7 @@ const WORKSPACE = path.join(os.tmpdir(), 'nrf-accept-l3-workspace');
 const DATA_DIR = path.join(os.tmpdir(), 'nrf-accept-l3-data');
 const REPORT = path.join(os.tmpdir(), 'nrf-accept-l3-report.json');
 
+// ── 清理 ──
 fs.rmSync(WORKSPACE, { recursive: true, force: true });
 fs.rmSync(DATA_DIR, { recursive: true, force: true });
 fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
@@ -29,6 +38,21 @@ fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'data'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// ═══════════════════════════════════════════════════════════
+//  预置项目：LogPulse — 日志分析 CLI 工具
+//  结构：
+//    src/index.js          — CLI 入口
+//    src/parsers/json.js   — JSON 行日志解析
+//    src/parsers/csv.js    — CSV 行日志解析
+//    src/analyzers/stats.js — 统计聚合（按级别/时间/模块）
+//    src/analyzers/timeline.js — 时间线构建
+//    src/exporters/json.js — JSON 导出
+//    src/exporters/text.js — 纯文本报告导出
+//    src/utils/date.js     — 日期工具
+//    src/utils/format.js   — 格式化工具
+//    test/test.js          — 测试
+//    data/sample.json      — 示例日志数据
+// ═══════════════════════════════════════════════════════════
 
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   name: 'logpulse', version: '1.2.0', type: 'module',
@@ -37,29 +61,53 @@ fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   scripts: { test: 'node test/test.js' },
 }, null, 2));
 
+// ── src/utils/date.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/date.js'), `
+/**
+ * Date utility functions for LogPulse.
+ */
 
+/**
+ * Parse a timestamp string to a Date object.
+ * Supports ISO 8601 and common log formats.
+ * @param {string} str
+ * @returns {Date|null}
+ */
 export function parseTimestamp(str) {
   if (!str) return null;
+  // ISO 8601: 2024-01-15T10:30:00Z
   if (/^\\d{4}-\\d{2}-\\d{2}T/.test(str)) {
     return new Date(str);
   }
+  // Common log: 2024-01-15 10:30:00
   if (/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}/.test(str)) {
+    // BUG: assumes UTC but uses local time constructor
     const [datePart, timePart] = str.split(' ');
     const [y, mo, d] = datePart.split('-').map(Number);
     const [h, mi, s] = timePart.split(':').map(Number);
     return new Date(Date.UTC(y, mo - 1, d, h, mi, s));
   }
+  // Epoch milliseconds
   if (/^\\d+$/.test(str)) {
     return new Date(Number(str));
   }
   return null;
 }
 
+/**
+ * Format a Date to ISO 8601 string.
+ * @param {Date} d
+ * @returns {string}
+ */
 export function formatISO(d) {
   return d.toISOString();
 }
 
+/**
+ * Format a Date as YYYY-MM-DD HH:mm:ss
+ * @param {Date} d
+ * @returns {string}
+ */
 export function formatHuman(d) {
   const y = d.getUTCFullYear();
   const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -70,6 +118,13 @@ export function formatHuman(d) {
   return y + '-' + mo + '-' + day + ' ' + h + ':' + mi + ':' + s;
 }
 
+/**
+ * Check if a date falls within [start, end].
+ * @param {Date} date
+ * @param {Date|null} start
+ * @param {Date|null} end
+ * @returns {boolean}
+ */
 export function isInRange(date, start, end) {
   if (!date) return false;
   if (start && date < start) return false;
@@ -78,17 +133,38 @@ export function isInRange(date, start, end) {
 }
 `);
 
+// ── src/utils/format.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/format.js'), `
+/**
+ * Formatting utilities for LogPulse.
+ */
 
+/**
+ * Truncate a string to maxLen, appending ellipsis if truncated.
+ * @param {string} str
+ * @param {number} maxLen
+ * @returns {string}
+ */
 export function truncate(str, maxLen) {
   if (str.length <= maxLen) return str;
   return str.slice(0, maxLen - 3) + '...';
 }
 
+/**
+ * Pad a number to fixed width with leading zeros.
+ * @param {number} n
+ * @param {number} width
+ * @returns {string}
+ */
 export function padNumber(n, width) {
   return String(n).padStart(width, '0');
 }
 
+/**
+ * Format a count with K/M suffixes.
+ * @param {number} n
+ * @returns {string}
+ */
 export function formatCount(n) {
   if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
   if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
@@ -96,9 +172,15 @@ export function formatCount(n) {
 }
 `);
 
+// ── src/parsers/json.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/parsers/json.js'), `
 import { parseTimestamp } from '../utils/date.js';
 
+/**
+ * Parse a single JSON log line into a normalized log entry.
+ * @param {string} line
+ * @returns {object|null}
+ */
 export function parseJsonLine(line) {
   let obj;
   try {
@@ -116,14 +198,26 @@ export function parseJsonLine(line) {
   };
 }
 
+/**
+ * Parse multiple JSON log lines.
+ * @param {string[]} lines
+ * @returns {object[]}
+ */
 export function parseJsonLines(lines) {
   return lines.map(parseJsonLine).filter(Boolean);
 }
 `);
 
+// ── src/parsers/csv.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/parsers/csv.js'), `
 import { parseTimestamp } from '../utils/date.js';
 
+/**
+ * Parse a single CSV log line into a normalized log entry.
+ * Expected format: timestamp,level,module,message
+ * @param {string} line
+ * @returns {object|null}
+ */
 export function parseCsvLine(line) {
   const parts = line.split(',');
   if (parts.length < 4) return null;
@@ -137,13 +231,27 @@ export function parseCsvLine(line) {
   };
 }
 
+/**
+ * Parse multiple CSV log lines.
+ * @param {string[]} lines
+ * @returns {object[]}
+ */
 export function parseCsvLines(lines) {
   return lines.map(parseCsvLine).filter(Boolean);
 }
 `);
 
+// ── src/analyzers/stats.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/analyzers/stats.js'), `
+/**
+ * Statistical analysis for log entries.
+ */
 
+/**
+ * Aggregate log entries by level.
+ * @param {object[]} entries
+ * @returns {object} { level: count }
+ */
 export function byLevel(entries) {
   const counts = {};
   for (const e of entries) {
@@ -152,6 +260,11 @@ export function byLevel(entries) {
   return counts;
 }
 
+/**
+ * Aggregate log entries by module.
+ * @param {object[]} entries
+ * @returns {object} { module: count }
+ */
 export function byModule(entries) {
   const counts = {};
   for (const e of entries) {
@@ -160,6 +273,11 @@ export function byModule(entries) {
   return counts;
 }
 
+/**
+ * Aggregate log entries by hour.
+ * @param {object[]} entries
+ * @returns {object} { hour: count }
+ */
 export function byHour(entries) {
   const counts = {};
   for (const e of entries) {
@@ -170,6 +288,11 @@ export function byHour(entries) {
   return counts;
 }
 
+/**
+ * Compute summary statistics.
+ * @param {object[]} entries
+ * @returns {object}
+ */
 export function summarize(entries) {
   const total = entries.length;
   const levels = byLevel(entries);
@@ -188,10 +311,17 @@ export function summarize(entries) {
 }
 `);
 
+// ── src/analyzers/timeline.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/analyzers/timeline.js'), `
 import { formatHuman } from '../utils/date.js';
 import { truncate } from '../utils/format.js';
 
+/**
+ * Build a timeline of log events.
+ * @param {object[]} entries
+ * @param {object} opts { maxEvents: number }
+ * @returns {object[]}
+ */
 export function buildTimeline(entries, opts = {}) {
   const max = opts.maxEvents || 50;
   const sorted = entries
@@ -205,6 +335,12 @@ export function buildTimeline(entries, opts = {}) {
   }));
 }
 
+/**
+ * Find error clusters (consecutive errors within a time window).
+ * @param {object[]} entries
+ * @param {number} windowMs
+ * @returns {object[]}
+ */
 export function findErrorClusters(entries, windowMs = 60000) {
   const errors = entries
     .filter(e => e.level === 'error' && e.timestamp)
@@ -227,21 +363,45 @@ export function findErrorClusters(entries, windowMs = 60000) {
 }
 `);
 
+// ── src/exporters/json.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/exporters/json.js'), `
+/**
+ * JSON exporter for analysis results.
+ */
 
+/**
+ * Export analysis results as formatted JSON string.
+ * @param {object} data
+ * @returns {string}
+ */
 export function exportJSON(data) {
   return JSON.stringify(data, null, 2);
 }
 
+/**
+ * Export a list of log entries as JSON Lines.
+ * @param {object[]} entries
+ * @returns {string}
+ */
 export function exportJSONL(entries) {
   return entries.map(e => JSON.stringify(e)).join('\\n') + '\\n';
 }
 `);
 
+// ── src/exporters/text.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/exporters/text.js'), `
 import { formatCount } from '../utils/format.js';
 
+/**
+ * Plain text report exporter.
+ */
 
+/**
+ * Generate a human-readable text report.
+ * @param {object} summary
+ * @param {object[]} timeline
+ * @returns {string}
+ */
 export function exportTextReport(summary, timeline) {
   let report = '';
   report += '=== LogPulse Report ===\\n\\n';
@@ -269,6 +429,7 @@ export function exportTextReport(summary, timeline) {
 }
 `);
 
+// ── src/index.js (CLI entry) ──
 fs.writeFileSync(path.join(WORKSPACE, 'src/index.js'), `
 #!/usr/bin/env node
 import fs from 'node:fs';
@@ -295,6 +456,7 @@ function main() {
   const content = fs.readFileSync(file, 'utf8');
   const lines = content.split('\\n').filter(l => l.trim());
 
+  // Auto-detect format: JSON or CSV
   const firstLine = lines[0] || '';
   const isJson = firstLine.trim().startsWith('{');
   const entries = isJson ? parseJsonLines(lines) : parseCsvLines(lines);
@@ -312,6 +474,7 @@ function main() {
 main();
 `);
 
+// ── test/test.js ──
 fs.writeFileSync(path.join(WORKSPACE, 'test/test.js'), `
 import assert from 'node:assert';
 import fs from 'node:fs';
@@ -325,6 +488,7 @@ import { exportTextReport } from '../src/exporters/text.js';
 import { parseTimestamp, isInRange } from '../src/utils/date.js';
 import { truncate, formatCount } from '../src/utils/format.js';
 
+// ── Parser tests ──
 const jsonEntry = parseJsonLine('{"timestamp":"2024-01-15T10:30:00Z","level":"error","message":"disk full","module":"storage"}');
 assert.ok(jsonEntry, 'should parse JSON line');
 assert.strictEqual(jsonEntry.level, 'error');
@@ -336,6 +500,7 @@ assert.ok(csvEntry, 'should parse CSV line');
 assert.strictEqual(csvEntry.level, 'warn');
 assert.strictEqual(csvEntry.message, 'timeout');
 
+// ── Stats tests ──
 const entries = [
   { timestamp: new Date('2024-01-15T10:00:00Z'), level: 'info', module: 'api', message: 'started' },
   { timestamp: new Date('2024-01-15T10:01:00Z'), level: 'error', module: 'db', message: 'conn failed' },
@@ -352,10 +517,12 @@ const byMod = byModule(entries);
 assert.strictEqual(byMod.db, 2);
 assert.strictEqual(byMod.api, 2);
 
+// ── Timeline tests ──
 const timeline = buildTimeline(entries, { maxEvents: 2 });
 assert.strictEqual(timeline.length, 2);
 assert.ok(timeline[0].time.includes('2024-01-15'));
 
+// ── Exporter tests ──
 const json = exportJSON({ total: 4 });
 assert.ok(json.includes('"total"'));
 
@@ -363,16 +530,19 @@ const text = exportTextReport(sum, timeline);
 assert.ok(text.includes('Total events'));
 assert.ok(text.includes('LogPulse'));
 
+// ── Date tests ──
 const iso = parseTimestamp('2024-01-15T10:30:00Z');
 assert.ok(iso instanceof Date);
 assert.strictEqual(iso.getUTCHours(), 10);
 
+// ── Format tests ──
 assert.strictEqual(truncate('hello world', 5), 'he...');
 assert.strictEqual(formatCount(1500), '1.5K');
 
 console.log('All tests passed');
 `);
 
+// ── data/sample.json ──
 fs.writeFileSync(path.join(WORKSPACE, 'data/sample.json'), [
   '{"timestamp":"2024-01-15T08:00:00Z","level":"info","message":"Server started","module":"server"}',
   '{"timestamp":"2024-01-15T08:00:01Z","level":"info","message":"DB connected","module":"database"}',
@@ -384,6 +554,7 @@ fs.writeFileSync(path.join(WORKSPACE, 'data/sample.json'), [
   '{"timestamp":"2024-01-15T10:00:00Z","level":"warn","message":"High memory usage","module":"monitor"}',
 ].join('\n'));
 
+// ── 模型配置 ──
 const cfg = resolveModelConfig({});
 console.log(`[L3] model=${cfg.model} ctxWindow=${ctxWindow}`);
 
@@ -394,6 +565,9 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
+// ═══════════════════════════════════════════════════════════
+//  L3-01：项目理解
+// ═══════════════════════════════════════════════════════════
 console.log('\n=== L3-01: Project Understanding ===');
 const s1 = store.create({
   workspace: WORKSPACE,
@@ -411,6 +585,9 @@ const task1 = await runTask({
 const t1 = (Date.now() - t0) / 1000;
 console.log(`L3-01: ${task1.state} ${t1.toFixed(1)}s steps=${task1.stepIndex}`);
 
+// ═══════════════════════════════════════════════════════════
+//  L3-02：真实功能开发（CSV 导出 + 时间范围过滤）
+// ═══════════════════════════════════════════════════════════
 console.log('\n=== L3-02: Feature Development ===');
 const s2 = store.create({
   workspace: WORKSPACE,
@@ -441,6 +618,9 @@ const task2 = await runTask({
 const t2 = (Date.now() - t2start) / 1000;
 console.log(`L3-02: ${task2.state} ${t2.toFixed(1)}s steps=${task2.stepIndex}`);
 
+// ═══════════════════════════════════════════════════════════
+//  L3-03：缺陷修复
+// ═══════════════════════════════════════════════════════════
 console.log('\n=== L3-03: Bug Fix ===');
 const s3 = store.create({
   workspace: WORKSPACE,
@@ -460,9 +640,11 @@ const task3 = await runTask({
 const t3 = (Date.now() - t3start) / 1000;
 console.log(`L3-03: ${task3.state} ${t3.toFixed(1)}s steps=${task3.stepIndex}`);
 
+// ── 独立验收 ──
 const errs = [];
 const ok = async (label, fn) => { try { await fn(); } catch (e) { errs.push(`${label}: ${e.message}`); } };
 
+// L3-02 验收：CSV 导出
 await ok('csv-exporter-exists', () => {
   assert.ok(fs.existsSync(path.join(WORKSPACE, 'src/exporters/csv.js')), 'csv.js should exist');
 });
@@ -479,6 +661,7 @@ await ok('csv-exporter-works', async () => {
   assert.ok(csv.includes('2024-01-15 10:00:00'), 'CSV should have timeline entry');
 });
 
+// L3-02 验收：summarize 带时间范围
 await ok('summarize-range', async () => {
   const statsMod = await import(pathToFileURL(path.join(WORKSPACE, 'src/analyzers/stats.js')).href);
   const entries = [
@@ -492,6 +675,7 @@ await ok('summarize-range', async () => {
   assert.strictEqual(filtered.total, 1, 'only 1 entry in range');
 });
 
+// L3-03 验收：日期解析修复
 await ok('date-fix', async () => {
   const dateMod = await import(pathToFileURL(path.join(WORKSPACE, 'src/utils/date.js')).href);
   const d = dateMod.parseTimestamp('2024-03-15 10:30:00');
@@ -500,6 +684,7 @@ await ok('date-fix', async () => {
   assert.strictEqual(d.getUTCDate(), 15);
 });
 
+// 原有测试仍通过
 await ok('original-tests', () => {
   const out = execSync('node test/test.js', { cwd: WORKSPACE, encoding: 'utf8' });
   assert.ok(out.includes('All tests passed'), 'tests should pass');

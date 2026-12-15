@@ -1,4 +1,19 @@
-// Script: long-session-real-test.
+/**
+ * /修复版长会话真实模型验证（同 session 递增任务）
+ *
+ * 验证长会话上下文治理（activeTaskId 修复）在真实 Ollama 下生效：
+ * 同一 Agent 进程 + 同一 session，连续执行 N 个**内容真实不同**的任务
+ * （创建不同文件/不同计算/不同统计），验证：
+ * 1. 不再出现 L02 的 253 次 CONTEXT_OVERFLOW（旧任务 user 可换出）
+ * 2. 任务持续成功（业务成功率）
+ * 3. RSS 增长受控
+ * 4. 无失控循环/悬挂
+ *
+ * 【与原始 L02 区别】任务内容有真实变化（f1..fN 不同文件/不同值），
+ * 避免原 L02 重复相同模板导致的 no_progress（L02-R1）。
+ *
+ * 使用：node scripts/long-session-real-test.mjs --model qwen3.5:9b --tasks 30
+ */
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,6 +43,7 @@ const session = store.create({ workspace: tmpWs, model: { baseURL: BASE, model: 
 session.artifactDir = store.artifactDirOf(session.id);
 const CFG = { maxSteps: 15, temperature: 0, maxOutputTokens: 4096, contextWindow: 16384, timeoutMs: 120000, workspace: createWorkspaceGuard(tmpWs), model: { baseURL: BASE, model: MODEL } };
 
+// 递增任务：每个任务创建/计算不同的东西（真实变化，非重复模板）
 function taskGoal(i) {
   const n = i + 1;
   if (i % 3 === 0) return `创建 file_${n}.js，导出 function double(x) 返回 x*2，并计算 double(${n}) 的值写入 file_${n}.result（只写数字）。`;

@@ -1,4 +1,14 @@
-// Tests for gui-adaptive-single.
+/**
+ * 【做什么】NRF-WO-075 P01：GUI 自适应 single 模式真正只调用一个模型的集成测试。
+ * 【为什么存在】WO-075 独立审计发现 GUI /api/dual-agent 无论 adaptive 决策 single/dual
+ * 都无条件 runDualAgent（Developer + Reviewer 两个模型），与 CLI 的 useDualAgent 分流不一致：
+ * 简单任务被无意义地启动审核、SSE 显示"单 Agent"却实际双模型调用。修复后本测试锁定：
+ * single 模式只有执行者端点收到推理请求，Reviewer 端点零请求，SSE done.mode==='single'。
+ * 【如何验证】启动真实 GUI server + 两个独立 mock 端点（各自记录 /chat/completions 请求），
+ * POST /api/dual-agent {adaptive:true, difficulty:'easy'}，读 SSE 事件流断言。
+ * 【与谁关联】gui/server.mjs(/api/dual-agent single 分支)、core/adaptive.mjs(mode)、
+ *   cli/main.mjs(useDualAgent 契约)、core/task.mjs(runDualAgent)。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,6 +31,7 @@ function mockEndpoint(modelId) {
         res.end(JSON.stringify({ data: [{ id: modelId, object: 'model' }] }));
         return;
       }
+      // 推理请求计数
       seen.push({ url: req.url, body: body.slice(0, 200) });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: `RENDER_BY_${modelId}` }, finish_reason: null }] })}\n\n`);
@@ -68,6 +79,7 @@ function parseSSE(raw) {
     const line = chunk.split('\n').find((l) => l.startsWith('data: '));
     if (!line) continue;
     try { out.push({ event: 'data', d: JSON.parse(line.slice(6)) }); } catch {}
+    // event 行单独解析：格式 "event: started\ndata: {...}"
     const evLine = chunk.split('\n').find((l) => l.startsWith('event: '));
     if (evLine) out[out.length - 1].event = evLine.slice(7).trim();
   }
@@ -82,6 +94,7 @@ test('S1: adaptive single 只有执行者端点收到推理请求，Reviewer 端
   const port = await freePort();
   const cfgFile = path.join(home, 'config', 'feather.json');
   fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+  // 两个模型：exec 与 rev 不同端点。自适应选本地最强的作执行者；简单任务 single 不进审核。
   fs.writeFileSync(cfgFile, JSON.stringify({ activeModel: 'exec', workspace: ws, maxSteps: 3, models: [
     { name: 'exec', baseURL: execMock.baseURL, modelId: 'exec-model', provider: 'openai' },
     { name: 'rev', baseURL: revMock.baseURL, modelId: 'rev-model', provider: 'openai' },
@@ -96,6 +109,7 @@ test('S1: adaptive single 只有执行者端点收到推理请求，Reviewer 端
   child.stderr.on('data', (c) => log += c);
   try {
     await waitPort(port);
+    // difficulty=easy 显式触发 single；goal 简单
     const r = await postSSE(port, '/api/dual-agent', { goal: '把问候语改成 Hello', adaptive: true, difficulty: 'easy' });
     assert.equal(r.status, 200, `HTTP=${r.status} log=${log.slice(-400)}`);
     const events = parseSSE(r.raw);
@@ -108,6 +122,9 @@ test('S1: adaptive single 只有执行者端点收到推理请求，Reviewer 端
     assert.equal(done.d.mode, 'single', `done.mode 应为 single，实际=${done.d.mode}`);
     assert.ok(finalEv, '应收到 final 事件');
     assert.equal(finalEv.d.revResult?.state, 'SKIPPED', 'single 模式不得有 Reviewer 审核结果');
+    // 核心断言：两个端点中恰好一个收到推理请求（single=只调一个模型），另一个零请求。
+    // 自适应"容易区→最小够用模型"可能选中任一模型作执行者，故不假定具体是哪个端点；
+    // 关键是"推理请求只落在一个端点 + 另一个端点零推理"——这正是 single 与 dual 的本质区别。
     const execInfer = execMock.seen.filter((s) => s.url.includes('completions') || s.url.includes('/chat'));
     const revInfer = revMock.seen.filter((s) => s.url.includes('completions') || s.url.includes('/chat'));
     const totalInfer = execInfer.length + revInfer.length;
@@ -116,6 +133,7 @@ test('S1: adaptive single 只有执行者端点收到推理请求，Reviewer 端
       (execInfer.length >= 1 && revInfer.length === 0) || (revInfer.length >= 1 && execInfer.length === 0),
       `single 模式推理请求应只落在一个端点：exec=${execInfer.length} rev=${revInfer.length}`,
     );
+    // 推理端点必须与决策的执行者一致（身份不串用）
     const executorName = started.d.adaptive.executorName;
     const inferOnExec = execInfer.length >= 1;
     assert.equal(inferOnExec, executorName === 'exec',

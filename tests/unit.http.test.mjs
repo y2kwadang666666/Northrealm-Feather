@@ -1,4 +1,9 @@
-// Tests for unit.http.
+/**
+ * 【做什么】HTTP 工具单测：验证 http_get 工具的参数校验、错误处理、
+ * 超时、大小截断、协议限制等边界行为。
+ * 【为什么存在】NRF-WO-037 第七阶段 7.4：HTTP 测试。
+ * 【与谁关联】tools/http.mjs
+ */
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -39,6 +44,7 @@ before(async () => {
         res.writeHead(200, { 'Content-Type': 'text/plain', 'X-Custom': 'test-header' });
         res.end();
       } else if (u === '/redirect-protocol') {
+        // 重定向到 file:// 协议（应被阻止）
         res.writeHead(302, { Location: 'file:///etc/passwd' });
         res.end();
       } else {
@@ -144,6 +150,8 @@ test('H12: missing url returns FAILED', async () => {
   assert.strictEqual(r.outcome, 'FAILED');
 });
 
+// --- NRF-WO-037-R1: 安全边界与补充测试 ---
+
 test('H13: cloud metadata address 169.254.169.254 is blocked', async () => {
   const r = await callTool({ url: 'http://169.254.169.254/latest/meta-data/', timeout_ms: 3000 });
   assert.strictEqual(r.outcome, 'FAILED');
@@ -151,6 +159,7 @@ test('H13: cloud metadata address 169.254.169.254 is blocked', async () => {
 });
 
 test('H14: redirect to non-http protocol is blocked', async () => {
+  // 创建重定向到 file:// 的端点
   const r = await callTool({ url: 'http://127.0.0.1:' + port + '/redirect-protocol' });
   assert.strictEqual(r.outcome, 'FAILED');
   assert.ok(r.content.includes('协议') || r.content.includes('protocol'));

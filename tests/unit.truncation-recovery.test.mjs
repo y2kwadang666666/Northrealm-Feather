@@ -1,4 +1,14 @@
-// Tests for unit.truncation-recovery.
+/**
+ * 输出截断与任务恢复反例（WO-057 P04）
+ *
+ * 【做什么】把"非正常结束"的每条路径固定成可复现反例：输出被 token 上限截断、
+ *   工具参数不完整、用户中断、模型服务异常终止。
+ * 【为什么】这些路径此前没有完整覆盖：实测 finishReason=length 的回答会被判 COMPLETED，
+ *   用户拿到的是半句话却显示"已完成"。断流、异常若处理不当也会静默变成成功。
+ * 【如何实现】全部走真实 runTask + 真实 ToolRegistry + 脚本化模型服务；
+ *   截断用 OpenAI 协议（可控制 finish_reason），不完整参数用 mock 的 raw 字段。
+ * 【与谁关联】core/loop.mjs（truncatedNudged、中断与异常分支）、tools/registry.mjs（参数校验）。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,6 +34,7 @@ function setup() {
   return { ws, guard, registry };
 }
 
+// 用 openai 协议：mock 才能控制 finish_reason（ollama NDJSON 分支固定 done_reason=stop）
 const model = (srv) => ({
   baseURL: srv.baseURL, model: 'm', contextWindow: 16384,
   maxOutputTokens: 32, provider: 'openai',
@@ -49,6 +60,7 @@ async function run(script, goal, { onEvent, signal } = {}) {
   return { task, events, ctx };
 }
 
+// ── 1. 输出截断 ──
 
 test('T01: finishReason=length 持续截断 → FAILED(length_truncated)，不交付半句', async () => {
   const { task, events } = await run([
@@ -58,6 +70,7 @@ test('T01: finishReason=length 持续截断 → FAILED(length_truncated)，不�
   ], '介绍一下这个项目');
   assert.equal(task.state, 'FAILED', '持续截断不得判完成');
   assert.equal(task.stopReason, 'length_truncated');
+  // 必须发出过截断纠偏
   assert.ok(events.some((e) => e.type === 'turn.nudge' && e.data.reason === 'output_truncated'),
     '首次截断必须触发 output_truncated 纠偏');
 });
@@ -87,9 +100,11 @@ test('T04: 正常结束（stop）仍判完成，不受截断逻辑影响', async
   assert.equal(task.result, '一个完整的回答。');
 });
 
+// ── 2. 工具参数不完整 ──
 
 test('T05: 工具参数是半截 JSON → 工具拒执行，施工任务不判完成', async () => {
   const { task, events, ctx } = await run([
+    // raw：故意给半截 JSON，模拟输出被截断在参数中途
     { toolCalls: [{ name: 'write_file', raw: '{"path":"src/app.js","content":"export co' }] },
     { text: 'implemented' }, { text: 'done' }, { text: 'done' },
   ], 'implement app.js');
@@ -97,10 +112,12 @@ test('T05: 工具参数是半截 JSON → 工具拒执行，施工任务不判�
   const toolResults = events.filter((e) => e.type === 'tool.result');
   assert.ok(toolResults.length >= 1, '工具应被调用一次（然后被拒绝）');
   assert.equal(toolResults[0].data.outcome, 'FAILED', '不完整参数必须被拒绝执行');
+  // 源码应保持原样
   assert.match(fs.readFileSync(path.join(ctx.ws, 'src', 'app.js'), 'utf8'), /NOT_IMPLEMENTED/,
     '被拒绝的写入不得改动源码');
 });
 
+// ── 3. 用户中断 ──
 
 test('T06: 用户中断 → CANCELLED，不被判完成也不判失败', async () => {
   const ac = new AbortController();
@@ -115,6 +132,7 @@ test('T06: 用户中断 → CANCELLED，不被判完成也不判失败', async (
   assert.equal(task.state, 'CANCELLED', '中断必须体现为 CANCELLED');
 });
 
+// ── 4. 模型服务异常终止 ──
 
 test('T07: 模型返回 500 → 不静默判完成（WAITING 或 FAILED）', async () => {
   const { task } = await run([{ fail500: true }], '介绍一下这个项目');

@@ -1,4 +1,9 @@
-// Tests for B04-continuous.
+/**
+ * B04：连续开发与需求变更（真实模型）
+ * 目标：连续执行多轮不同任务，模拟 60 分钟持续工作。
+ * 验证：任务切换、内存趋势、连接释放、事件日志增长、状态一致性。
+ * 用法：node tests/acceptance/B04-continuous.mjs [minutes]
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -30,6 +35,7 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
+// 任务序列（循环执行直到超时）
 const TASKS = [
   {
     name: 'T1-创建模块',

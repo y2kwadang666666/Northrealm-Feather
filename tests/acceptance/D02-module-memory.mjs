@@ -1,4 +1,19 @@
-// Tests for D02-module-memory.
+#!/usr/bin/env node
+/**
+ * D02：模块级项目记忆准确加载
+ *
+ * 验证三级项目记忆的"模块级"：
+ *   - 总体规范（INDEX.md 的 ## 项目要求）始终保留；
+ *   - A 任务 relevantModules=['auth'] → 实际请求含 auth 模块规范、不含 billing；
+ *   - B 任务 relevantModules=['billing'] → 实际请求含 billing、不含 auth；
+ *   - 模块文件修改后，后续任务反映最新内容（不缓存旧值）；
+ *   - 不相关模块不被无差别注入。
+ *
+ * 用隔离 mock 捕获服务（固定回复、非流式）捕获真实请求，纯请求级证据。
+ *
+ * 用法：node tests/acceptance/D02-module-memory.mjs
+ * 退出码：0=PASS，1=FAIL，2=BLOCKED
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -27,6 +42,7 @@ fs.rmSync(DATA, { recursive: true, force: true });
 fs.mkdirSync(WS, { recursive: true });
 fs.writeFileSync(path.join(WS, 'package.json'), JSON.stringify({ name: 'd02', type: 'module' }));
 
+// 项目记忆结构：INDEX.md（总体规范）+ modules/auth.md + modules/billing.md
 const projDir = path.join(WS, '.feather', 'project');
 fs.mkdirSync(path.join(projDir, 'modules'), { recursive: true });
 fs.writeFileSync(path.join(projDir, 'INDEX.md'),
@@ -79,6 +95,7 @@ const CAPS = { streaming: false };
 
 const results = {};
 
+// A 任务：访问 auth 模块
 requests.length = 0;
 const taskA = await runTask({
   session: store.create({ workspace: WS, model: modelCfg }),
@@ -89,6 +106,7 @@ const reqA = requests[requests.length - 1];
 results.aTask = { state: taskA.state, hasAuth: reqA.hasAuth, hasBilling: reqA.hasBilling, hasOverall: reqA.hasOverall };
 const aPass = taskA.state === 'COMPLETED' && reqA.hasAuth && reqA.hasOverall && !reqA.hasBilling;
 
+// B 任务：访问 billing 模块
 requests.length = 0;
 const taskB = await runTask({
   session: store.create({ workspace: WS, model: modelCfg }),
@@ -99,6 +117,7 @@ const reqB = requests[requests.length - 1];
 results.bTask = { state: taskB.state, hasAuth: reqB.hasAuth, hasBilling: reqB.hasBilling, hasOverall: reqB.hasOverall };
 const bPass = taskB.state === 'COMPLETED' && reqB.hasBilling && reqB.hasOverall && !reqB.hasAuth;
 
+// C：修改 auth 模块文件 → 新任务应反映最新内容（不缓存旧值）
 const AUTH_SPEC2 = 'AUTH-规范V2：登录必须使用 OAuth2 + 双因素认证，禁止明文密码';
 fs.writeFileSync(path.join(projDir, 'modules', 'auth.md'),
   `# 模块：auth\n\n## 目标\n登录模块。\n\n## 用户要求\n- ${AUTH_SPEC2}\n\n## 设计规范\n（OAuth2 + 2FA）\n`);

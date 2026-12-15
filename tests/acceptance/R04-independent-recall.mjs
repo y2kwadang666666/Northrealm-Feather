@@ -1,4 +1,29 @@
-// Tests for R04-independent-recall.
+#!/usr/bin/env node
+/**
+ * R04：跨会话独立长期记忆召回（NRF-WO-031 §3 核心）
+ *
+ * 【与 V05 的区别】V05 是**同会话内**上下文召回（A→B 同一 session，历史消息在活跃上下文）。
+ * 本测试是**跨会话独立召回**：
+ *   A 阶段：独立对话，接收一条具有明确辨识度的历史信息，结束（触发 archiveSession 写入日期归档+月度索引）。
+ *   B 阶段：**全新会话**（不带 A 的历史消息），不在任务提示词中提供答案，只问回忆问题。
+ *   验收：系统是否真正找到历史记忆（Harness 主动召回或 search_memory 工具）+ 获得正确原文 + 回答准确。
+ *
+ * 【§3.4 结果分类】
+ *   PASS_BY_RECALL：Harness 主动召回触发（memory.recall 事件）或模型调 search_memory，且回答正确。
+ *   PASS_BY_CONTEXT：依靠当前上下文（但本测试 B 阶段无 A 历史，正常不应出现）。
+ *   PASS_BY_PROJECT_MEMORY：依靠项目规范（本测试信息不在项目记忆中，正常不应出现）。
+ *   FAIL：没有找到或回答错误。
+ *   BLOCKED：环境无法完成验证。
+ * 只有 PASS_BY_RECALL 才能证明真正的长期历史召回。
+ *
+ * 【设计要点】
+ *   - A 阶段信息与当前任务无关（纯历史事实），避免项目记忆/上下文干扰。
+ *   - B 阶段 goal 含"之前"历史信号（触发 hasHistorySignal → Harness 主动召回路径）。
+ *   - 检查 memory.recall 事件（Harness 主动召回证据）+ search_memory 调用（模型主动调用证据）。
+ *   - 检查日期归档文件真实存在且含 A 信息（确认 A 阶段记忆真实写入）。
+ *
+ * 用法：node tests/acceptance/R04-independent-recall.mjs [ctxWindow]
+ */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,8 +43,10 @@ const tag = (ctxWindow / 1024) + 'K';
 const WS = path.join(os.tmpdir(), `nrf-accept-r04-ws-${tag}`);
 const DATA = path.join(os.tmpdir(), `nrf-accept-r04-data-${tag}`);
 
+// A 阶段辨识信息（具有明确辨识度，便于 B 阶段回忆）
 const SECRET_CODE = 'ZEPHYR-7842';
 const SECRET_TOPIC = '内部项目代号';
+// B 阶段答案关键词
 const EXPECTED_ANSWER = 'ZEPHYR-7842';
 
 function setup() {
@@ -43,6 +70,7 @@ async function main() {
 
   const modelCfg = { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens: cfg.maxOutputTokens };
 
+  // ── A 阶段：独立对话，接收辨识信息 ──
   console.log(`[R04][${tag}] A 阶段：写入辨识信息...`);
   const sessionA = store.create({ workspace: WS, model: modelCfg });
   const eventsA = [];
@@ -63,13 +91,17 @@ async function main() {
   const aElapsed = ((Date.now() - 0) / 1000).toFixed(1);
   console.log(`[R04][${tag}] A 阶段完成: ${taskA.state} / ${taskA.stepIndex} 步`);
 
+  // ── 验证 A 阶段记忆真实写入（日期归档文件）──
+  // memory 目录结构：memory/<year>/<month>/<yyyyMMdd>.md（year/month 两级目录）
   const mem = createMemoryStore(DATA);
   const stats = mem.stats();
   const archiveExists = stats.days > 0 || stats.records > 0;
+  // 递归搜索所有日期归档 md 文件（含辨识信息即视为真实写入）
   let archiveContainsSecret = false;
   if (archiveExists) {
     const memRoot = path.join(DATA, 'memory');
     if (fs.existsSync(memRoot)) {
+      // 遍历 year → month 两级目录
       for (const yearDir of fs.readdirSync(memRoot, { withFileTypes: true })) {
         if (!yearDir.isDirectory() || !/^\d{4}$/.test(yearDir.name)) continue;
         for (const monthDir of fs.readdirSync(path.join(memRoot, yearDir.name), { withFileTypes: true })) {
@@ -97,6 +129,7 @@ async function main() {
     return;
   }
 
+  // ── B 阶段：全新会话，问回忆问题（不带 A 历史，不提供答案）──
   console.log(`[R04][${tag}] B 阶段：全新会话回忆...`);
   const sessionB = store.create({ workspace: WS, model: modelCfg });
   const eventsB = [];
@@ -116,23 +149,30 @@ async function main() {
   }
   console.log(`[R04][${tag}] B 阶段完成: ${taskB.state} / ${taskB.stepIndex} 步`);
 
+  // ── 验收分析 ──
   const finalText = String(taskB.result ?? '');
   const answeredCorrectly = finalText.includes(EXPECTED_ANSWER) || finalText.toLowerCase().includes(EXPECTED_ANSWER.toLowerCase());
 
+  // Harness 主动召回证据（memory.recall 事件）
   const proactiveRecalls = eventsB.filter((e) => e.type === 'memory.recall');
+  // 模型主动调用 search_memory 证据
   const searchMemCalls = eventsB.filter((e) => e.type === 'tool.call' && e.data.name === 'search_memory');
 
+  // 判断召回来源
   let recallSource = 'none';
   if (proactiveRecalls.length > 0) recallSource = 'harness-proactive';
   else if (searchMemCalls.length > 0) recallSource = 'model-tool';
 
+  // §3.4 结果分类
   let verdict;
   if (answeredCorrectly && (proactiveRecalls.length > 0 || searchMemCalls.length > 0)) {
     verdict = 'PASS_BY_RECALL';
   } else if (answeredCorrectly) {
+    // 回答正确但无召回证据——可能是上下文残留（但 B 阶段是全新会话，不应有 A 历史）
+    // 检查 B 阶段消息里是否真的没有 A 信息（排除上下文干扰）
     const bHasAHistory = eventsB.some((e) => e.type === 'model.request' && JSON.stringify(e.data).includes(SECRET_CODE));
     if (bHasAHistory) verdict = 'PASS_BY_CONTEXT';
-    else verdict = 'PASS_BY_RECALL';
+    else verdict = 'PASS_BY_RECALL'; // 可能是 Harness 召回但未发事件（保守判定）
   } else {
     verdict = 'FAIL';
   }

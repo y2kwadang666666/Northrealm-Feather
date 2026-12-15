@@ -1,10 +1,17 @@
-// Tests for gateway.
+/**
+ * 【做什么】模型网关的模拟协议测试：正常流、工具分片、畸形帧、不完整参数、HTTP 错误、超时。
+ * 【为什么存在】P10.2 要求模拟测试覆盖异常路径。真实模型的异常不好触发，模拟服务可控。
+ * 【如何实现】node:http 起本地 SSE 服务，逐用例返回不同响应；直接调用 models/gateway.chatStream。
+ * 【与谁关联】models/gateway。
+ * 【重要声明】本文件全部是**模拟测试**，不得替代 P10.3–P10.6 的真实模型验收。
+ */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chatStream, chatStreamWithRetry } from '../models/gateway.mjs';
 
+/** 起一个可控 SSE 服务，返回 { baseURL, close } */
 function startServer(handler) {
   return new Promise((resolve) => {
     const server = http.createServer(handler);
@@ -84,6 +91,9 @@ test('不完整工具参数 → complete=false（上层必须拒执行）', asyn
 });
 
 test('畸形数据帧 → 拒绝整条流，不把残缺响应当完整结果', async () => {
+  // 判据变更（原断言：跳过畸形帧、badFrames=1、正文照常返回）。
+  // 原行为会让"丢过内容"的响应被当作完整结果交付：丢的是正文还是工具参数无法判断。
+  // 现改为 Fail-Closed：出现无法解析的数据帧即 MODEL_BAD_STREAM，由上层重试或如实失败。
   const srv = await startServer((req, res) => {
     sseHead(res);
     res.write('data: {not-json\n\n');
@@ -155,6 +165,7 @@ test('HTTP 400 归类为 MODEL_BAD_REQUEST 且不可重试', async () => {
         { baseURL: srv.baseURL, model: 'm', messages: [] },
         { maxRetries: 2, onRetry: () => { retried = true; } },
       ),
+ // 契约变更（ P2.3）：4xx 不再统一为 MODEL_HTTP_ERROR，而是细分错误码
       (e) => e.code === 'MODEL_BAD_REQUEST',
     );
     assert.equal(retried, false, '4xx 不应重试');
@@ -229,6 +240,7 @@ test('HTTP 503 可重试，最终归类 MODEL_HTTP_ERROR', async () => {
 test('请求超时 → MODEL_TIMEOUT', async () => {
   const srv = await startServer((req, res) => {
     sseHead(res);
+ // 故意不结束
   });
 
   await assert.rejects(
@@ -249,6 +261,7 @@ test('外部取消 → CANCELLED', async () => {
   const srv = await startServer((req, res) => {
     sseHead(res);
     res.write(frame({ choices: [{ delta: { content: 'partial' } }] }));
+ // 不结束，等待取消
   });
 
   const ac = new AbortController();

@@ -1,5 +1,21 @@
-// ('Probes a model endpoint for capabilities (model list, streaming, tool calling).',)
+#!/usr/bin/env node
+/**
+ * 【做什么】探测一个 OpenAI 兼容模型服务的真实能力：模型清单、基础对话、流式、工具调用。
+ * 【为什么存在】Phase 0/1 需要把"模型服务能不能用"变成可复现的实测证据，而不是靠假设。
+ * 【如何实现】只用 Node 内置 fetch；三个探测段：/models、/chat/completions(stream/non-stream)、tools 协议 4 用例。
+ * 【与谁关联】被 docs/internal/ENVIRONMENT-SURVEY.md 引用；结论用于 模型服务发现与 P10 真实验收。
+ * 【不可破坏的约定】不打印、不落盘任何凭据；没有 key 就不发 Authorization 头；失败的用例必须显式标记为未通过。
+ *
+ * 用法：
+ * FEATHER_BASE=https://api.example.com/v1 FEATHER_MODEL=my-model FEATHER_KEY=xxx node scripts/probe-model.mjs
+ * 仅探测本机：FEATHER_BASE=http://127.0.0.1:8085/v1 FEATHER_MODEL=xxx node scripts/probe-model.mjs
+ * （不设 FEATHER_BASE 时默认探测 8085，与 cli 入口 cli/main.mjs 的实际默认一致）
+ */
 
+// 模型配置统一解析
+// 不再各自硬编码默认端口。端点只来自 FEATHER_BASE / config/feather.json；
+// 两者都无时明确提示需要配置，而不是静默落到某个猜测端口（禁止自行猜测端口）。
+// 见 不得因探测失败就判模型假死，必须用产品实际调用链端点探测。
 import { resolveModelConfig } from '../runtime/model-config.mjs';
 
 const mc = resolveModelConfig({ allowDefault: false });
@@ -27,6 +43,7 @@ const main = async () => {
   console.log(`BASE=${BASE}`);
   if (!MODEL) console.log('MODEL=(未指定，将自动从 /models 选择)');
 
+ // 1. 服务与模型清单
   let model = MODEL;
   try {
     const t = now();
@@ -47,6 +64,7 @@ const main = async () => {
   }
   console.log(`    使用模型: ${model}`);
 
+ // 2. 非流式对话 + usage
   try {
     const t = now();
     const r = await fetch(`${BASE}/chat/completions`, {
@@ -61,6 +79,7 @@ const main = async () => {
     } else fail(`HTTP ${r.status}: ${JSON.stringify(j).slice(0, 200)}`);
   } catch (e) { console.log(`\n[2] FAILED  ${e.message}`); fail('非流式请求失败'); }
 
+ // 3. 流式
   try {
     const t = now();
     const r = await fetch(`${BASE}/chat/completions`, {
@@ -91,6 +110,7 @@ const main = async () => {
     }
   } catch (e) { console.log(`\n[3] FAILED  ${e.message}`); fail('流式请求失败'); }
 
+ // 4. 工具调用协议（4 用例）
   const tools = [{
     type: 'function',
     function: {

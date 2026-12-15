@@ -1,4 +1,13 @@
-// Tests for P01-pause-resume-stop.
+/**
+ * P01：暂停/继续/停止真实执行验证（真实模型）
+ * 目标：验证 PAUSED 状态机的完整生命周期：
+ *   S1: 暂停 → 状态变为 PAUSED
+ *   S2: 继续 → 状态恢复 RUNNING 并完成
+ *   S3: 停止 → 状态变为 CANCELLED
+ *   S4: 防重复执行（暂停后继续不重复已完成步骤）
+ *   S5: 跨进程恢复（重新打开 store + resume）
+ * 用法：node tests/acceptance/P01-pause-resume-stop.mjs
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -32,6 +41,7 @@ function log(name, pass, detail) {
   console.log(`${pass ? '✓' : '✗'} ${name}: ${detail}`);
 }
 
+// 创建 store + registry 辅助函数
 function makeCtx() {
   const store = createSessionStore(DATA_DIR);
   const guard = createWorkspaceGuard(WORKSPACE);
@@ -42,6 +52,9 @@ function makeCtx() {
   return { store, guard, registry };
 }
 
+// ═══════════════════════════════════════════════════
+// S1: 暂停 → 状态变为 PAUSED
+// ═══════════════════════════════════════════════════
 console.log('\n--- S1: 暂停测试 ---');
 let s1TaskId = null;
 {
@@ -60,6 +73,10 @@ let s1TaskId = null;
     `state=${task.state}, steps=${task.stepIndex}, taskId=${task.id}`);
 }
 
+// ═══════════════════════════════════════════════════
+// S2: 继续（resume）→ 完成
+// 用 findTask(taskId) 查找 S1 暂停的任务
+// ═══════════════════════════════════════════════════
 console.log('\n--- S2: 继续测试 ---');
 {
   const { guard, registry } = makeCtx();
@@ -83,6 +100,9 @@ console.log('\n--- S2: 继续测试 ---');
   }
 }
 
+// ═══════════════════════════════════════════════════
+// S3: 停止 → CANCELLED（通过 AbortSignal）
+// ═══════════════════════════════════════════════════
 console.log('\n--- S3: 停止测试 ---');
 {
   const { store, guard, registry } = makeCtx();
@@ -90,6 +110,7 @@ console.log('\n--- S3: 停止测试 ---');
   const session = store.create({ workspace: WORKSPACE, model: { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens } });
 
   const ctrl = new AbortController();
+  // 延迟 500ms 后 abort，让任务启动但中途取消
   setTimeout(() => ctrl.abort(), 500);
 
   const task = await runTask({
@@ -102,10 +123,14 @@ console.log('\n--- S3: 停止测试 ---');
     `state=${task.state}`);
 }
 
+// ═══════════════════════════════════════════════════
+// S4: 防重复执行（两次独立运行，计数器正确递增）
+// ═══════════════════════════════════════════════════
 console.log('\n--- S4: 防重复执行 ---');
 {
   const { store, guard, registry } = makeCtx();
 
+  // 重置计数器
   fs.writeFileSync(path.join(WORKSPACE, 'counter.txt'), '10\n');
 
   const goal = '将 counter.txt 中的数字加 1。';
@@ -128,8 +153,12 @@ console.log('\n--- S4: 防重复执行 ---');
     `run1: ${counter1} → run2: ${counter2} (expect ${counter1 + 1})`);
 }
 
+// ═══════════════════════════════════════════════════
+// S5: 跨进程恢复
+// ═══════════════════════════════════════════════════
 console.log('\n--- S5: 跨进程恢复 ---');
 {
+  // 阶段1：创建并暂停
   const ctx1 = makeCtx();
   const goal = '将 counter.txt 中的数字加 1。';
   const session = ctx1.store.create({ workspace: WORKSPACE, model: { baseURL: cfg.baseURL, model: cfg.modelId, contextWindow: ctxWindow, maxOutputTokens } });
@@ -143,6 +172,7 @@ console.log('\n--- S5: 跨进程恢复 ---');
   const taskId = task.id;
   log('S5a-pause', task.state === TaskState.PAUSED, `state=${task.state}, taskId=${taskId}`);
 
+  // 阶段2：重新打开 store（模拟新进程），用 findTask 找到暂停任务，继续
   const ctx2 = makeCtx();
   const found = ctx2.store.findTask(taskId);
 
@@ -162,6 +192,9 @@ console.log('\n--- S5: 跨进程恢复 ---');
   }
 }
 
+// ═══════════════════════════════════════════════════
+// 汇总
+// ═══════════════════════════════════════════════════
 const elapsed = (performance.now() - t0) / 1000;
 const pass = results.filter(r => r.pass).length;
 const fail = results.filter(r => !r.pass).length;

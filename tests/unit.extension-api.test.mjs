@@ -1,4 +1,7 @@
-// Tests for unit.extension-api.
+/**
+ * NRF-WO-036 P1: 通用工具扩展接口 — 确定性单元测试
+ * 验证：加载/注册/执行/错误/冲突/边界 全部走现有 registry 链路。
+ */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -103,6 +106,7 @@ test('E10: 缺少必填字段 — 跳过并记录', async () => {
   const reg = createToolRegistry({ maxOutputChars: 8000, artifactDir: './test-artifacts' });
   const tmpDir = path.resolve('./tmp-ext-incomplete-test');
   fs.mkdirSync(tmpDir, { recursive: true });
+  // 缺少 handler
   fs.writeFileSync(path.join(tmpDir, 'no-handler.mjs'),
     'export default { name: "no_handler", description: "x", parameters: {type:"object",properties:{},required:[]} };');
   const result = await loadExtensions(tmpDir, reg, {});

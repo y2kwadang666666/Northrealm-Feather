@@ -1,4 +1,9 @@
-// Tests for C03-requirement-change.
+/**
+ * C03：长任务需求变更（真实模型，上下文压力测试）
+ * 目标：Agent 正在实现一个功能，中途需求变更，要求 Agent 调整方向。
+ * 上下文压力来源：已完成的实现 + 变更指令 + 需要理解原需求和新需求的差异。
+ * 用法：node tests/acceptance/C03-requirement-change.mjs [ctxWindow]
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -23,12 +28,19 @@ fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// ── 已有代码：一个简单的文本搜索工具 ──
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   name: 'textfind', version: '1.0.0', type: 'module',
   description: 'A text search utility',
 }, null, 2));
 
 fs.writeFileSync(path.join(WORKSPACE, 'src/search.js'), `
+/**
+ * Simple text search: find all occurrences of a pattern in a string.
+ * @param {string} text - The text to search in
+ * @param {string} pattern - The pattern to search for
+ * @returns {Array<{start: number, end: number}>} Array of match positions
+ */
 export function findMatches(text, pattern) {
   const results = [];
   let idx = 0;
@@ -41,10 +53,16 @@ export function findMatches(text, pattern) {
   return results;
 }
 
+/**
+ * Count occurrences of a pattern in a string.
+ */
 export function countMatches(text, pattern) {
   return findMatches(text, pattern).length;
 }
 
+/**
+ * Get context around a match.
+ */
 export function getContext(text, match, radius = 20) {
   const start = Math.max(0, match.start - radius);
   const end = Math.min(text.length, match.end + radius);
@@ -55,6 +73,12 @@ export function getContext(text, match, radius = 20) {
 fs.writeFileSync(path.join(WORKSPACE, 'src/report.js'), `
 import { findMatches, countMatches } from './search.js';
 
+/**
+ * Generate a search report as a plain text string.
+ * @param {string} text
+ * @param {string} pattern
+ * @returns {string} Plain text report
+ */
 export function generateReport(text, pattern) {
   const matches = findMatches(text, pattern);
   const count = matches.length;
@@ -71,6 +95,7 @@ export function generateReport(text, pattern) {
 fs.writeFileSync(path.join(WORKSPACE, 'test/search.test.js'), `
 import { findMatches, countMatches } from '../src/search.js';
 
+// Basic test
 const text = 'hello world hello';
 const matches = findMatches(text, 'hello');
 console.assert(matches.length === 2, 'Expected 2 matches');
@@ -93,6 +118,7 @@ console.assert(report.includes('Pattern: "cat"'), 'Should show pattern');
 console.log('report.test.js passed');
 `);
 
+// ── 执行 ──
 const cfg = resolveModelConfig({});
 const store = createSessionStore(DATA_DIR);
 const guard = createWorkspaceGuard(WORKSPACE);
@@ -101,6 +127,7 @@ registry.setDataDir(DATA_DIR);
 registerFsTools(registry, guard);
 registerTerminalTools(registry, guard);
 
+// 需求变更：从纯文本搜索升级为支持正则 + 高亮 + 导出
 const goal = `这个项目是一个文本搜索工具。需求变更：
 1. 将 findMatches 升级为支持正则表达式（pattern 可以是 RegExp 或 string）
 2. 新增 highlight(text, pattern) 函数，返回 HTML 字符串，匹配部分用 <mark> 标签包裹
@@ -131,6 +158,9 @@ const task = await runTask({
 const elapsed = (performance.now() - t0) / 1000;
 const metrics = events.find(e => e.type === 'task.metrics');
 
+// 独立验收：Node 原生断言（不 spawn 子进程，避免 Windows cmd.exe 启动超时）
+// 直接 import 模型修改后的源码文件，在内存中验证行为契约。
+// 保留原始模型执行结果（task.state/steps/requests/tokens），验证器只判文件真实修改+行为正确。
 import assert from 'node:assert';
 
 async function verifyC03() {
@@ -139,6 +169,7 @@ async function verifyC03() {
   const searchMod = await import(pathToFileURL(path.join(WORKSPACE, 'src', 'search.js')).href);
   const reportMod = await import(pathToFileURL(path.join(WORKSPACE, 'src', 'report.js')).href);
 
+  // ── 现有功能保持（findMatches / countMatches 不变）──
   await ok('existing-search', async () => {
     const text = 'hello world hello';
     const matches = searchMod.findMatches(text, 'hello');
@@ -148,6 +179,7 @@ async function verifyC03() {
     assert.strictEqual(searchMod.countMatches(text, 'hello'), 2, 'countMatches 应=2');
   });
 
+  // ── 新功能 1：正则支持 ──
   await ok('regex-support', async () => {
     const reResults = searchMod.findMatches('hello world', /wo\w+/);
     assert.strictEqual(reResults.length, 1, '正则应匹配 "world"');
@@ -155,12 +187,14 @@ async function verifyC03() {
     assert.strictEqual(strResults.length, 2, '字符串 pattern 仍应支持');
   });
 
+  // ── 新功能 2：highlight ──
   await ok('highlight', async () => {
     const html = searchMod.highlight('hello world', 'world');
     assert.ok(html.includes('<mark>world</mark>'), '应包裹 <mark>world</mark>');
     assert.ok(html.includes('hello'), '应保留周围文本');
   });
 
+  // ── 新功能 3：exportResults ──
   await ok('exportResults-json', async () => {
     const json = searchMod.exportResults('x y x', 'x', 'json');
     const parsed = JSON.parse(json);
@@ -171,6 +205,7 @@ async function verifyC03() {
     assert.ok(htmlOut.includes('<mark>'), 'HTML 应有 <mark> 标签');
   });
 
+  // ── 现有 report 功能保持 ──
   await ok('report-unchanged', async () => {
     const report = reportMod.generateReport('cat cat dog cat', 'cat');
     assert.ok(report.includes('Total matches: 3'), '应找到 3 个 cat');

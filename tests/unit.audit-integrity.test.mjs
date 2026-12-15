@@ -1,4 +1,17 @@
-// Tests for unit.audit-integrity.
+/**
+ * 审核与账本完整性守卫（WO-057 P05）
+ *
+ * 【做什么】守住两件"绝不能悄悄坏掉"的事：
+ *   1. runDualAgent 返回的 revDelta 恒为 null —— 正式积分只能由真实裁决事件改变，
+ *      Harness 不得在任务编排里顺手加减分。
+ *   2. 最强 AI 账本星星守恒 —— 每场比赛 dev+rev 恒等于 initialStars*2，
+ *      触底/触顶/重复/更正都不能增发或吞掉星星。
+ * 【为什么需要】P05 审计发现这两条约束此前只有注释、没有任何测试守卫。
+ *   注释不是约束，测试才是。
+ * 【如何实现】revDelta 用真实 runDualAgent 走 PASS / FINDINGS / 空报告 / 取消四条路径；
+ *   守恒直接用 competition API 做边界操作（转移、触底、重复、更正、损坏账本）。
+ * 【与谁关联】core/task.mjs（revDelta）、core/competition.mjs（assertConserved）。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,6 +60,7 @@ async function dual(tag, script, extra = {}) {
   }
 }
 
+// ── 1. revDelta 恒 null（四条路径）──
 
 test('A01: PASS 路径 revDelta 恒为 null', async () => {
   const r = await dual('a01', [
@@ -92,6 +106,7 @@ test('A04: 取消路径 revDelta 恒为 null', async () => {
   assert.equal(r.revDelta, null);
 });
 
+// ── 2. 星星守恒 ──
 
 function tmpData(tag) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), `p05-ledger-${tag}-`));
@@ -123,6 +138,7 @@ test('B02: 单次转移后总量不变（只转移，不增发）', () => {
 test('B03: 一方触底时按可转移量截断，总量仍守恒', () => {
   const dataDir = tmpData('b03');
   createCompetition({ dataDir, competitionId: 'c3' });
+  // 连续 1000 次让 dev 扣分 → dev 触底 0，rev 触顶 2000；再扣一次不变量必须仍成立
   for (let i = 0; i < 1000; i++) {
     applyVerdict({
       dataDir, competitionId: 'c3', kind: 'rev-found-defect',
@@ -134,6 +150,7 @@ test('B03: 一方触底时按可转移量截断，总量仍守恒', () => {
   assert.equal(comp.rev.stars, 2000, 'rev 应触顶为 initialStars*2');
   assert.equal(total(comp), 2000, '触底/触顶后总量仍守恒');
 
+  // 再扣一次：可转移量为 0，不得出现负数或增发
   const r = applyVerdict({
     dataDir, competitionId: 'c3', kind: 'rev-found-defect',
     verdictId: 'v-extra', reason: 'over-drain', source: 'user',
@@ -211,6 +228,7 @@ test('B07: 非零和规则（dispute / both-fault）不转移星星', () => {
   assert.equal(comp.rev.stars, 1000);
 });
 
+// ── 3. 整改证据表述 ──
 
 test('A05: 整改后联合报告只给客观事实，不替角色宣称"全部解决"', async () => {
   const r = await dual('a05', [
@@ -220,6 +238,7 @@ test('A05: 整改后联合报告只给客观事实，不替角色宣称"全部�
     { toolCalls: [{ name: 'write_file', arguments: { path: 'src/app.js', content: 'export const a = 2;\n' } }] },
     { text: 'DEV-REPORT: fixed F-01 by adding export' },
   ]);
+  // repair 必须是客观事实（指纹/是否变化），而不是"每条 finding 已解决"的布尔
   assert.ok(r.repair && typeof r.repair.changed === 'boolean',
     'repair 必须提供客观的"代码是否变化"，而不是宣称每条已解决');
   assert.equal(r.repair.changed, true, '本轮确实改了源码，changed 应为 true');

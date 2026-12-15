@@ -1,4 +1,17 @@
-// Tests for cli-identity.
+/**
+ * NRF-WO-071 CLI 模型身份与取消接线 —— 端到端测试
+ *
+ * 【做什么】用真实 CLI 子进程 + mock 模型服务验证两处 P0/P1 修复：
+ *   - K1（P01 修复）：显式 --model 命中配置条目时，Authorization 用该条目自身 apiKey，
+ *     而非全局 active 的 key（此前 adaptive=null 时 key 不覆盖 → 云端 key 发到错误端点 /
+ *     所选云端条目拿不到自己的 key）。
+ *   - K2（P02 修复）：--dual-agent 时 --abort-after-ms 取消钩子真实生效（此前该钩子注册在
+ *     dual 分支 return 之后，双 Agent 自动取消永远不触发）。
+ * 【为什么存在】WO-064 已修过 dual 路径的 apiKey（mkRoleCfg），但单 Agent 显式选模型路径
+ *   仍留有同类缺陷；--abort-after-ms 是双 Agent 取消的唯一自动验收钩子，失效则该路径无法验证。
+ * 【如何验证】模型为模拟（SSE 服务），但走真实 CLI 入口与真实 config 解析，验证的是身份/取消接线。
+ * 【与谁关联】cli/main.mjs（loadConfig/cmdRun/abort timer）、models/gateway.mjs（Bearer 头）。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,6 +25,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const frame = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
 const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `cli-ident-${tag}-`));
 
+/** 记录每次请求 Authorization 头的 SSE 服务：第一轮工具调用（可选），第二轮文本完成。 */
 function startCapturingServer({ toolFirst = false } = {}) {
   return new Promise((resolve) => {
     let n = 0;
@@ -84,6 +98,7 @@ test('K1: 显式 --model 命中条目 → Authorization 用条目自身 key（�
       { FEATHER_CONFIG: cfgPath, FEATHER_LANG: 'en' },
     );
     assert.ok(srv.authHeaders.length >= 1, '应发出真实模型请求');
+    // 关键回归：显式选 beta → 必须带 beta 自己的 key，不得用全局 active 的 KEY_GLOBAL_ACTIVE
     assert.ok(
       srv.authHeaders.every((h) => h.includes('KEY_BETA_OWN')),
       `所有请求都应带 beta 自身 key，实际=${JSON.stringify(srv.authHeaders)}`,
@@ -96,6 +111,7 @@ test('K1: 显式 --model 命中条目 → Authorization 用条目自身 key（�
 });
 
 test('K2: --dual-agent + --abort-after-ms 取消钩子真实生效（dual 路径在途终止）', async () => {
+  // 慢响应服务：让 dual 请求进入在途，等待 abort 触发
   const srv = await new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       setTimeout(() => {
@@ -124,6 +140,8 @@ test('K2: --dual-agent + --abort-after-ms 取消钩子真实生效（dual 路径
       30000,
     );
     const elapsed = Date.now() - started;
+    // 修复前：abort timer 在 dual return 之后注册，不触发；请求跑满 1.5s×多步。
+    // 修复后：abort 在 300ms 触发，dual 的 Dev 在途请求被中止，进程明显提前结束。
     assert.ok(
       /CANCELLED|已取消|cancel|abort/i.test(r.stdout + r.stderr),
       `dual 取消应有取消标记，stdout=${r.stdout.slice(-400)} stderr=${r.stderr.slice(-400)}`,

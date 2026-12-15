@@ -1,4 +1,15 @@
-// Tests for unit.intent.
+/**
+ * 【做什么】 回归测试：追加消息的意图分类、待回答问题判定、
+ * 以及"停止"链路是否真的接通到服务端任务。
+ * 【为什么存在】设计决策要求"新增修复必须有针对性的回归测试"。
+ * 这几项能力此前不存在（消息一律当普通追加、停止只断 SSE），
+ * 行为一旦回退，用户的问题会被吞掉、停止按钮会失效，必须能被测试挡住。
+ * 【如何实现】
+ * - 纯函数测试：classifyMessage / findPendingQuestion 的边界与负例；
+ * - 源码断言：/api/chat 必须把 AbortSignal 传给 runTask，且存在 /api/cancel；
+ * - drive 必须在每个 step 开始时清零注入标志，并在收尾时补答。
+ * 【与谁关联】runtime/message-intent.mjs, core/loop.mjs, gui/server.mjs
+ */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,6 +92,10 @@ describe('待回答问题判定', () => {
     assert.equal(findPendingQuestion(msgs), null);
   });
 
+  test('[NRF-WO-020] 插话后模型继续调工具（content 为空）→ 仍判定为待回答', () => {
+    // 【为什么必须测】用户在模型**生成过程中**插话，消息会落在本轮 assistant 之前；
+    // 该 assistant 通常只有 tool_calls、content 为空。旧实现"遇到 assistant 就返回 null"，
+    // 于是问题被永久吞掉（V06 实测：0 次回答，任务照常 COMPLETED，用户永远得不到回应）。
     const msgs = [
       { role: 'user', content: '做点事' },
       { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'read_file', arguments: '{}' }] },
@@ -93,6 +108,7 @@ describe('待回答问题判定', () => {
     assert.equal(p.content, '现在进度如何？');
   });
 
+  test('[NRF-WO-020] 插话后在工具轮次顺带写了文本 → 视为已回答', () => {
     const msgs = [
       { role: 'user', content: '现在进度如何？', intent: { kind: MessageKind.QUESTION } },
       {
@@ -166,6 +182,10 @@ describe('loop 的追加消费与收尾补答（源码断言）', () => {
 
   test('收尾前若注入未被回答则补一轮（且有一次性保护）', () => {
     const src = read('core/loop.mjs');
+    // 【§NRF-WO-020】旧判据 `injectedSinceLastStep && lastUser` 有真实缺陷：
+    // 该标志在每个 step 开始时被清零，而用户通常在模型生成过程中插话，
+    // 下一个 step 一开始就已归零，收尾时根本看不到 → 问题被静默吞掉。
+    // 新判据由 findPendingQuestion 驱动：只有出现"带文本的 assistant"才算已回答。
     assert.match(src, /pendingQ && !task\.pendingQuestionAnswered/);
     assert.match(src, /task\.question_priority/);
   });
@@ -173,6 +193,9 @@ describe('loop 的追加消费与收尾补答（源码断言）', () => {
   test('待回答问题会进入本轮请求（优先回答）', () => {
     const src = read('core/loop.mjs');
     assert.match(src, /findPendingQuestion\(session\.messages\)/);
+    // 【§NRF-WO-020】从"拼进 system 提示"改为"消息末尾临时 user 提醒 + 专门回答轮"。
+    // 实测依据（V06/16K）：system 方式下 hint 连续 8 轮都在（355→515 tokens），
+    // 模型 8 轮全部无视，且每轮多付 160 tokens 并破坏整段前缀。
     assert.match(src, /\[Harness\] 用户在你执行任务期间提了一个问题/);
     assert.match(src, /_forceAnswerStep/);
   });

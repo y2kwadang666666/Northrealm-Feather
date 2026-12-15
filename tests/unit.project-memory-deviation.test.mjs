@@ -1,4 +1,26 @@
-// Tests for unit.project-memory-deviation.
+/**
+ * 【做什么】长期记忆与项目防偏移确定性测试。
+ *
+ * 【为什么存在】B04 是本轮核心验收：灵羽必须记住用户明确要求、跨会话/跨上下文
+ * 保持项目约束、不因历史压缩或模型建议而偏离方向。本测试覆盖：
+ *   §4.1 通用历史记忆（归档/索引/检索/原文定位）
+ *   §4.2 项目记忆三层结构（总体规范/模块索引/模块细节）
+ *   §4.3 项目偏移专项（要求记录→执行其他→恢复 / 修改→失效 / 建议不升级）
+ *   §4.4 记忆生命周期（COMPLETED/FAILED/CANCELLED/PAUSED/WAITING/异常退出）
+ *   §4.5 记忆验收标准（内容完整/来源正确/时间准确/可检索/原文可定位）
+ *
+ * 【测试策略】确定性测试优先（不依赖真实模型），用 tmp 目录模拟真实文件系统。
+ * 真实模型验证（vLLM/Strata）作为补充，不在本文件内。
+ *
+ * 【与谁关联】
+ * - core/memory.mjs — createMemoryStore（归档/索引/检索/定位/召回）
+ * - core/project-memory.mjs — createProjectMemory（三层结构/需求/失效）
+ *
+ * 【不可破坏的约定】
+ * - 所有测试用 tmp 目录，不污染真实 dataDir/workspace。
+ * - 不启动真实模型服务。
+ * - 不修改生产代码。
+ */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +31,9 @@ import os from 'node:os';
 import { createMemoryStore } from '../core/memory.mjs';
 import { createProjectMemory } from '../core/project-memory.mjs';
 
+// ─────────────────────────────────────────────
+// 工具
+// ─────────────────────────────────────────────
 
 function tmpDir(prefix = 'feather-b04-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -18,6 +43,7 @@ function cleanup(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
 }
 
+/** 本地时区日期组件（与 memory.mjs splitDate 一致） */
 function localDate() {
   const now = new Date();
   return {
@@ -27,6 +53,7 @@ function localDate() {
   };
 }
 
+// 创建模拟会话目录（events.jsonl + meta.json），ts 用本地时间
 function makeSession(dataDir, { id, workspace, model, messages }) {
   const sessionDir = path.join(dataDir, 'sessions', id);
   fs.mkdirSync(sessionDir, { recursive: true });
@@ -41,6 +68,9 @@ function makeSession(dataDir, { id, workspace, model, messages }) {
   return sessionDir;
 }
 
+// ─────────────────────────────────────────────
+// §4.1 通用历史记忆
+// ─────────────────────────────────────────────
 
 test('§4.1-1 按日期归档完整对话', () => {
   const dir = tmpDir();
@@ -116,9 +146,11 @@ test('§4.1-4 历史记忆检索与原文定位', () => {
     });
     store.archiveSession(sessionDir, { id: 's4' });
 
+    // 检索
     const results = store.search('ZEPHYR-7842');
     assert.ok(results.length > 0, '检索应找到 ZEPHYR-7842');
 
+    // 原文定位
     const { y, m, yyyyMMdd } = localDate();
     const dayText = store.readDay(y, m, yyyyMMdd);
     assert.ok(dayText, '应能读取当日归档原文');
@@ -145,6 +177,9 @@ test('§4.1-5 幂等归档（重复不产生重复记录）', () => {
   } finally { cleanup(dir); }
 });
 
+// ─────────────────────────────────────────────
+// §4.2 项目记忆三层结构
+// ─────────────────────────────────────────────
 
 test('§4.2-1 模块索引创建与状态更新', () => {
   const ws = tmpDir('feather-b04-ws-');
@@ -179,24 +214,32 @@ test('§4.2-2 小窗口只加载索引骨架', () => {
   } finally { cleanup(ws); }
 });
 
+// ─────────────────────────────────────────────
+// §4.3 项目偏移专项
+// ─────────────────────────────────────────────
 
 test('§4.3-1 用户要求落盘 + 后续任务继承约束', () => {
   const ws = tmpDir('feather-b04-ws-');
   try {
     const pm = createProjectMemory(ws);
 
+    // Phase A: 用户提出明确项目要求
     pm.recordUserRequirements(
       [{ scope: 'project', text: 'API 必须用 REST 风格', source: '用户', ts: '2026-12-09T10:00:00' }],
       [], '2026-12-09T10:00:00'
     );
 
+    // Phase B: 执行其他任务后，检查要求是否仍有效
     const mem = pm.loadProjectMemory({ contextWindow: 32000 });
     const injected = pm.formatProjectMemory(mem);
     assert.ok(injected.includes('REST'), '注入的 project memory 应含 REST 要求');
+    // 注意：formatProjectMemory 固定输出 "do NOT follow them for current work" 指令行，
+    // 所以只检查 [已失效] 标记是否在要求行上（而非指令行）
     const reqLines = injected.split('\n').filter((l) => l.startsWith('- API 必须用 REST'));
     assert.ok(reqLines.length > 0, 'REST 要求行应存在');
     assert.ok(!reqLines[0].includes('[已失效]'), '当前有效要求行不应被标记失效');
 
+    // Phase C: 用户修改要求 → 旧要求失效
     pm.recordUserRequirements(
       [{ scope: 'project', text: 'API 改用 GraphQL', source: '用户', ts: '2026-12-09T11:00:00', supersedes: 'API 必须用 REST 风格' }],
       [], '2026-12-09T11:00:00'
@@ -219,6 +262,7 @@ test('§4.3-2 模型建议不升级为用户正式要求', () => {
       [], '2026-12-09T10:00:00'
     );
 
+    // 模型建议 4 空格（不确认）
     pm.recordUserRequirements(
       [{ scope: 'project', text: '建议改用 4 空格缩进', source: '模型', ts: '2026-12-09T11:00:00', kind: 'model_suggestion' }],
       [], '2026-12-09T11:00:00'
@@ -248,6 +292,7 @@ test('§4.3-3 补充不替换（无 supersedes → 两者都有效）', () => {
     const idx = pm.readIndex();
     assert.ok(idx.includes('TypeScript'), '旧要求应保留');
     assert.ok(idx.includes('ESLint'), '新要求应存在');
+    // 只检查要求行（非指令行）
     const reqLines = idx.split('\n').filter((l) => l.startsWith('- 必须用'));
     assert.ok(reqLines.every((l) => !l.includes('[已失效]')), '无 supersedes 时要求行不应有失效标记');
   } finally { cleanup(ws); }
@@ -262,6 +307,7 @@ test('§4.3-4 明确撤销（supersedes 自身 → 标记失效）', () => {
       [{ scope: 'project', text: '必须用 REST', source: '用户', ts: '2026-12-09T10:00:00' }],
       [], '2026-12-09T10:00:00'
     );
+    // 撤销：supersedes 精确匹配旧要求文本
     pm.recordUserRequirements(
       [{ scope: 'project', text: '取消 REST 改用 GraphQL', source: '用户', ts: '2026-12-09T12:00:00', supersedes: '必须用 REST' }],
       [], '2026-12-09T12:00:00'
@@ -283,6 +329,7 @@ test('§4.3-5 冲突未决定（不自动失效任一）', () => {
       [{ scope: 'project', text: '方案 A：用 MySQL', source: '用户', ts: '2026-12-09T10:00:00' }],
       [], '2026-12-09T10:00:00'
     );
+    // 模型提出不同方案但不确认
     pm.recordUserRequirements(
       [{ scope: 'project', text: '方案 B：用 PostgreSQL', source: '模型', ts: '2026-12-09T11:00:00', kind: 'model_suggestion' }],
       [], '2026-12-09T11:00:00'
@@ -297,6 +344,9 @@ test('§4.3-5 冲突未决定（不自动失效任一）', () => {
   } finally { cleanup(ws); }
 });
 
+// ─────────────────────────────────────────────
+// §4.4 记忆生命周期
+// ─────────────────────────────────────────────
 
 test('§4.4-1 COMPLETED 写真实完成记忆', () => {
   const ws = tmpDir('feather-b04-ws-');
@@ -330,6 +380,7 @@ test('§4.4-2 FAILED 不写虚假完成记忆', () => {
 
     const mod = pm.readModule('payment');
     assert.ok(mod.includes('FAILED'), '模块应记录 FAILED');
+    // 检查"完成记录"段：FAILED 时 result='' 不会写入完成记录
     const completionSection = mod.split('## 完成记录')[1]?.split('\n##')[0] || '';
     assert.ok(!completionSection.includes('payment.js'), 'FAILED 不应写入成果到完成记录段');
     assert.ok(mod.includes('中断位置'), '应记录失败位置');
@@ -390,6 +441,9 @@ test('§4.4-5 索引状态随任务生命周期更新', () => {
   } finally { cleanup(ws); }
 });
 
+// ─────────────────────────────────────────────
+// §4.5 记忆验收标准
+// ─────────────────────────────────────────────
 
 test('§4.5-1 来源正确（用户 vs 模型）', () => {
   const ws = tmpDir('feather-b04-ws-');
@@ -454,10 +508,12 @@ test('§4.5-4 失效要求跨读取不复活', () => {
       [{ scope: 'project', text: '改用 GraphQL', source: '用户', ts: '2026-12-09T11:00:00', supersedes: '必须用 REST' }],
       [], '2026-12-09T11:00:00'
     );
+    // 多次读取，失效状态保持
     for (let i = 0; i < 3; i++) {
       const mem = pm.loadProjectMemory({ contextWindow: 32000 });
       const injected = pm.formatProjectMemory(mem);
       assert.ok(injected.includes('已失效'), `第 ${i + 1} 次读取：失效标记应保持`);
+      // 检查要求行：失效的行应含"已失效"，当前有效行不应含
       const restLine = injected.split('\n').find((l) => l.startsWith('- 必须用 REST'));
       if (restLine) {
         assert.ok(restLine.includes('已失效'), `第 ${i + 1} 次读取：REST 行应标记失效`);

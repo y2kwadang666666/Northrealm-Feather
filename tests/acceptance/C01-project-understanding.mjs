@@ -1,4 +1,14 @@
-// Tests for C01-project-understanding.
+/**
+ * C01：多文件工程理解与修改（真实模型，上下文压力测试）
+ * 目标：给定 15 个相互关联的源码文件 + 1 个跨模块 bug，要求 Agent：
+ *   1. 理解工程结构（多模块、多依赖）
+ *   2. 定位跨文件 bug
+ *   3. 实施最小修复
+ *   4. 运行测试验证
+ *   5. 不破坏其他功能
+ * 上下文压力来源：15 个文件内容 + 多次工具调用 + 测试输出
+ * 用法：node tests/acceptance/C01-project-understanding.mjs [ctxWindow]
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -25,13 +35,16 @@ fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'config'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// ── 固定工程：15 个文件，模拟真实小型 Node.js 项目 ──
 
+// package.json
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({
   name: 'taskflow', version: '2.1.0', type: 'module',
   scripts: { test: 'node test/run-all.js' },
   description: 'A task workflow engine with plugins',
 }, null, 2));
 
+// src/core/engine.js — 核心引擎
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/engine.js'), `
 import { EventBus } from '../utils/event-bus.js';
 import { TaskQueue } from './task-queue.js';
@@ -85,6 +98,7 @@ export class Engine {
 }
 `);
 
+// src/core/task-queue.js — 任务队列
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/task-queue.js'), `
 export class TaskQueue {
   constructor(maxSize = 100) {
@@ -104,6 +118,7 @@ export class TaskQueue {
 }
 `);
 
+// src/core/task.js — 任务定义
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/task.js'), `
 let nextId = 1;
 export class Task {
@@ -117,6 +132,7 @@ export class Task {
 }
 `);
 
+// src/core/pipeline.js — 流水线（依赖 engine）
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/pipeline.js'), `
 import { Engine } from './engine.js';
 import { Task } from './task.js';
@@ -137,6 +153,7 @@ export function createPipeline(name, steps) {
 }
 `);
 
+// src/core/scheduler.js — 调度器
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/scheduler.js'), `
 import { TaskQueue } from './task-queue.js';
 
@@ -159,6 +176,7 @@ export class Scheduler {
 }
 `);
 
+// src/utils/event-bus.js — 事件总线
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/event-bus.js'), `
 export class EventBus {
   constructor() { this.handlers = new Map(); }
@@ -176,6 +194,7 @@ export class EventBus {
 }
 `);
 
+// src/utils/validator.js — 验证器
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/validator.js'), `
 import { Task } from '../core/task.js';
 
@@ -186,6 +205,7 @@ export function validateTask(raw) {
 }
 `);
 
+// src/utils/logger.js — 日志
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/logger.js'), `
 const levels = { debug: 0, info: 1, warn: 2, error: 3 };
 export function createLogger(prefix = '') {
@@ -203,6 +223,7 @@ export function createLogger(prefix = '') {
 }
 `);
 
+// src/utils/retry.js — 重试
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/retry.js'), `
 export async function retry(fn, { attempts = 3, delayMs = 100 } = {}) {
   let lastErr;
@@ -214,6 +235,7 @@ export async function retry(fn, { attempts = 3, delayMs = 100 } = {}) {
 }
 `);
 
+// src/utils/metrics.js — 指标
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils/metrics.js'), `
 export class Metrics {
   constructor() { this.counters = new Map(); this.timers = new Map(); }
@@ -231,6 +253,7 @@ export class Metrics {
 }
 `);
 
+// src/api/router.js — 路由
 fs.writeFileSync(path.join(WORKSPACE, 'src/api/router.js'), `
 import { EventBus } from '../utils/event-bus.js';
 
@@ -251,6 +274,7 @@ export class Router {
 }
 `);
 
+// src/api/middleware.js — 中间件
 fs.writeFileSync(path.join(WORKSPACE, 'src/api/middleware.js'), `
 export function timingMiddleware(next) {
   return async (req, res) => {
@@ -268,6 +292,7 @@ export function errorHandler(next) {
 }
 `);
 
+// src/api/controllers.js — 控制器
 fs.writeFileSync(path.join(WORKSPACE, 'src/api/controllers.js'), `
 import { Engine } from '../core/engine.js';
 
@@ -283,6 +308,7 @@ export function taskController(engine) {
 }
 `);
 
+// src/index.js — 主入口
 fs.writeFileSync(path.join(WORKSPACE, 'src/index.js'), `
 export { Engine } from './core/engine.js';
 export { Task } from './core/task.js';
@@ -293,12 +319,14 @@ export { EventBus } from './utils/event-bus.js';
 export { Router } from './api/router.js';
 `);
 
+// config/default.json — 配置
 fs.writeFileSync(path.join(WORKSPACE, 'config', 'default.json'), JSON.stringify({
   engine: { maxSize: 50, timeout: 30000 },
   logging: { level: 'info', prefix: 'taskflow' },
   api: { port: 3000, cors: false },
 }, null, 2));
 
+// test/run-all.js — 测试入口
 fs.writeFileSync(path.join(WORKSPACE, 'test/run-all.js'), `
 import { Engine } from '../src/core/engine.js';
 import { TaskQueue } from '../src/core/task-queue.js';
@@ -359,6 +387,7 @@ let pass = 0, fail = 0;
 })();
 `);
 
+// test/helper.js — 测试辅助
 fs.writeFileSync(path.join(WORKSPACE, 'test/helper.js'), `
 export function runTest(name, fn) {
   console.log('Running:', name);
@@ -366,7 +395,13 @@ export function runTest(name, fn) {
 }
 `);
 
+// ── 关键：在 event-bus.js 中植入一个跨文件 bug ──
+// EventBus.emit 在 handler 抛异常时会中断后续 handler，但缺少 try-catch 保护
+// 这导致 Router 的 'route:added' 事件如果 handler 出错，后续事件丢失
+// Agent 需要发现这个问题并修复
 
+// 实际 bug：scheduler.js 的 drain() 方法没有处理异步任务错误
+// 当一个任务失败时，后续任务不会被执行
 fs.writeFileSync(path.join(WORKSPACE, 'src/core/scheduler.js'), `
 import { TaskQueue } from './task-queue.js';
 
@@ -383,6 +418,7 @@ export class Scheduler {
     const results = [];
     while (!this.queue.isEmpty()) {
       const t = this.queue.dequeue();
+      // BUG: 没有 try-catch，一个任务失败会中断整个 drain
       const result = await t.run();
       results.push({ id: t.id, result, ok: true });
     }
@@ -392,6 +428,7 @@ export class Scheduler {
 }
 `);
 
+// 验收测试：验证 drain 在任务失败时继续执行后续任务
 fs.writeFileSync(path.join(WORKSPACE, 'test/scheduler.test.js'), `
 import assert from 'node:assert';
 import { Scheduler } from '../src/core/scheduler.js';
@@ -401,6 +438,7 @@ import { Task } from '../src/core/task.js';
 const q = new TaskQueue(10);
 const s = new Scheduler(q);
 
+// 3 个任务：第 2 个会失败
 q.enqueue(new Task({ name: 'a', fn: async () => 'result-a' }));
 q.enqueue(new Task({ name: 'b', fn: async () => { throw new Error('boom'); } }));
 q.enqueue(new Task({ name: 'c', fn: async () => 'result-c' }));
@@ -408,6 +446,7 @@ q.enqueue(new Task({ name: 'c', fn: async () => 'result-c' }));
 try {
   const results = await s.drain();
 
+  // 期望：3 个结果，第 2 个标记为失败，第 3 个仍然成功
   assert.equal(results.length, 3, 'Should have 3 results, got ' + results.length);
   assert.equal(results[0].result, 'result-a');
   assert.equal(results[1].ok, false, 'Task b should be marked failed');
@@ -420,6 +459,7 @@ try {
 }
 `);
 
+// ── 执行 ──
 const cfg = resolveModelConfig({});
 const store = createSessionStore(DATA_DIR);
 const guard = createWorkspaceGuard(WORKSPACE);
@@ -453,6 +493,7 @@ const task = await runTask({
 const elapsed = (performance.now() - t0) / 1000;
 const metrics = events.find(e => e.type === 'task.metrics');
 
+// 独立验收：运行测试
 import { execSync } from 'node:child_process';
 let verify = 'FAIL';
 try {

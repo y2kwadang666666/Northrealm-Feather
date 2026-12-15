@@ -1,4 +1,11 @@
-// Tests for unit.model-preset-strata.
+/**
+ * 【做什么】NRF-WO-080 守卫：模型预设填充 ID 正确 + Strata 预设模板完整。
+ * 【为什么存在】用户报障「配置模型时 Strata 支持还没有」，排查发现：
+ *   ① 预设按钮填充代码引用不存在的 #me-* ID（实际控件是 #model-edit-*）→ 所有预设静默失效；
+ *   ② MODEL_PRESETS/预设按钮/多语言词条均无 Strata 模板（provider 下拉已有 strata）。
+ * 本守卫防止回退到错误 ID 或丢失 Strata 模板。
+ * 【与谁关联】gui/public/static/app.js(MODEL_PRESETS/initModelPresets/i18n)、gui/public/index.html(#model-presets)。
+ */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,6 +40,7 @@ test('S2: Strata 预设模板存在且带 provider=strata', () => {
 
 test('S3: index.html 预设按钮包含 strata，且模型编辑控件 ID 与 app.js 引用一致', () => {
   assert.ok(html.includes('data-preset="strata"'), 'index.html 应有 Strata 预设按钮');
+  // 预设填充涉及的控件必须真实存在
   for (const id of ['model-edit-name', 'model-edit-base', 'model-edit-modelid', 'model-edit-key', 'model-edit-provider']) {
     assert.ok(html.includes(`id="${id}"`), `index.html 应存在 #${id}`);
   }

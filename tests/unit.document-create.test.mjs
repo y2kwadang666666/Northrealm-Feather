@@ -1,4 +1,13 @@
-// Tests for unit.document-create.
+/**
+ * 【做什么】create_document 工具独立单元测试：覆盖 DOCX/XLSX/PPTX/MD/HTML 五种格式的正例、负例、安全边界。
+ * 【为什么存在】WO-040-R3 P1：文档生成工具此前无正式独立测试（只有 project-doc 集成测试覆盖）。
+ * 【如何实现】
+ * - 使用临时目录（os.tmpdir + mkdtempSync）作为 workspace，测试结束后可靠清理
+ * - 直接调用 createDocument 函数（不经 registry），检查实际文件结构及内容
+ * - 图片使用真实小 PNG buffer（1x1 红色像素），不用 /tmp 绝对路径
+ * - 所有测试独立，不依赖执行顺序
+ * 【与谁关联】tools/document-create.mjs、tools/registry.mjs、runtime/paths.mjs
+ */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +20,7 @@ import { createDocument, modifyWordDoc } from '../tools/document-create.mjs';
 import { parseZip } from '../tools/document.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 
+// ── 测试基础设施 ─────────────────────────────────────────────────────
 
 function makeTempDir(prefix = 'feather-doc-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -25,18 +35,22 @@ function makeCtx(root) {
   return { workspace: createWorkspaceGuard(root) };
 }
 
+/** 生成一个 1×1 红色 PNG 的 buffer（用于图片嵌入测试） */
 function makeTestPng() {
+  // 最小合法 PNG：8-byte signature + IHDR + IDAT (1x1 red pixel) + IEND
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  // IHDR: width=1, height=1, bitDepth=8, colorType=2 (RGB), compression=0, filter=0, interlace=0
   const ihdrData = Buffer.alloc(13);
-  ihdrData.writeUInt32BE(1, 0);
-  ihdrData.writeUInt32BE(1, 4);
-  ihdrData[8] = 8;
-  ihdrData[9] = 2;
-  ihdrData[10] = 0;
-  ihdrData[11] = 0;
-  ihdrData[12] = 0;
+  ihdrData.writeUInt32BE(1, 0);   // width
+  ihdrData.writeUInt32BE(1, 4);   // height
+  ihdrData[8] = 8;                // bit depth
+  ihdrData[9] = 2;                // color type: RGB
+  ihdrData[10] = 0;               // compression
+  ihdrData[11] = 0;               // filter
+  ihdrData[12] = 0;               // interlace
   const ihdr = makeChunk('IHDR', ihdrData);
 
+  // Raw pixel data: filter byte (0) + R(255) + G(0) + B(0)
   const rawPixel = Buffer.from([0, 255, 0, 0]);
   const compressed = zlib.deflateSync(rawPixel);
   const idat = makeChunk('IDAT', compressed);
@@ -67,13 +81,17 @@ function crc32(buf) {
   return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
+/** 读取文件并验证是合法 ZIP（OOXML 文件都是 ZIP 格式） */
 function assertValidZip(filePath) {
   const buf = fs.readFileSync(filePath);
   assert.ok(buf.length > 4, `File too small to be a ZIP: ${buf.length} bytes`);
+  // ZIP magic: PK\x03\x04
   assert.equal(buf[0], 0x50, 'ZIP magic byte 0');
   assert.equal(buf[1], 0x4b, 'ZIP magic byte 1');
 }
 
+
+// ── 1. 参数校验（负例）─────────────────────────────────────────────
 
 test('DOC-01: 缺少 format → FAILED', async () => {
   const root = makeTempDir();
@@ -115,6 +133,7 @@ test('DOC-04: 空 spec 不崩溃', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 2. DOCX 生成 ────────────────────────────────────────────────────
 
 test('DOC-10: 基本 DOCX 生成', async () => {
   const root = makeTempDir();
@@ -207,6 +226,7 @@ test('DOC-14: DOCX 单张图片嵌入', async () => {
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
     const stat = fs.statSync(result.path);
+    // DOCX with image should be larger than without
     assert.ok(stat.size > 2000, `DOCX with image should be >2KB, got ${stat.size}`);
   } finally { cleanup(root); }
 });
@@ -312,6 +332,7 @@ test('DOC-19: DOCX 页眉页脚', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 3. XLSX 生成 ────────────────────────────────────────────────────
 
 test('DOC-20: 基本 XLSX 生成', async () => {
   const root = makeTempDir();
@@ -475,20 +496,27 @@ test('DOC-26: XLSX 原生柱状图（OOXML chart part）', async () => {
     }, ctx);
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
+    // 验证原生 chart part 存在（不是 PNG 图片）
     const zip = parseZip(fs.readFileSync(result.path));
     const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
     assert.ok(chartParts.length > 0, 'Should have a native chart part');
     const chartXml = zip.get(chartParts[0]).toString('utf8');
     assert.match(chartXml, /c:barChart/, 'chart part should contain barChart');
     assert.match(chartXml, /c:ser/, 'chart part should contain series');
+    // drawing + rels 关系链完整
     assert.ok(zip.has('xl/drawings/drawing1.xml'), 'drawing part should exist');
     assert.ok(zip.has('xl/drawings/_rels/drawing1.xml.rels'), 'drawing rels should exist');
+    // [Content_Types] 含 chart override
     const ct = zip.get('[Content_Types].xml').toString('utf8');
     assert.match(ct, /chart\d+\.xml/, 'Content_Types should declare chart part');
   } finally { cleanup(root); }
 });
 
 test('DOC-130: XLSX 图表关系链完整（worksheet.rels 含 drawing 关系）', async () => {
+  // 【根因回归】R6 缺陷：ExcelJS 写 worksheet .rels 为自闭合 <Relationships .../>，
+  // 旧代码用 replace(/<\/Relationships>$/) 要求闭合标签 → 替换静默失败 → drawing
+  // 关系从未注入 → sheet 的 <drawing r:id="rId1"/> 指向不存在的 rId1 → Excel COM
+  // 看不到任何 ChartObject。本测试断言关系链每个环节都真实存在。
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
@@ -516,27 +544,33 @@ test('DOC-130: XLSX 图表关系链完整（worksheet.rels 含 drawing 关系）
     assert.ok(fs.existsSync(result.path));
     const zip = parseZip(fs.readFileSync(result.path));
 
+    // ① worksheet XML 声明了 <drawing r:id="rId1"/>
     const sheetXml = zip.get('xl/worksheets/sheet1.xml').toString('utf8');
     assert.match(sheetXml, /<drawing\s+r:id="rId1"\s*\/>/, 'sheet must declare drawing reference');
 
+    // ② worksheet .rels 必须含 rId1 → drawing1.xml 的关系（这是修复点：此前为空骨架）
     const wsRels = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
     assert.match(wsRels, /Id="rId1"[^>]*Target="\.\.\/drawings\/drawing1\.xml"/,
       'worksheet .rels MUST contain rId1 -> drawing1.xml relationship (was missing in R6)');
 
+    // ③ drawing .rels 必须含 rId2 → chart1.xml 的关系
     const drawRels = zip.get('xl/drawings/_rels/drawing1.xml.rels').toString('utf8');
     assert.match(drawRels, /Id="rId2"[^>]*Target="\.\.\/charts\/chart1\.xml"/,
       'drawing .rels must contain rId2 -> chart1.xml relationship');
 
+    // ④ [Content_Types] 声明了 chart 与 drawing 两个 part
     const ct = zip.get('[Content_Types].xml').toString('utf8');
     assert.match(ct, /PartName="\/xl\/charts\/chart1\.xml"/, 'Content_Types must declare chart part');
     assert.match(ct, /PartName="\/xl\/drawings\/drawing1\.xml"/, 'Content_Types must declare drawing part');
 
+    // ⑤ chart part 的数据引用指向真实 sheet（'数据'!B2）
     const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
     assert.match(chartXml, /'数据'!\$?B2/, 'chart data reference must point to real sheet cells');
   } finally { cleanup(root); }
 });
 
 test('DOC-131: XLSX 多工作表图表各自引用独立 drawing（不串用）', async () => {
+  // 多 sheet 场景：每个 sheet 的 .rels 必须指向各自的 drawing，且 drawing 数 == 图表数
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
@@ -565,17 +599,23 @@ test('DOC-131: XLSX 多工作表图表各自引用独立 drawing（不串用）'
     assert.ok(fs.existsSync(result.path));
     const zip = parseZip(fs.readFileSync(result.path));
 
+    // 两个 sheet 各有一个 drawing 关系，且指向不同的 drawing part
     const rels1 = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
     const rels2 = zip.get('xl/worksheets/_rels/sheet2.xml.rels').toString('utf8');
     assert.match(rels1, /Target="\.\.\/drawings\/drawing1\.xml"/, 'sheet1 must reference drawing1');
     assert.match(rels2, /Target="\.\.\/drawings\/drawing2\.xml"/, 'sheet2 must reference drawing2');
 
+    // 两个 chart part 都存在
     assert.ok(zip.has('xl/charts/chart1.xml'), 'chart1 must exist');
     assert.ok(zip.has('xl/charts/chart2.xml'), 'chart2 must exist');
   } finally { cleanup(root); }
 });
 
 test('DOC-132: XLSX 同工作表多图表共享一个 drawing，全部 chart 关系链完整', async () => {
+  // 同 sheet 双图表：旧实现按 sheetNum 写 drawing 会覆盖前一个，导致第一个
+  // chart 的 drawing 关系丢失（孤儿 part）。修复后：同一 sheet 只写一个 drawing
+  // part（含多个 <xdr:graphicFrame>），每个 chart 用独立 rId 指向自己的 chart part。
+  // 此测试锁住"同工作表多图表"场景，防止未来回归为"仅最后一个图可见"。
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
@@ -597,27 +637,34 @@ test('DOC-132: XLSX 同工作表多图表共享一个 drawing，全部 chart 关
     assert.ok(fs.existsSync(result.path));
     const zip = parseZip(fs.readFileSync(result.path));
 
+    // 两个 chart part 都存在
     assert.ok(zip.has('xl/charts/chart1.xml'), 'chart1 must exist');
     assert.ok(zip.has('xl/charts/chart2.xml'), 'chart2 must exist');
 
+    // 同 sheet 只允许一个 drawing part（不允许被覆盖）
     const drawingParts = [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k));
     assert.equal(drawingParts.length, 1, 'same-sheet charts must share one drawing part, got: ' + drawingParts.join(','));
 
+    // drawing.rels 必须含 rId2→chart1 和 rId3→chart2 两条关系
     const drwRels = zip.get('xl/drawings/_rels/drawing1.xml.rels').toString('utf8');
     assert.match(drwRels, /Id="rId2"[^>]*Target="\.\.\/charts\/chart1\.xml"/, 'rId2 must point to chart1');
     assert.match(drwRels, /Id="rId3"[^>]*Target="\.\.\/charts\/chart2\.xml"/, 'rId3 must point to chart2');
+    // rId 唯一性：不应出现重复 Id
     const rids = drwRels.match(/Id="(rId\d+)"/g) || [];
     assert.equal(new Set(rids).size, rids.length, 'drawing rels rId must be unique: ' + rids.join(','));
 
+    // drawing part 必须含 2 个 graphicFrame
     const drw = zip.get('xl/drawings/drawing1.xml').toString('utf8');
     const frames = (drw.match(/<xdr:graphicFrame>/g) || []).length;
     assert.equal(frames, 2, 'drawing must hold 2 graphicFrame for 2 charts, got ' + frames);
 
+    // worksheet 仍通过单个 rId1 引用该 drawing
     const wsRels = zip.get('xl/worksheets/_rels/sheet1.xml.rels').toString('utf8');
     assert.match(wsRels, /Id="rId1"[^>]*Target="\.\.\/drawings\/drawing1\.xml"/, 'sheet1 must reference drawing1 via rId1');
     const s1 = zip.get('xl/worksheets/sheet1.xml').toString('utf8');
     assert.match(s1, /<drawing r:id="rId1"\/>/, 'sheet1.xml must declare <drawing r:id="rId1"/>');
 
+    // Content_Types 两个 chart 都必须声明（不能孤儿）
     const ct = zip.get('[Content_Types].xml').toString('utf8');
     assert.match(ct, /PartName="\/xl\/charts\/chart1\.xml"/, 'chart1 must be in Content_Types');
     assert.match(ct, /PartName="\/xl\/charts\/chart2\.xml"/, 'chart2 must be in Content_Types');
@@ -677,8 +724,10 @@ test('DOC-26c: XLSX 图表数据引用指向真实单元格', async () => {
     }, ctx);
     const zip = parseZip(fs.readFileSync(result.path));
     const chartXml = zip.get('xl/charts/chart1.xml').toString('utf8');
+    // 数据引用应指向分类列与系列列（G/H 列，因为 col=5 是 0-based F，catCol=F=6 列 → F2:F4）
     const refs = [...chartXml.matchAll(/<c:f>([^<]+)<\/c:f>/g)].map(m => m[1]);
     assert.ok(refs.length >= 3, 'chart should reference cat + val ranges');
+    // 至少有一个引用形如 列号2:列号4
     assert.ok(refs.some(r => /\$?[A-Z]+2:\$?[A-Z]+4/.test(r)), 'should have row range reference');
   } finally { cleanup(root); }
 });
@@ -702,6 +751,7 @@ test('DOC-26d: XLSX 静态图表（native:false 向后兼容）', async () => {
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
     const zip = parseZip(fs.readFileSync(result.path));
+    // 静态图表：不应有 chart part，但应有 media 图片
     const chartParts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
     assert.equal(chartParts.length, 0, 'static chart should NOT have chart part');
   } finally { cleanup(root); }
@@ -723,6 +773,7 @@ test('DOC-27: XLSX 中文内容', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 4. PPTX 生成 ────────────────────────────────────────────────────
 
 test('DOC-30: 基本 PPTX 生成', async () => {
   const root = makeTempDir();
@@ -837,6 +888,7 @@ test('DOC-35: PPTX 16:9 和 4:3', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 5. Markdown 生成 ────────────────────────────────────────────────
 
 test('DOC-40: 基本 MD 生成', async () => {
   const root = makeTempDir();
@@ -924,6 +976,7 @@ test('DOC-44: MD 特殊字符', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 6. HTML 生成 ────────────────────────────────────────────────────
 
 test('DOC-50: 基本 HTML 生成', async () => {
   const root = makeTempDir();
@@ -994,17 +1047,21 @@ test('DOC-53: HTML 无外部 CDN', async () => {
       paragraphs: ['内容'],
     }, ctx);
     const content = fs.readFileSync(result.path, 'utf8');
+    // Should NOT reference any external CDN or stylesheet
     assert.doesNotMatch(content, /cdn\./i);
     assert.doesNotMatch(content, /unpkg\.com/i);
     assert.doesNotMatch(content, /cdnjs/i);
   } finally { cleanup(root); }
 });
 
+// ── 8b. 多源综合报告（GEN-12）────────────────────────────────────────
 
 test('DOC-80: 多源 MD+XLSX 综合报告', async () => {
   const root = makeTempDir();
   try {
+    // 准备源文件
     fs.writeFileSync(path.join(root, 'report.md'), '# 项目报告\n\n这是项目概述。\n\n## 背景\n\n项目背景描述。\n');
+    // 简单 XLSX
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Data');
@@ -1039,9 +1096,11 @@ test('DOC-81: 多源含缺失文件不崩溃', async () => {
     }, ctx);
     assert.ok(result.path);
     const content = fs.readFileSync(result.path, 'utf8');
+    // Source title becomes the merged report title, so the body paragraph is what we check
     assert.match(content, /这是项目背景描述/);
     assert.match(content, /缺失/);
     assert.match(content, /nonexistent/);
+    // The source summary should mention the existing file
     assert.match(content, /exist\.md/);
   } finally { cleanup(root); }
 });
@@ -1062,12 +1121,18 @@ test('DOC-82: 多源含图片', async () => {
   } finally { cleanup(root); }
 });
 
+// ── WO-040-R4 P3：GEN-12 多附件综合报告质量审计 ─────────────────────
+
 test('DOC-110: 多源 MD+DOCX+XLSX+PDF+图片 全类型整合', async () => {
   const root = makeTempDir();
   try {
+    // MD 源
     fs.writeFileSync(path.join(root, 'bg.md'), '# 背景\n\n收入目标 500 万。\n\n## 市场\n客户 100 家。\n');
+    // DOCX 源
     await createDocument({ format: 'docx', output: 'plan.docx', title: '方案', paragraphs: ['预算 300 万。'] }, makeCtx(root));
+    // XLSX 源
     await createDocument({ format: 'xlsx', output: 'data.xlsx', sheets: [{ name: '经营', headers: ['月份', '收入'], rows: [['1月', 120], ['2月', 135]] }] }, makeCtx(root));
+    // PDF 源（含文本层）
     const pdf = [
       '%PDF-1.4',
       '1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj',
@@ -1078,6 +1143,7 @@ test('DOC-110: 多源 MD+DOCX+XLSX+PDF+图片 全类型整合', async () => {
       'trailer <</Root 1 0 R/Size 6>>',
     ].join('\n');
     fs.writeFileSync(path.join(root, 'note.pdf'), pdf);
+    // 图片源
     fs.writeFileSync(path.join(root, 'photo.png'), makeTestPng());
 
     const ctx = makeCtx(root);
@@ -1088,6 +1154,7 @@ test('DOC-110: 多源 MD+DOCX+XLSX+PDF+图片 全类型整合', async () => {
     assert.ok(result.path);
     assertValidZip(result.path);
 
+    // 验证：各源内容都被提取
     const { readDocument } = await import('../tools/document.mjs');
     const txt = readDocument({ path: result.path }, ctx).content;
     assert.match(txt, /500/, 'MD data present');
@@ -1095,6 +1162,7 @@ test('DOC-110: 多源 MD+DOCX+XLSX+PDF+图片 全类型整合', async () => {
     assert.match(txt, /300/, 'DOCX data present');
     assert.match(txt, /120|135/, 'XLSX data present');
     assert.match(txt, /Supplementary note/, 'PDF text extracted');
+    // 来源标注
     assert.match(txt, /5 个来源|综合了/, 'source count annotated');
   } finally { cleanup(root); }
 });
@@ -1111,7 +1179,11 @@ test('DOC-111: 多源 DOCX 源元数据过滤（不污染报告）', async () =>
     }, ctx);
     const { readDocument } = await import('../tools/document.mjs');
     const txt = readDocument({ path: result.path }, ctx).content;
+    // DOCX 源的 read_document 元数据行（"src.docx / Word 文档 | N 段落"）不应进报告
+    // 注意：报告文件本身的 read_document 会输出 "r.docx / Word 文档 | ..." 前缀，
+    // 但我们检查的是 src.docx 的内容不应带其元数据
     assert.ok(txt.includes('真实正文内容。'), 'real content present');
+    // src.docx 的元数据不应以 "# src.docx 摘要\nsrc.docx\nWord 文档 |" 形式出现
     const srcBlock = txt.split('src.docx 摘要')[1] || '';
     assert.ok(!srcBlock.trimStart().startsWith('src.docx'), 'src.docx metadata prefix filtered');
     assert.ok(!/Word 文档 \|/.test(srcBlock), 'no Word-doc metadata in src block');
@@ -1121,6 +1193,7 @@ test('DOC-111: 多源 DOCX 源元数据过滤（不污染报告）', async () =>
 test('DOC-112: 多源数据冲突保留（不擅自合并/修改数字）', async () => {
   const root = makeTempDir();
   try {
+    // 两个源给出不同数字：MD 说 100 万，XLSX 说 120 万
     fs.writeFileSync(path.join(root, 'a.md'), '# A\n\n预算 100 万。\n');
     await createDocument({ format: 'xlsx', output: 'b.xlsx', sheets: [{ name: 'B', headers: ['项目', '预算'], rows: [['B项目', 120]] }] }, makeCtx(root));
     const ctx = makeCtx(root);
@@ -1130,11 +1203,13 @@ test('DOC-112: 多源数据冲突保留（不擅自合并/修改数字）', asyn
     }, ctx);
     const { readDocument } = await import('../tools/document.mjs');
     const txt = readDocument({ path: result.path }, ctx).content;
+    // 两个数字都保留（各自标注来源），不擅自选择其一
     assert.match(txt, /100/, 'MD value 100 preserved');
     assert.match(txt, /120/, 'XLSX value 120 preserved');
   } finally { cleanup(root); }
 });
 
+// ── 7. 文档转换（source 参数）───────────────────────────────────────
 
 test('DOC-60: MD→DOCX 转换（GEN-09）', async () => {
   const root = makeTempDir();
@@ -1214,6 +1289,7 @@ test('DOC-62: 不存在的 source 文件 → FAILED', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 8. 安全与异常 ───────────────────────────────────────────────────
 
 test('DOC-70: 不存在的图片路径不崩溃', async () => {
   const root = makeTempDir();
@@ -1227,6 +1303,7 @@ test('DOC-70: 不存在的图片路径不崩溃', async () => {
         { heading: '图片', level: 1, images: [{ path: 'nonexistent.png', width: 100, height: 100 }] },
       ],
     }, ctx);
+    // Should not crash; image failure should be handled gracefully
     assert.ok(fs.existsSync(result.path));
   } finally { cleanup(root); }
 });
@@ -1240,6 +1317,7 @@ test('DOC-71: 输出路径穿越被阻止', async () => {
       output: '../../etc/passwd.md',
       title: 'Path traversal',
     }, ctx);
+    // workspace.resolve should reject or contain the path
     if (result.path) {
       const resolved = fs.realpathSync(result.path);
       const rootResolved = fs.realpathSync(root);
@@ -1325,6 +1403,7 @@ test('DOC-75: PPTX 大量幻灯片', async () => {
   } finally { cleanup(root); }
 });
 
+// ── 9. 修改现有 Word 文档（GEN-13）─────────────────────────────────
 
 test('DOC-90: 修改 Word — 替换段落文本', async () => {
   const root = makeTempDir();
@@ -1345,6 +1424,7 @@ test('DOC-90: 修改 Word — 替换段落文本', async () => {
       replaceText: '这是替换后的新内容。',
     }, ctx);
     if (!result.path) {
+      // If replace failed (e.g. text not found due to XML splitting), fall back to append
       console.error('replace failed:', result.content, result.error);
     }
     assert.ok(result.path, `Has output path. Got: ${JSON.stringify(result)}`);
@@ -1373,6 +1453,8 @@ test('DOC-91: 修改 Word — 追加新段落', async () => {
     }, ctx);
     assert.ok(fs.existsSync(result.path));
     assertValidZip(result.path);
+    // Note: ZIP compression can make the output slightly smaller than the original
+    // even after adding content. We verify the file is valid and different.
     assert.notEqual(
       fs.statSync(result.path).size,
       fs.statSync(path.join(root, 'base.docx')).size,
@@ -1464,6 +1546,8 @@ test('DOC-95: 修改 Word — 不存在的源文件', async () => {
   } finally { cleanup(root); }
 });
 
+// ── WO-040-R4 P2：GEN-13 修改 Word 深度安全审计 ─────────────────────
+
 test('DOC-100: 修改 Word — 含 XML 特殊字符的文本替换', async () => {
   const root = makeTempDir();
   try {
@@ -1484,6 +1568,7 @@ test('DOC-100: 修改 Word — 含 XML 特殊字符的文本替换', async () =>
     assert.ok(!xml.includes('100% &amp; 50&lt;50'), 'old text gone');
     assert.ok(xml.includes('第二段。'), 'other paragraph preserved');
     assert.ok(xml.includes('</w:body>'), 'XML well-formed');
+    // 原文件未被覆盖
     const orig = parseZip(fs.readFileSync(path.join(root, 'sp.docx'))).get('word/document.xml').toString('utf8');
     assert.ok(orig.includes('100% &amp; 50&lt;50'), 'original file intact');
   } finally { cleanup(root); }
@@ -1514,6 +1599,7 @@ test('DOC-102: 修改 Word — 复杂文档结构保留（图片/表格/页眉�
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
+    // 1x1 红色 PNG
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwAEhgXawf+UqQD/AFc9bAqFAAAAAElFTkSuQmCC', 'base64');
     fs.writeFileSync(path.join(root, 'img.png'), png);
     const orig = await createDocument({
@@ -1537,12 +1623,15 @@ test('DOC-102: 修改 Word — 复杂文档结构保留（图片/表格/页眉�
     assert.ok(result.path, 'should produce output on success');
     const modZip = parseZip(fs.readFileSync(result.path));
     const modEntries = [...modZip.keys()].sort();
+    // 条目数一致（图片/样式/页眉页脚都保留）
     assert.equal(modEntries.length, origEntries.length, 'all ZIP entries preserved');
     const modXml = modZip.get('word/document.xml').toString('utf8');
     assert.ok(modXml.includes('新段落。'), 'replaced');
     assert.ok(modXml.includes('保留段。'), 'other para preserved');
     assert.ok(modXml.includes('章节'), 'heading preserved');
+    // 图片 media 保留
     assert.ok(modEntries.some(k => /media/.test(k)), 'image media preserved');
+    // 页眉页脚保留
     assert.ok(modEntries.some(k => /header1\.xml/.test(k)), 'header preserved');
     assert.ok(modEntries.some(k => /footer1\.xml/.test(k)), 'footer preserved');
   } finally { cleanup(root); }
@@ -1565,16 +1654,19 @@ test('DOC-103: 修改 Word — 修改失败时不产生输出文件且原文件�
     assert.equal(result.outcome, 'FAILED');
     assert.match(result.content, /未找到/);
     assert.ok(!fs.existsSync(path.join(root, 'nf2-out.docx')), 'no output on failure');
+    // 原文件完整
     const origXml = parseZip(fs.readFileSync(orig.path)).get('word/document.xml').toString('utf8');
     assert.ok(origXml.includes('原文。'), 'original intact');
   } finally { cleanup(root); }
 });
 
+// ── R5 P2 文档生成质量与安全补充测试 ──────────────────────────────────
 
 test('DOC-113: 多源综合报告 — 来源归因标注', async () => {
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
+    // 用 H2 标题（会被保留为 section heading）而非 H1（会被吞为 title）
     fs.writeFileSync(path.join(root, 'a.md'), '## A来源章节\n\n这是来自 A 的段落。');
     fs.writeFileSync(path.join(root, 'b.md'), '## B来源章节\n\n这是来自 B 的段落。');
 
@@ -1586,10 +1678,13 @@ test('DOC-113: 多源综合报告 — 来源归因标注', async () => {
     assert.ok(result.path);
 
     const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    // H2 标题作为 section heading 保留
     assert.ok(docXml.includes('A来源章节'), 'source A heading preserved as section');
     assert.ok(docXml.includes('B来源章节'), 'source B heading preserved as section');
+    // 段落内容保留
     assert.ok(docXml.includes('这是来自 A 的段落'), 'source A paragraph preserved');
     assert.ok(docXml.includes('这是来自 B 的段落'), 'source B paragraph preserved');
+    // 来源归因段落（"本报告综合了以下..."）
     assert.ok(/综合了以下/.test(docXml), 'source attribution header present');
   } finally { cleanup(root); }
 });
@@ -1598,6 +1693,8 @@ test('DOC-113b: 多源 H1 标题保留为来源章节', async () => {
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
+    // R6 fixes the prior limitation: Markdown H1 headings in multi-source
+    // reports are retained as visible source sections instead of being lost.
     fs.writeFileSync(path.join(root, 'h1.md'), '# H1标题\n\n正文段落。');
 
     const result = await createDocument({
@@ -1618,6 +1715,8 @@ test('DOC-114: 多源 — PDF 扫描件标注', async () => {
   const root = makeTempDir();
   try {
     const ctx = makeCtx(root);
+    // 创建一个"扫描件" PDF：只有图片，无可提取文本层
+    // 用最小 PDF 结构（无 /Contents 流）
     const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n170\n%%EOF');
     fs.writeFileSync(path.join(root, 'scan.pdf'), fakePdf);
 
@@ -1629,6 +1728,7 @@ test('DOC-114: 多源 — PDF 扫描件标注', async () => {
     assert.ok(result.path);
 
     const docXml = parseZip(fs.readFileSync(result.path)).get('word/document.xml').toString('utf8');
+    // 扫描件检测：应标注无法提取文本
     assert.ok(/扫描|无法提取|无法读取/.test(docXml), 'scanned PDF annotation present');
   } finally { cleanup(root); }
 });
@@ -1640,17 +1740,23 @@ test('DOC-115: 生成失败时不留下部分文件', async () => {
     const outName = 'fail-test.docx';
     const outPath = path.join(root, outName);
 
-    fs.writeFileSync(path.join(root, 'block'), 'x');
+    // 强制生成失败：output 指向不可写路径（父路径是文件而非目录）
+    fs.writeFileSync(path.join(root, 'block'), 'x'); // 创建文件
     const out = await createDocument({
       format: 'docx',
-      output: 'block/should-not-exist.docx',
+      output: 'block/should-not-exist.docx', // block 是文件，不是目录
       title: 'Should fail',
     }, ctx);
+    // 结果应为 FAILED（mkdir 或 write 失败）
     assert.equal(out.outcome, 'FAILED', 'should fail when output parent is a file');
+    // 不应在 root 下产生部分文件
     assert.ok(!fs.existsSync(path.join(root, 'should-not-exist.docx')), 'no partial file at root');
+    // block 文件内容不变
     assert.equal(fs.readFileSync(path.join(root, 'block'), 'utf8'), 'x', 'block file intact');
   } finally { cleanup(root); }
 });
+
+// ── R6 定向修复回归：Markdown H1 与 Excel 图表工作表引用 ─────────────
 
 test('DOC-120: MD 首个 H1 之前正文不丢失', async () => {
   const root = makeTempDir();
@@ -1804,12 +1910,30 @@ test('DOC-127: 多个工作表图表不串用数据', async () => {
   } finally { cleanup(root); }
 });
 
+// ── WO-040-R11: XLSX 原生图表 drawing/chart XML 严格合法性回归 ────────────
+// 【为什么存在】R8/R9/R10 历轮只查 chart part 存在、graphicFrame 数量、rId 映射（字符串正则），
+// 从未做严格 XML 解析，导致两类真实缺陷漏检：
+//   ① buildDrawingXml 返回完整独立文档（<?xml?> + <xdr:wsDr> 根）被 postProcessNativeCharts
+//      外层再包一层 wsDr 后 .join() 拼接 → 重复 XML 声明 + 嵌套根（R10 发现，Excel 弹修复框）。
+//   ② buildChartXml 的 <c:cat><c:strRef><c:f>... 漏 </c:strRef> 闭合；
+//      buildDrawingAnchorXml 的 <a:graphicData> 漏 </a:graphicData> 闭合（R11 新发现）。
+// 本组测试用栈式标签配对校验（非正则计数）锁住：声明唯一且在开头、根元素唯一、
+// 无嵌套根、所有标签正确配对、chart/drawing/rels 严格可解析。
+// 【不可破坏】只验证 XML 合法性，不改变图表算法/类型/rId/锚点/系列数据。
 
+/**
+ * 严格 XML 合法性校验（栈式标签配对 + 声明/根约束）。
+ * 比正则计数严格：能检出"mismatched tag"（开闭不配对）这一类正则抓不到的错误。
+ * @returns {{ok:boolean, error?:string}}
+ */
 function strictXmlCheck(xml) {
+  // 1) 声明唯一且在最开头
   const declCount = (xml.match(/<\?xml/g) || []).length;
   if (declCount !== 1) return { ok: false, error: `XML declaration count=${declCount} (must be 1)` };
   if (!xml.startsWith('<?xml')) return { ok: false, error: 'XML declaration not at document start' };
+  // 2) 去掉声明后的主体
   const body = xml.slice(xml.indexOf('?>') + 2);
+  // 3) 栈式扫描：逐 token 读 <tag ...> / </tag> / <tag .../>
   const tagRe = /<(\/)?([A-Za-z_][\w.:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>(?!\?)/g;
   const stack = [];
   let m;
@@ -1824,11 +1948,13 @@ function strictXmlCheck(xml) {
     } else if (!isSelfClose) {
       stack.push(name);
     }
+    // 自闭合标签不入栈
   }
   if (stack.length > 0) return { ok: false, error: `unclosed tags: ${stack.join(',')}` };
   return { ok: true };
 }
 
+/** 校验一个 drawing part：严格解析 + 声明唯一 + 单根 + 无嵌套 wsDr + anchor 数 */
 function checkDrawingPart(zip, drawingFile, expectAnchors) {
   const raw = zip.get(drawingFile).toString('utf8');
   const res = strictXmlCheck(raw);
@@ -1840,6 +1966,7 @@ function checkDrawingPart(zip, drawingFile, expectAnchors) {
   return { ok: true };
 }
 
+/** 校验全部 chart part 严格可解析 */
 function checkAllChartParts(zip) {
   const parts = [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k));
   for (const p of parts) {
@@ -1952,6 +2079,7 @@ test('XLSX-R11-05: 不同图表类型组合（bar+line+pie）全部严格合法'
     assert.ok(d.ok, `drawing1 invalid: ${d.error}`);
     const c = checkAllChartParts(zip);
     assert.ok(c.ok, `chart invalid: ${c.error}`);
+    // 三种类型都在
     const all = zip.get('xl/charts/chart1.xml').toString('utf8') + zip.get('xl/charts/chart2.xml').toString('utf8') + zip.get('xl/charts/chart3.xml').toString('utf8');
     assert.match(all, /c:barChart/); assert.match(all, /c:lineChart/); assert.match(all, /c:pieChart/);
   } finally { cleanup(root); }
@@ -1966,22 +2094,39 @@ test('XLSX-R11-06: 无图表普通 XLSX 全部 part 严格合法', async () => {
       sheets: [{ name: 'S1', headers: ['a', 'b', 'c'], rows: [[1, 2, 3], [4, 5, 6]] }],
     }, ctx);
     const zip = parseZip(fs.readFileSync(r.path));
+    // 全部 .xml / .rels part 严格解析
     const parts = [...zip.keys()].filter(k => k.endsWith('.xml') || k.endsWith('.rels'));
     for (const p of parts) {
       const res = strictXmlCheck(zip.get(p).toString('utf8'));
       assert.ok(res.ok, `${p} invalid: ${res.error}`);
     }
-    assert.equal([...zip.keys()].filter(k => /^xl\/(charts|drawings)\
+    // 不应有 chart/drawing part
+    assert.equal([...zip.keys()].filter(k => /^xl\/(charts|drawings)\//.test(k)).length, 0, 'no chart/drawing parts for plain xlsx');
   } finally { cleanup(root); }
 });
 
+// ── R13 自动回归：固化 R12 两处生产修复（ContentType + 锚点方向）────────
+// 【做什么】把 R12 真实 Excel 16 发现的两个缺陷固化为自动化回归测试：
+//   R13-01~03 ContentType 正确性（drawing 用 ...drawing+xml、chart 用 ...drawingml.chart+xml，无错误残留）
+//   R13-04~06 drawing→chart 关系完整性（单图/多图/多 sheet 隔离，引用全部指向存在的 chart part）
+//   R13-07~10 锚点方向与边界（toCol>fromCol 且 toRow>fromRow，col=10/12 历史故障边界、连续布局、大位置不超范围）
+// 【为什么存在】R11 的 openpyxl/严格 XML 测试不校验 ContentType 值与锚点方向语义，
+//   导致 R12 真实 Excel 16 才暴露这两类缺陷。本组测试用真实生成 + 读 ZIP 内真实 XML 做
+//   结构化验证（解析锚点坐标、逐个 Override 比对 ContentType、关系 Target 指向存在 chart），
+//   不用正则计数代替结构验证。
+// 【如何实现】复用本文件 strictXmlCheck（栈式标签配对）+ parseZip + makeCtx，
+//   额外用 DOM 级解析提取 twoCellAnchor 的 from/to 坐标做方向/范围断言。
+// 【与谁关联】tools/document-create.mjs（buildDrawingAnchorXml / postProcessNativeCharts 的 ContentType 注入）
+// 【不可破坏的约定】只增不改——保留上方 XLSX-R11-01~06 全部既有测试，不删除、不跳过、不降断言。
 
 const CT_DRAW_OK = 'application/vnd.openxmlformats-officedocument.drawing+xml';
 const CT_CHART_OK = 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
 
+/** 从 drawing XML 提取全部 twoCellAnchor 的 from/to 坐标（DOM 解析，非正则计数） */
 function extractAnchors(drawingXml) {
   const XDR = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
   const anchors = [];
+  // 用正则逐 anchor 块解析（drawing 结构固定：from/to 各含 col/row）
   const anchorRe = /<xdr:twoCellAnchor>[\s\S]*?<xdr:from>[\s\S]*?<\/xdr:from>[\s\S]*?<xdr:to>[\s\S]*?<\/xdr:to>[\s\S]*?<\/xdr:twoCellAnchor>/g;
   let m;
   while ((m = anchorRe.exec(drawingXml)) !== null) {
@@ -2000,6 +2145,7 @@ function extractAnchors(drawingXml) {
   return anchors;
 }
 
+/** 校验所有 drawing 锚点：toCol>fromCol 且 toRow>fromRow、无负坐标、不超 Excel 合法范围 */
 function assertAnchorDirection(zip, label) {
   const drawingFiles = [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k));
   let checked = 0;
@@ -2018,15 +2164,19 @@ function assertAnchorDirection(zip, label) {
   return checked;
 }
 
+/** 校验 [Content_Types].xml：每个 drawing part 用 ...drawing+xml、每个 chart part 用 ...drawingml.chart+xml、无错误残留 */
 function assertContentTypes(zip, label) {
   const ct = zip.get('[Content_Types].xml').toString('utf8');
+  // 无错误残留
   assert.ok(!ct.includes('drawingml+xml'), `${label}: [Content_Types] must not contain wrong ...drawingml+xml`);
+  // 每个 drawing part 的 Override ContentType 必须是 ...drawing+xml
   for (const f of [...zip.keys()].filter(k => /^xl\/drawings\/drawing\d+\.xml$/.test(k))) {
     const pn = '/' + f;
     const m = ct.match(new RegExp('PartName="' + pn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '" ContentType="([^"]+)"'));
     assert.ok(m, `${label}: missing Override for ${pn}`);
     assert.equal(m[1], CT_DRAW_OK, `${label}: ${pn} ContentType=${m[1]} (expected ${CT_DRAW_OK})`);
   }
+  // 每个 chart part 的 Override ContentType 必须是 ...drawingml.chart+xml
   for (const f of [...zip.keys()].filter(k => /^xl\/charts\/chart\d+\.xml$/.test(k))) {
     const pn = '/' + f;
     const m = ct.match(new RegExp('PartName="' + pn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '" ContentType="([^"]+)"'));
@@ -2035,6 +2185,7 @@ function assertContentTypes(zip, label) {
   }
 }
 
+/** 校验 drawing.rels 的每个 chart 引用指向真实存在的 chart part（结构验证，非正则计数） */
 function assertDrawingRelsIntegrity(zip, label) {
   const names = new Set(zip.keys());
   for (const f of [...zip.keys()].filter(k => /^xl\/drawings\/_rels\/drawing\d+\.xml\.rels$/.test(k))) {
@@ -2092,6 +2243,7 @@ test('XLSX-R13-03: [Content_Types].xml 无错误 drawingml+xml 残留且声明�
     }, ctx);
     const zip = parseZip(fs.readFileSync(r.path));
     assertContentTypes(zip, 'R13-03');
+    // 严格 XML 合法
     const ct = zip.get('[Content_Types].xml').toString('utf8');
     assert.ok(strictXmlCheck(ct).ok, '[Content_Types] strict XML valid');
   } finally { cleanup(root); }
@@ -2153,6 +2305,7 @@ test('XLSX-R13-06: 多 sheet drawing 关系隔离（各 sheet 独立 drawing，�
     }, ctx);
     const zip = parseZip(fs.readFileSync(r.path));
     assertDrawingRelsIntegrity(zip, 'R13-06');
+    // sheet1 → drawing1，sheet2 → drawing2
     assert.ok(zip.get('xl/drawings/drawing1.xml'), 'drawing1 (sheet1) exists');
     assert.ok(zip.get('xl/drawings/drawing2.xml'), 'drawing2 (sheet2) exists');
     const d2 = checkDrawingPart(zip, 'xl/drawings/drawing2.xml', 2);
@@ -2217,6 +2370,7 @@ test('XLSX-R13-09: col=10/12 历史故障边界（R12 原始故障：第3图 col
     assert.ok(d.ok, `drawing1: ${d.error}`);
     const n = assertAnchorDirection(zip, 'R13-09');
     assert.ok(n === 3, `checked ${n} anchors (expected 3)`);
+    // 第 3 图 col=12（0-based）→ fromCol=12，必须 toCol>12（旧版 Math.min(...,10) 会得 toCol=10 反向）
     const anchors = extractAnchors(zip.get('xl/drawings/drawing1.xml').toString('utf8'));
     const third = anchors[2];
     assert.equal(third.fromCol, 12, '3rd chart fromCol should be 12');

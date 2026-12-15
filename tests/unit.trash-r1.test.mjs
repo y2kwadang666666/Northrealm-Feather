@@ -1,4 +1,12 @@
-// Tests for unit.trash-r1.
+/**
+ * §NRF-WO-038-R1 回收站安全闭环 + Git 代理真实性测试
+ *
+ * 覆盖：
+ * 1. 删除命令执行前拦截（rm/rmdir/del/rd/Remove-Item/git clean/git rm）
+ * 2. 允许通过的命令（git clean -n / git rm --cached / 非删除命令）
+ * 3. Git 代理环境变量注入（标准 http_proxy/HTTPS_PROXY）
+ * 4. 回收站 delete_file → restore_file 完整流程
+ */
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +28,7 @@ after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+// ── 测试用 ctx 工厂 ──
 function makeCtx(workspaceRoot, configObj = {}) {
   return {
     workspace: {
@@ -32,6 +41,9 @@ function makeCtx(workspaceRoot, configObj = {}) {
   };
 }
 
+// ═══════════════════════════════════════════════════════
+// 第一部分：删除命令执行前拦截
+// ═══════════════════════════════════════════════════════
 
 test('D01: rm 工作区文件 → 拦截', async () => {
   const proj = fs.mkdtempSync(path.join(tmpRoot, 'd01-'));
@@ -110,6 +122,7 @@ test('D08: PowerShell Remove-Item → 拦截', async () => {
 test('D09: 非删除命令 → 不拦截', async () => {
   const proj = fs.mkdtempSync(path.join(tmpRoot, 'd09-'));
   const ctx = makeCtx(proj);
+  // echo 命令不应被拦截
   const result = await executeCommand({ command: 'echo hello' }, ctx);
   assert.ok(!result.denied, 'echo 不应被拦截');
   assert.ok(result.content.includes('hello'), '应正常执行');
@@ -122,11 +135,17 @@ test('D10: git status → 不拦截', async () => {
   assert.ok(!result.denied, 'git status 不应被拦截');
 });
 
+// ═══════════════════════════════════════════════════════
+// 第二部分：Git 代理环境变量注入
+// ═══════════════════════════════════════════════════════
 
 test('P01: HTTP 代理 + git 命令 → 注入 http_proxy', async () => {
   const proj = fs.mkdtempSync(path.join(tmpRoot, 'p01-'));
   const ctx = makeCtx(proj, { proxy: 'http://127.0.0.1:7890' });
+  // 用 git config 命令（安全，不网络）验证 env 注入
+  // 通过 git -c core.sshCommand="echo $http_proxy" 间接验证
   const result = await executeCommand({ command: 'git --version' }, ctx);
+  // 验证不报错即可（代理注入不影响本地 git 命令）
   assert.ok(result.content.includes('git version'), 'git 命令正常执行');
 });
 
@@ -144,12 +163,16 @@ test('P03: SOCKS5 代理 + git 命令 → 注入 socks5h', async () => {
   assert.ok(result.content.includes('git version'), 'SOCKS5 代理下 git 本地命令正常');
 });
 
+// ═══════════════════════════════════════════════════════
+// 第三部分：Git 代理 Mock 真实测试
+// ═══════════════════════════════════════════════════════
 
 let proxyServer;
 let proxyPort;
 
 before(async () => {
   proxyServer = http.createServer((req, res) => {
+    // 记录请求
     if (!proxyServer.requests) proxyServer.requests = [];
     proxyServer.requests.push({ method: req.method, url: req.url });
     res.writeHead(502, { 'Content-Type': 'text/plain' });
@@ -187,6 +210,9 @@ test('PM01: Git clone 通过 HTTP 代理（标准 http_proxy）', async () => {
     setTimeout(() => { child.kill(); resolve({ code: -1, out, err: 'timeout', proxyRequests: proxyServer.requests.length }); }, 10000);
   });
 
+  // 代理应收到请求（或 Git 尝试通过代理连接）
+  // 如果代理返回 502，Git 会报告 "Proxy CONNECT aborted" 或类似错误
+  // 关键是：Git 确实尝试通过代理（而非直连）
   const usedProxy = result.proxyRequests > 0 || /proxy|connect/i.test(result.err);
   assert.ok(usedProxy, `Git 应通过代理（proxyRequests=${result.proxyRequests}, err=${result.err.slice(0,100)}）`);
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -196,6 +222,7 @@ test('PM02: 无代理 → Git 直连', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'feather-git-proxy-pm02-'));
   proxyServer.requests = [];
 
+  // 注册清理：等待 git 进程退出 + 有限重试
   t.after(() => {
     for (let i = 0; i < 5; i++) {
       try {
@@ -204,6 +231,7 @@ test('PM02: 无代理 → Git 直连', async (t) => {
       } catch (e) {
         if (e.code === 'EBUSY' || e.code === 'EPERM') {
           if (i < 4) {
+            // 同步等待 500ms 让 git 进程释放句柄
             const end = Date.now() + 500;
             while (Date.now() < end) { /* spin */ }
             continue;
@@ -229,22 +257,30 @@ test('PM02: 无代理 → Git 直连', async (t) => {
     setTimeout(() => { child.kill(); resolve({ code: -1, out, err: 'timeout', proxyRequests: proxyServer.requests.length }); }, 15000);
   });
 
+  // 无代理时应直连成功（或超时，取决于网络）
+  // 关键：代理不应收到请求
   assert.equal(result.proxyRequests, 0, '无代理时代理不应收到请求');
 });
 
+// ═══════════════════════════════════════════════════════
+// 第四部分：回收站完整流程
+// ═══════════════════════════════════════════════════════
 
 test('F01: delete_file → list_trash → restore_file 完整流程', async () => {
   const proj = fs.mkdtempSync(path.join(tmpRoot, 'f01-'));
   fs.writeFileSync(path.join(proj, 'test.txt'), 'hello world');
 
+  // 1. 删除
   const del = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'test.txt') });
   assert.ok(del.success, '删除应成功');
   assert.ok(!fs.existsSync(path.join(proj, 'test.txt')), '源文件应不存在');
 
+  // 2. 查看
   const list = listTrash(proj);
   assert.ok(list.entries.length >= 1, '回收站应有记录');
   assert.ok(list.entries[0].sourcePath.includes('test.txt'), '应记录原始路径');
 
+  // 3. 恢复
   const res = await restoreTrash({ projectRoot: proj, operationId: del.operationId });
   assert.ok(res.success, '恢复应成功');
   assert.ok(fs.existsSync(path.join(proj, 'test.txt')), '文件应恢复');
@@ -275,11 +311,13 @@ test('F03: 同名文件连续删除不覆盖', async () => {
   const del1 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del1.success);
 
+  // 重新创建同名文件
   fs.writeFileSync(path.join(proj, 'f.txt'), 'v2');
   const del2 = await moveToTrash({ projectRoot: proj, sourcePath: path.join(proj, 'f.txt') });
   assert.ok(del2.success);
   assert.notEqual(del1.operationId, del2.operationId, '两个 operation 应不同');
 
+  // 恢复两个
   const res1 = await restoreTrash({ projectRoot: proj, operationId: del1.operationId, restoreTo: path.join(proj, 'f1.txt') });
   const res2 = await restoreTrash({ projectRoot: proj, operationId: del2.operationId, restoreTo: path.join(proj, 'f2.txt') });
   assert.ok(res1.success && res2.success);

@@ -1,4 +1,29 @@
-// Script: wo035-backend-profile.
+#!/usr/bin/env node
+/**
+ * Backend capability profiling (P2 short tasks + P3 low-frequency runs).
+ *
+ * Collects a working profile for one or more local backends: available
+ * concurrency, stable request frequency, recommended pacing, TTFT, throughput,
+ * and error-recovery behavior. Endpoints and models are supplied via the
+ * environment so the script can be pointed at any OpenAI-compatible service:
+ *
+ *   FEATHER_PROFILE_BASE_URLS  comma-separated list of /v1 endpoints
+ *   FEATHER_PROFILE_MODELS     comma-separated model ids (same order)
+ *
+ * Example:
+ *   FEATHER_PROFILE_BASE_URLS="http://127.0.0.1:PORT/v1" \
+ *   FEATHER_PROFILE_MODELS="your-model-id" node scripts/wo035-backend-profile.mjs
+ *
+ * Graded strategy (no unbounded pressure):
+ *   P2  5 short task types x 2 rounds = 10 single requests per backend
+ *   P3  3 consecutive requests to observe stability
+ *   P4  long-running pressure is intentionally not performed.
+ *
+ * Safety: the script issues inference requests only. If a run sees repeated
+ * failures it stops applying further load and records the load level at which
+ * the anomaly appeared. It never starts, stops, or restarts a model service,
+ * and it does not recover a test by restarting one.
+ */
 import { chatStream } from '../models/gateway.mjs';
 
 const urls = (process.env.FEATHER_PROFILE_BASE_URLS || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -16,6 +41,7 @@ const BACKENDS = urls.map((u, i) => ({
   profile: 'detected at runtime',
 }));
 
+// P2: five short task types
 const P2_TESTS = [
   { id: 'T1', label: 'simple question', prompt: 'What is 2+2? Answer with just the number.' },
   { id: 'T2', label: 'reasoning',       prompt: 'If Alice is taller than Bob, and Bob is taller than Carol, who is the shortest? One word.' },
@@ -26,6 +52,7 @@ const P2_TESTS = [
   { id: 'T5', label: 'long output',     prompt: 'Write a one-paragraph summary of the solar system in about 80 words.' },
 ];
 
+// P3: three consecutive identical requests to observe stability
 const P3_PROMPT = 'What is 3*7? Answer with just the number.';
 
 async function doRequest(be, prompt, tools, toolChoice, maxTokens, timeoutMs) {

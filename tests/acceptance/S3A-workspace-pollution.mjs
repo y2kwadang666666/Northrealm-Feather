@@ -1,4 +1,16 @@
-// Tests for S3A-workspace-pollution.
+/**
+ * S3A：工作区污染对照实验
+ * 目的：验证 B04 中 T2/T4 的 H06 失败是否由工作区累积状态造成。
+ *
+ * A 组：共享工作区（连续执行 T1→T2→T3→T4→T5，文件状态逐轮累积）
+ * B 组：独立工作区副本（每个任务从相同初始状态开始）
+ *
+ * 保持：模型/预算/验收标准一致。
+ * 记录：任务开始前文件哈希、步骤数、终止原因、成功/失败。
+ *
+ * 用法：node tests/acceptance/S3A-workspace-pollution.mjs [rounds]
+ *   rounds 默认 3
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -12,7 +24,7 @@ import { createWorkspaceGuard } from '../../runtime/paths.mjs';
 import { runTask } from '../../core/loop.mjs';
 
 const minutes = parseInt(process.argv[2] || '3', 10);
-const ROUNDS = minutes;
+const ROUNDS = minutes; // 每轮 5 个任务
 const cfg = resolveModelConfig({});
 const ctxWindow = 32768;
 const MAX_STEPS = 8;
@@ -24,10 +36,12 @@ const DATA_A = path.join(os.tmpdir(), 'nrf-accept-s3a-data-a');
 const DATA_B = path.join(os.tmpdir(), 'nrf-accept-s3a-data-b');
 const REPORT = path.join(os.tmpdir(), 'nrf-accept-s3a-report.json');
 
+// 初始工作区内容（与 B04 T1 完成后的状态一致）
 function setupBaseWorkspace(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  // T1 完成后的状态：hello.js 正确 + 测试通过
   fs.writeFileSync(path.join(dir, 'src', 'hello.js'),
     'export function greet(name) {\n  return "Hello, " + name + "!";\n}\n');
   fs.writeFileSync(path.join(dir, 'test', 'hello.test.js'),
@@ -35,6 +49,7 @@ function setupBaseWorkspace(dir) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 's3a', type: 'module' }, null, 2));
 }
 
+// 创建带 bug 的版本（T2 的初始状态）
 function setupT2Workspace(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
@@ -46,6 +61,7 @@ function setupT2Workspace(dir) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 's3a', type: 'module' }, null, 2));
 }
 
+// 创建需要重构的状态（T4 的初始状态）
 function setupT4Workspace(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
@@ -117,6 +133,7 @@ async function runTaskOnWorkspace(wsDir, dataDir, task, label) {
   };
 }
 
+// ─── 执行 ───
 console.log(`S3A: 工作区污染对照, ${ROUNDS} 轮 × 2 任务 (T2/T4), maxSteps=${MAX_STEPS}`);
 console.log(`Model: ${cfg.model}, ctx=${ctxWindow}`);
 
@@ -124,15 +141,17 @@ const resultsA = [];
 const resultsB = [];
 
 for (let r = 0; r < ROUNDS; r++) {
+  // A 组：共享工作区（累积状态）
   const aWs = path.join(A_WS, `round-${r}`);
   setupBaseWorkspace(aWs);
   for (const task of TASKS) {
-    task.setup(aWs);
+    task.setup(aWs); // 设置该任务的初始状态
     const res = await runTaskOnWorkspace(aWs, DATA_A, task, `A-r${r}`);
     resultsA.push(res);
     console.log(`A r${r} ${task.name}: ${res.state} ${res.steps}st ${res.ms}ms changed=${res.filesChanged}`);
   }
 
+  // B 组：独立工作区（每次重置）
   for (const task of TASKS) {
     const bWs = path.join(B_DIR, `r${r}-${task.name}`);
     task.setup(bWs);
@@ -142,6 +161,7 @@ for (let r = 0; r < ROUNDS; r++) {
   }
 }
 
+// ─── 汇总 ───
 function summarize(results, label) {
   const pass = results.filter(r => r.state === 'COMPLETED').length;
   const fail = results.filter(r => r.state !== 'COMPLETED').length;

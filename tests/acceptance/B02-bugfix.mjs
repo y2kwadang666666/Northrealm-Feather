@@ -1,4 +1,7 @@
-// Tests for B02-bugfix.
+/**
+ * B02：已有工程缺陷修复（真实模型）
+ * 目标：给定有 bug 的 mini 项目，灵羽定位根因、最小修复、测试通过。
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -20,13 +23,14 @@ fs.mkdirSync(path.join(WORKSPACE, 'src'), { recursive: true });
 fs.mkdirSync(path.join(WORKSPACE, 'test'), { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// 写入有 bug 的项目
 fs.writeFileSync(path.join(WORKSPACE, 'package.json'), JSON.stringify({ name: 'b02', version: '1.0.0', scripts: { test: 'node test/test.js' } }, null, 2));
 fs.writeFileSync(path.join(WORKSPACE, 'src/utils.js'), [
   "export function add(a, b) {",
   "  return a + b;",
   "}",
   "export function multiply(a, b) {",
-  "  return a + b;",
+  "  return a + b;",  // BUG: 应该是 a * b
   "}",
   "export function divide(a, b) {",
   "  if (b === 0) throw new Error('division by zero');",
@@ -72,6 +76,7 @@ console.log(`\n[B02 RESULT] state=${task.state} steps=${task.stepIndex} elapsed=
 console.log(`  prompt_tokens=${lastUsage.prompt_tokens ?? '?'} completion_tokens=${lastUsage.completion_tokens ?? '?'}`);
 console.log(`  tool_calls=${toolCalls}`);
 
+// 验证测试通过
 const { execSync } = await import('node:child_process');
 let testPass = false;
 try {

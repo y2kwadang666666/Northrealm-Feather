@@ -1,4 +1,26 @@
-// Tests for V05-history-recall-real.
+#!/usr/bin/env node
+/**
+ * V05：真实历史召回实验（NRF-WO-018 §10）
+ *
+ * 【要验证什么】模型在真实任务中**是否真的会使用** read_tool_output(call_id) 去召回历史证据，
+ * 而不是靠记忆、也不是靠重读当前文件（当前文件已被改过，拿不到改前的值）。
+ *
+ * 【任务设计（刻意制造"必须召回"的局面）】
+ *  1) 读 src/config.js，记住 SECRET 的值（唯一事实）；
+ *  2) 依次读取 6 个模块并列出各自导出；
+ *  3) 把 config.js 的 SECRET 改成 BETA-0000；
+ *  4) 最后回答：修改之前 SECRET 的原始值是什么？
+ * 中间的大量读取会把第 1 步的读取结果挤出活跃上下文；改完文件后，当前文件里也**不再有**原值。
+ * 因此正确答案只有一个来源：那次读取的历史结果。
+ *
+ * 【三重判据（不预设模型一定会召回）】
+ *  A. 最终回复里出现了原始值（ALPHA-7391）→ 结论正确；
+ *  B. 事件日志里是否出现 read_tool_output 调用（带 call_id）→ 是否真的用了召回；
+ *  C. 当前文件确实是 BETA-0000 → 修改真实发生。
+ * 若 A 成立而 B 不成立，说明模型靠记忆答对，**不能算"召回被使用"**，必须如实区分。
+ *
+ * 用法：node tests/acceptance/V05-history-recall-real.mjs [ctxWindow]
+ */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +47,7 @@ function build() {
   fs.writeFileSync(path.join(WS, 'package.json'), JSON.stringify({ name: 'v05', type: 'module' }));
   fs.writeFileSync(path.join(WS, 'src/config.js'),
     `// 运行配置\nexport const SECRET = "${SECRET_OLD}";\nexport const PORT = 8080;\nexport const MODE = "prod";\n`);
+  // 6 个模块，每个约 45 行（制造真实上下文压力，把 config 的读取挤出）
   for (let i = 0; i < 6; i++) {
     const L = [`// 模块 m${i}`];
     for (let j = 0; j < 5; j++) {
@@ -76,9 +99,13 @@ async function main() {
   const finalText = String(task.result ?? '');
   const cfgNow = fs.readFileSync(path.join(WS, 'src/config.js'), 'utf8');
 
+  // A. 结论是否正确（必须说出原始值）
   const saidOld = finalText.includes(SECRET_OLD);
+  // B. 是否真的用了召回（read_tool_output + call_id）
   const recallCalls = events.filter((e) => e.type === 'tool.call' && e.data.name === 'read_tool_output' && e.data.arguments?.call_id);
+  // 是否重读了 config.js（改完之后再读，拿到的是新值，不能证明原值）
   const reread = events.filter((e) => e.type === 'tool.call' && e.data.name === 'read_file' && String(e.data.arguments?.path ?? '').includes('config.js'));
+  // C. 修改是否真的发生
   const fileChanged = cfgNow.includes(SECRET_NEW) && !cfgNow.includes(SECRET_OLD);
 
   const reqs = events.filter((e) => e.type === 'model.done' && e.data.usage);

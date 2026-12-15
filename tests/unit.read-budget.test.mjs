@@ -1,4 +1,14 @@
-// Tests for unit.read-budget.
+/**
+ * 【做什么】剩余预算规划的行为级验收（工作令 §5.1 A-G / §5.2）。
+ *
+ * 【为什么存在】此前只有"读源码字符串"的断言，只能防止改回错误口径，
+ * 无法证明真实数值行为正确。本文件直接调用 planReadBudget 与 read_file，
+ * 用具体数字验证：剩余预算下降时展开数量必须下降、单次预算必须收紧、
+ * 完整文件可容纳时不得截断、极小预算时输出总量仍受控。
+ *
+ * 【与谁关联】core/loop.mjs（planReadBudget）、core/context.mjs（buildContext 预算）、
+ *            tools/fs.mjs（read_file 的预算感知）
+ */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,10 +44,11 @@ describe('[§5.1] 预算规划行为（A/B/E）', () => {
 
   test('E. 同批多个调用不会按"总预算"分摊（只按剩余预算）', () => {
     const hist = 8200;
-    const used = 7000;
+    const used = 7000; // 只剩 1200
     const one = planReadBudget({ histBudget: hist, usedHistory: used, batchN: 1 });
     const many = planReadBudget({ histBudget: hist, usedHistory: used, batchN: 7 });
     assert.ok(many.perToolBudget <= one.perToolBudget, '批量越大，单个预算不得变大');
+    // 关键：单批用满 7 个时，总预算（7×perTool）不得突破剩余历史
     assert.ok(many.perToolBudget * Math.min(7, Math.max(1, many.fullFilesAffordable)) <= planReadBudget({ histBudget: hist, usedHistory: used }).remainingHistory * 0.72 + 200 * 7,
       '批量展开的总量必须受剩余预算约束');
   });

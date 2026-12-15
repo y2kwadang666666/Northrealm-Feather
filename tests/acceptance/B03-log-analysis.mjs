@@ -1,4 +1,8 @@
-// Tests for B03-log-analysis.
+/**
+ * B03：长日志与多文件分析（真实模型）
+ * 目标：给定 3 个关联文件（日志+配置+说明），定位跨文件关联的唯一事实。
+ * 验证：文件读取、信息关联、精确答案（不可猜测）。
+ */
 import { resolveModelConfig } from '../../runtime/model-config.mjs';
 import { createSessionStore } from '../../storage/session.mjs';
 import { createToolRegistry } from '../../tools/registry.mjs';
@@ -19,8 +23,10 @@ fs.rmSync(DATA_DIR, { recursive: true, force: true });
 fs.mkdirSync(WORKSPACE, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
+// 唯一验证事实：部署密钥的过期时间
 const SECRET_FACT = '2027-03-15T08:00:00Z';
 
+// 日志文件（含干扰信息 + 关键线索）
 const logLines = [];
 for (let i = 0; i < 80; i++) {
   logLines.push(`2026-12-01T10:${String(Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}Z [INFO] service-${i%5} heartbeat ok`);
@@ -29,6 +35,7 @@ logLines.splice(40, 0, `2026-12-01T10:40:00Z [WARN] cert-rotation: key "deploy-k
 logLines.splice(55, 0, `2026-12-01T10:55:00Z [INFO] cert-rotation: next rotation window opens 2026-12-15`);
 fs.writeFileSync(path.join(WORKSPACE, 'app.log'), logLines.join('\n'));
 
+// 配置文件
 fs.writeFileSync(path.join(WORKSPACE, 'config.yaml'), [
   'service:',
   '  name: northrealm-api',
@@ -39,6 +46,7 @@ fs.writeFileSync(path.join(WORKSPACE, 'config.yaml'), [
   '  # NOTE: deploy key rotation tracked in ops calendar',
 ].join('\n'));
 
+// 说明文件
 fs.writeFileSync(path.join(WORKSPACE, 'README.md'), [
   '# Northrealm API',
   '',
