@@ -824,11 +824,17 @@ const server = http.createServer(async (req, res) => {
  // API: 创建会话
     if (pathname === '/api/sessions' && req.method === 'POST') {
       const body = await readBody(req);
+      // 【NRF-WO-080 P01 修复】此前新建会话未传 provider → storage/session.mjs 落默认
+      // 'openai-compatible'（与 /api/chat 的 activeModelObj?.provider || config.provider || 'openai'
+      // 不一致，Ollama 原生路由被绕过）。这里与 /api/chat 对齐传入真实 provider。
+      const activeModelObj = (Array.isArray(config.models) &&
+        config.models.find((m) => m.name === config.name)) || null;
       const session = store.create({
         workspace: WORKSPACE,
         model: {
           baseURL: config.baseURL,
           model: config.model,
+          provider: activeModelObj?.provider || config.provider || 'openai',
           contextWindow: config.contextWindow,
           maxOutputTokens: config.maxOutputTokens,
         },
@@ -1372,6 +1378,31 @@ const server = http.createServer(async (req, res) => {
           session.artifactDir = store.artifactDirOf(session.id);
           sessions.set(session.id, session);
         }
+        // 【NRF-WO-080 P01 修复】配置模型之前创建的会话，meta.model 固化为空（baseURL:'', model:''），
+        // 之后用户配置好模型再用同一会话发消息 → /api/chat 复用旧 meta → gateway 恒报
+        // CONFIG_INVALID「baseURL 未配置」，用户表现为"配置完毕模型后仍无法对话"。
+        // 最小修复：仅当会话 model 为空且当前配置有有效模型时，用当前活动模型补齐
+        // （内存 + meta.json 写回），使旧会话自愈；正常会话的模型固化语义不变。
+        {
+          const mm = session.meta?.model || {};
+          if ((!mm.baseURL || !mm.model) && config.baseURL && config.model) {
+            session.meta.model = {
+              baseURL: config.baseURL,
+              provider: activeModelObj?.provider || config.provider || 'openai',
+              model: config.model,
+              contextWindow: config.contextWindow,
+              maxOutputTokens: config.maxOutputTokens,
+            };
+            try {
+              if (session.dir) {
+                fs.writeFileSync(
+                  path.join(session.dir, 'meta.json'),
+                  JSON.stringify(session.meta, null, 2), 'utf8',
+                );
+              }
+            } catch { /* 写回失败不阻断本次对话（内存已补全） */ }
+          }
+        }
         sessionRef = session;
 
         const registry = createRegistry();
@@ -1766,11 +1797,16 @@ const server = http.createServer(async (req, res) => {
           sessions.set(body.sessionId, sess);
         } else if (!sess) {
           // 'new' 或内存中不存在但磁盘存在 → 创建新会话
+          // 【NRF-WO-080 P01】与 /api/chat 对齐：传入真实 provider，避免默认 'openai-compatible'
+          // 绕过 Ollama 原生路由（同 /api/sessions 创建修复）。
+          const attModelObj = (Array.isArray(config.models) &&
+            config.models.find((m) => m.name === config.name)) || null;
           sess = store.create({
             workspace: WORKSPACE,
             model: {
               baseURL: config.baseURL,
               model: config.model,
+              provider: attModelObj?.provider || config.provider || 'openai',
               contextWindow: config.contextWindow,
               maxOutputTokens: config.maxOutputTokens,
             },
