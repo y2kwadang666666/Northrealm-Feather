@@ -165,6 +165,20 @@ runner('P04: 预览类型切换不复活旧内容，迟到的文件响应不得�
     assert.match(html.src, /^\/api\/preview\?path=old\.html$/);
     await waitFor(() => evaluate("(window.__previewMsgs || []).includes('PREVIEW_SCRIPT_OK')"), '预览页面内联脚本实际执行');
     assert.equal(html.toggleHidden, false, 'HTML 文件应显示源码/预览切换');
+    const openInBrowser = await evaluate(`(() => {
+      const b = document.querySelector('#pv-act-open-browser');
+      if (!b) return null;
+      const hidden = b.hidden;
+      window.__openedUrl = null;
+      const orig = window.open;
+      window.open = (u) => { window.__openedUrl = String(u); return null; };
+      b.click();
+      window.open = orig;
+      return { hidden, opened: window.__openedUrl, text: b.textContent.trim() };
+    })()`);
+    assert.ok(openInBrowser && openInBrowser.hidden === false, 'HTML 文件应显示“浏览器打开”操作');
+    assert.equal(openInBrowser.opened, '/api/preview?path=old.html', '浏览器打开应在新标签页加载可执行预览文档');
+    assert.match(openInBrowser.text || '', /浏览器打开/);
     const prevResp = await fetch(`${server.base}/api/preview?path=old.html`);
     assert.equal(prevResp.status, 200);
     assert.match(await prevResp.text(), /OLD_HTML/);
@@ -186,6 +200,7 @@ runner('P04: 预览类型切换不复活旧内容，迟到的文件响应不得�
     })()`);
     assert.ok(img.naturalWidth > 0, 'PNG 预览图必须成功解码');
     assert.equal(img.toggleHidden, true, '图片预览不得保留 HTML/SVG 切换按钮');
+    assert.equal(await evaluate("document.querySelector('#pv-act-open-browser')?.hidden"), true, '非 HTML 文件不显示浏览器打开按钮');
     assert.equal(img.htmlSource, null, '图片预览应清理上一 HTML 源码');
     assert.equal(img.svgSource, null, '图片预览应清理上一 SVG 源码');
 
