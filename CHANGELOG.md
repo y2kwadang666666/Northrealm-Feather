@@ -2,6 +2,52 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.9.0] - 2026-12-15
+
+### Major release — Agent collaboration, GUI, and reliability
+
+A significant feature and reliability release, spanning 113 commits since v0.8.2.
+
+**Agent collaboration & dual-model system**
+- Dual-Agent (Developer + Reviewer) collaboration with structured verdicts,
+  information isolation, and rework loops.
+- AI Champion competition mode with independent arbitration model.
+- Free model role assignment (dev/review/arbitration) across Ollama,
+  llama.cpp, and Strata backends.
+- Adaptive dual-model scheduling with backend health checks and load control.
+
+**GUI product experience**
+- Full internationalization (10 languages) across all panels, settings,
+  and chat UI.
+- Model configuration center with CRUD, inference parameters, KV settings,
+  and API key protection.
+- Settings panel (general / personalization / agent / memory / security /
+  data / about).
+- File preview system: SVG (visual render + source toggle), HTML (iframe
+  preview + source), PNG/JPG, TXT, JSON, with Blob URL lifecycle management
+  and CSP hardening.
+- Active file tracker, file drag-and-drop into chat, multi-tab document
+  viewer with preview tabs.
+- Session persistence, model status indicators, task control (pause /
+  resume / cancel).
+
+**Reliability & context management**
+- Adaptive load control with backend degradation and recovery.
+- Dynamic execution budget with step-limit calibration.
+- KV cache awareness and context budget governance.
+- Project memory, user requirement extraction, and constraint continuity.
+- Crash recovery, journal restoration, and attempt lifecycle management.
+- 1004 automated tests (1002 pass, 1 known model-dependent, 1 todo).
+
+**Document creation**
+- Inherited from v0.8.2: Word, Excel (native editable charts), PowerPoint,
+  Markdown, HTML, multi-source synthesis, existing-document modification.
+
+**Infrastructure**
+- Green portable deployment (bundled Node.js runtime).
+- 10-language README and documentation.
+- Apache-2.0 license.
+
 ## [0.8.2] - 2026-12-10
 
 ### Native document creation foundation — released

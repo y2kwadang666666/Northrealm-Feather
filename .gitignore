@@ -34,6 +34,22 @@ docs/wo/
 docs/WO/
 # 工作令文档按前缀命名（WO-030/040/050/053 等），目录规则不匹配文件，需显式通配
 docs/WO-*.md
+# 测试结果数据（内部，不公开）
+docs/*-results.json
+docs/long-*.json
+docs/stability-*.json
+docs/memory-*.json
+docs/persistence-*.json
+docs/recovery-*.json
+docs/resource-*.json
+docs/capability-*.json
+docs/event-*.json
+docs/fault-*.json
+docs/ollama-*.json
+docs/long-task-*.json
+docs/long-session-*.json
+# 发布文章（不公开）
+docs/articles/
 # 研究资料（不随项目分发）
 research/
 
