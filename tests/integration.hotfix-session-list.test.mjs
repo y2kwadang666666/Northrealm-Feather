@@ -149,7 +149,7 @@ async function openBrowser(base, profile) {
 
 const runner = BROWSER ? test : (name, fn) => test(name, { skip: 'no browser available' }, () => {});
 
-runner('S01-S10: 新建对话后历史列表保持完整并显示中文会话', async () => {
+runner('S01-S12: 新建对话后历史列表保持完整，并拒绝迟到与失败响应', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hotfix0901-'));
   const workspace = path.join(home, 'workspace');
   const profile = path.join(home, 'profile');
@@ -195,6 +195,51 @@ runner('S01-S10: 新建对话后历史列表保持完整并显示中文会话', 
     await send('Page.reload', { ignoreCache: true });
     await waitFor(() => evaluate("document.readyState === 'complete'"), 'restart reload ready');
     await waitFor(async () => (await count()) >= initial + 3, 'S05 restart keeps sessions');
+
+    // S11 迟到的旧列表响应不得覆盖较新的列表。
+    await evaluate(`(() => {
+      if (!window.__origFetch) window.__origFetch = window.fetch;
+      let n = 0;
+      window.fetch = async (u, o) => {
+        const method = (o && o.method) || 'GET';
+        if (String(u) === '/api/sessions' && method === 'GET') {
+          n += 1;
+          if (n === 1) {
+            await new Promise((r) => setTimeout(r, 900));
+            return new Response(JSON.stringify({ sessions: [{ id: 'stale-only', title: 'STALE_ONLY' }] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+        return window.__origFetch(u, o);
+      };
+    })()`);
+    const beforeRace = await count();
+    await evaluate("(() => { const i = document.querySelector('#session-search'); i.value = '历史'; i.dispatchEvent(new Event('input')); })()");
+    await sleep(80);
+    await newChat();
+    await sleep(1100);
+    assert.ok((await count()) >= beforeRace + 1, '迟到旧响应不得覆盖最新会话列表');
+    assert.equal((await titles()).some((x) => x.includes('STALE_ONLY')), false, '迟到旧数据不得出现在列表');
+    assert.ok((await titles()).some((x) => x.includes('历史会话5 标记SEED5')), '真实历史会话必须保留');
+
+    // S12 GET 非 2xx 不得按空列表覆盖已有历史。
+    await evaluate(`(() => {
+      const orig = window.__origFetch;
+      window.fetch = async (u, o) => {
+        const method = (o && o.method) || 'GET';
+        if (String(u) === '/api/sessions' && method === 'GET') {
+          return new Response(JSON.stringify({ sessions: [] }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        }
+        return orig(u, o);
+      };
+    })()`);
+    const before500 = await count();
+    await evaluate('loadSessions()');
+    await sleep(250);
+    assert.equal(await count(), before500, '列表接口失败不得清空已有历史');
+    await evaluate('window.fetch = window.__origFetch');
 
     // S06 创建失败保留原列表。
     const beforeFail = await count();

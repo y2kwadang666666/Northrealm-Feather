@@ -17,6 +17,7 @@
 
 // State
 let currentSessionId = null;
+let sessionsLoadSeq = 0;
 let isRunning = false;
 let lang = 'zh';
 let modelStatusTimer = null;
@@ -910,10 +911,14 @@ function renderModelCards(data) {
 
 // Sessions
 async function loadSessions() {
+  // 列表可能被搜索、新建、删除并发触发；只允许最后一次请求落地，避免迟到旧响应覆盖新状态。
+  const seq = ++sessionsLoadSeq;
+  const search = ($('#session-search')?.value || '').toLowerCase();
   try {
     const r = await fetch('/api/sessions');
+    if (!r.ok) throw new Error('load sessions failed: ' + r.status);
     const data = await r.json();
-    const search = ($('#session-search')?.value || '').toLowerCase();
+    if (seq !== sessionsLoadSeq) return;
     // 先构建完整列表再替换 DOM：即使某条会话渲染时抛错，也不会留下半截空白侧栏。
     const frag = document.createDocumentFragment();
     (data.sessions || []).forEach((s) => {
@@ -942,9 +947,10 @@ async function loadSessions() {
       };
       frag.appendChild(div);
     });
+    if (seq !== sessionsLoadSeq) return;
     sessionList.replaceChildren(frag);
   } catch (e) {
-    console.error('loadSessions:', e);
+    if (seq === sessionsLoadSeq) console.error('loadSessions:', e);
   }
 }
 
