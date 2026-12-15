@@ -1375,6 +1375,7 @@ let currentDocPath = null;
 let docHtmlSource = null;
 let docSvgSource = null;
 let docViewMode = 'preview';
+let docLoadSeq = 0;
 /** 预览栏已打开的文件标签：path -> { name } */
 const openFiles = new Map();
 
@@ -1439,6 +1440,7 @@ function renderPreviewTabs() {
 
 /** 预览栏空态（无打开文件） */
 function showPreviewEmpty() {
+  docLoadSeq += 1;
   docPath.textContent = '';
   docHtmlSource = null;
   docSvgSource = null;
@@ -1666,6 +1668,13 @@ function initDocViewToggle() {
 }
 
 async function loadDocContent(filePath) {
+  // 快速切换标签或自动刷新时，只允许最后一次加载落地；同时清掉上一文件的渲染源，防止旧 HTML/SVG 复活。
+  const seq = ++docLoadSeq;
+  docHtmlSource = null;
+  docSvgSource = null;
+  _revokeSvgBlob();
+  setDocViewToggle(false);
+  docViewMode = 'preview';
  // 加载反馈
   docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
   docContent.className = 'doc-content';
@@ -1676,14 +1685,17 @@ async function loadDocContent(filePath) {
  // （位图继续走下方二进制 <img> 路径）
     if (SVG_EXT_RE.test(filePath)) {
       const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
+      if (seq !== docLoadSeq) return;
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
+        if (seq !== docLoadSeq) return;
         const errMsg = d.error || t('docError');
         docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
         docContent.className = 'doc-content';
         return;
       }
       const data = await r.json();
+      if (seq !== docLoadSeq) return;
       docPath.textContent = data.path;
       const btnRefresh = $('#btn-doc-refresh');
       if (btnRefresh) btnRefresh.title = t('docReload');
@@ -1706,14 +1718,17 @@ async function loadDocContent(filePath) {
     }
  // 文本：显式 json=1，避免服务端把它当二进制处理
     const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
+    if (seq !== docLoadSeq) return;
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
+      if (seq !== docLoadSeq) return;
       const errMsg = d.error || t('docError');
       docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
       docContent.className = 'doc-content';
       return;
     }
     const data = await r.json();
+    if (seq !== docLoadSeq) return;
     docPath.textContent = data.path;
     const btnRefresh = $('#btn-doc-refresh');
     if (btnRefresh) btnRefresh.title = t('docReload');
@@ -1743,6 +1758,7 @@ async function loadDocContent(filePath) {
     }
     docContent.scrollTop = 0;
   } catch (e) {
+    if (seq !== docLoadSeq) return;
     docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(e.message)}</div></div>`;
     docContent.className = 'doc-content';
   }
