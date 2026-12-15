@@ -1361,6 +1361,14 @@ const server = http.createServer(async (req, res) => {
         const activeModelObj = (Array.isArray(config.models) &&
           config.models.find((m) => m.name === config.name)) || null;
         let session = sessions.get(sessionId);
+        // 【NRF-WO-080 P02 修复】服务重启后旧会话不在内存 Map：此前直接 store.create 新建会话，
+        // 用户选中旧会话发消息实际写到新会话（sessionId 变了、历史割裂，列表越积越多）。
+        // 与 /api/inject 已有逻辑（"查找已有 session（内存或磁盘）"）同口径：先 store.open
+        // 复用磁盘会话，再兜底新建；找不到才新建（保持原行为）。
+        if (!session && sessionId) {
+          try { session = store.open(sessionId); } catch { /* not found */ }
+          if (session) sessions.set(session.id, session);
+        }
         if (!session) {
           session = store.create({
             workspace: WORKSPACE,

@@ -160,3 +160,60 @@ test('H2: 已配置模型后 /api/sessions 创建的会话带正确 provider（�
     assert.equal(meta.model.provider, 'openai');
   });
 });
+
+test('H3: 重启后旧会话继续用同一 session id（store.open 复用）+ 空 model 自愈', async () => {
+  const modelSrv = await startMockModel();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wo080-restart-home-'));
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wo080-restart-ws-'));
+  fs.mkdirSync(path.join(home, 'config'), { recursive: true });
+  fs.mkdirSync(path.join(wsDir, 'src'), { recursive: true });
+  const cfgPath = path.join(home, 'config', 'feather.json');
+  // server#1：配置为空（用户先开页面/新建会话的时间点）
+  fs.writeFileSync(cfgPath, JSON.stringify({ models: [], activeModel: '', workspace: wsDir }, null, 2), 'utf8');
+  const boot = async () => {
+    const port = await freePort();
+    const child = spawn(process.execPath, ['gui/server.mjs', '--port', String(port)], {
+      cwd: ROOT,
+      env: { ...process.env, FEATHER_HOME: home, FEATHER_GUI_PORT: String(port), FEATHER_WORKSPACE: wsDir, FEATHER_LANG: 'en' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    await waitPort(port);
+    return { port, child };
+  };
+  let s1; let s2;
+  try {
+    s1 = await boot();
+    const created = await req(s1.port, 'POST', '/api/sessions', {});
+    const sessionId = JSON.parse(created.body).id;
+    s1.child.kill();
+    await new Promise((r) => setTimeout(r, 300));
+
+    // 用户在重启前配置好模型（写入 config 文件，服务#2 启动时加载）
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      activeModel: 'm1', workspace: wsDir,
+      models: [{ name: 'm1', baseURL: modelSrv.baseURL, modelId: 'heal-model', provider: 'openai', contextWindow: 16384, maxOutputTokens: 2048 }],
+    }, null, 2), 'utf8');
+
+    s2 = await boot();
+    // 模拟前端：选中旧会话（GET）→ 发消息
+    const opened = await req(s2.port, 'GET', `/api/sessions/${sessionId}`);
+    assert.equal(opened.status, 200, '旧会话应能打开');
+    const chat = await req(s2.port, 'POST', '/api/chat', { sessionId, message: '请回复 HEAL_OK', inspect: true });
+    assert.equal(chat.status, 200);
+    assert.ok(chat.body.includes('HEAL_OK'), `旧会话重启后应能对话。body=${chat.body.slice(0, 300)}`);
+    // 关键：必须复用旧会话，不是新建（修复前 /api/chat 只查内存 → store.create 新会话）
+    const dirs = fs.readdirSync(path.join(home, 'data', 'sessions'));
+    assert.deepEqual(dirs, [sessionId], `不应新建会话目录，实际=${JSON.stringify(dirs)}`);
+    // 自愈写回
+    const meta = JSON.parse(fs.readFileSync(path.join(home, 'data', 'sessions', sessionId, 'meta.json'), 'utf8'));
+    assert.equal(meta.model.baseURL, modelSrv.baseURL, '旧会话 meta.model 应自愈');
+    assert.ok(modelSrv.seen.length >= 1, '模型应收到请求');
+  } finally {
+    try { s1?.child.kill(); } catch {}
+    try { s2?.child.kill(); } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+    await modelSrv.close();
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(wsDir, { recursive: true, force: true }); } catch {}
+  }
+});
