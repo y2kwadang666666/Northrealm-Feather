@@ -68,7 +68,7 @@ const I18N = {
     afTitle: '活跃文件', afHint: '悬停展开活跃文件',
     charsUnit: '字', stepUnit: '步',
     docEmpty: '左侧工作区选择文件，内容显示在这里；对话始终留在中间。',
-    pvPath: '路径', pvCopy: '复制', pvDownload: '下载',
+    pvPath: '路径', pvCopy: '复制', pvDownload: '下载', pvOpenBrowser: '浏览器打开',
     stState: '状态', stStep: '步骤', stTool: '当前工具', stDuration: '耗时', stWaiting: '等待原因', stGoal: '目标',
     stCtxUsed: '已用', stCtxBudget: '预算', stCtxMsgs: '消息数', stCtxTrim: '裁剪',
     stReq: '最近请求', stTtft: '首字延迟', stResp: '响应耗时', stTokens: 'Token', stReqs: '请求数',
@@ -195,7 +195,7 @@ const I18N = {
     afTitle: 'Active files', afHint: 'Hover to expand active files',
     charsUnit: 'chars', stepUnit: 'steps',
     docEmpty: 'Select a file in the left panel to preview it here. The conversation stays in the center.',
-    pvPath: 'Path', pvCopy: 'Copy', pvDownload: 'Download',
+    pvPath: 'Path', pvCopy: 'Copy', pvDownload: 'Download', pvOpenBrowser: 'Open in browser',
     stState: 'State', stStep: 'Step', stTool: 'Tool', stDuration: 'Elapsed', stWaiting: 'Waiting on', stGoal: 'Goal',
     stCtxUsed: 'Used', stCtxBudget: 'Budget', stCtxMsgs: 'Messages', stCtxTrim: 'Trimmed',
     stReq: 'Last request', stTtft: 'TTFT', stResp: 'Response', stTokens: 'Tokens', stReqs: 'Requests',
@@ -1571,6 +1571,9 @@ function isAutoPreviewable(path) {
 function syncPreviewChrome() {
   const actions = $('#preview-actions');
   if (actions) actions.hidden = !currentDocPath;
+  // HTML 作品额外提供“浏览器打开”：在新标签页运行同一沙箱预览文档（等价于 0.9 在浏览器查看作品）。
+  const openBtn = $('#pv-act-open-browser');
+  if (openBtn) openBtn.hidden = !/\.html?$/i.test(String(currentDocPath || ''));
 }
 
 /** 关闭预览：右栏收起（标签保留，重新打开文件时恢复） */
@@ -1641,6 +1644,13 @@ async function handlePreviewAction(e) {
       a.click();
       a.remove();
       previewFeedback('已开始下载');
+    } else if (act === 'open-browser') {
+      if (!/\.html?$/i.test(currentDocPath)) {
+        previewFeedback('仅 HTML 文件可在浏览器打开');
+        return;
+      }
+      window.open('/api/preview?path=' + encodeURIComponent(currentDocPath), '_blank', 'noopener');
+      previewFeedback('已在新标签页打开');
     }
   } catch (err) {
     previewFeedback('操作失败：' + err.message);
@@ -1655,7 +1665,8 @@ const SVG_EXT_RE = /\.svg$/i;
 // ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
 // 【做什么】让 .html 文件在右侧预览栏可切换「源码」与「网页渲染」两种视图。
 // 【为什么】此前所有非 Markdown 文件都按纯文本展示，HTML 只能看到代码，无法当网页打开。
-// 【如何实现】预览模式用 sandbox iframe 的 srcdoc 注入源码渲染；切换按钮仅对 .html 显示。
+// 【如何实现】预览模式用 sandbox iframe 加载同源 /api/preview 独立文档（旧 srcdoc 会继承宿主 CSP 拦截脚本）；
+// 切换按钮仅对 .html 显示；HTML 另提供“浏览器打开”在新标签页运行同一预览文档。
 // 【安全】iframe 加 sandbox="allow-scripts"（不给 allow-same-origin），
 // 脚本可运行但 origin 为不透明源，读不到宿主 localStorage / 调不到 /api。
 function setDocViewToggle(show) {
