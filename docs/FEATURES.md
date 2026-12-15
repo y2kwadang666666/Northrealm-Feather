@@ -5864,3 +5864,51 @@ Agent 生成可预览文件后，若右侧预览为空则自动打开主要作�
   - 定向回归 24/24 PASS：最强AI国际化、GUI 回归、完整窗口布局、预览、会话列表竞态、工具状态、
     综合异常、模型状态同步、Token 口径与新增双 Agent 反馈测试。
   - 双 Agent 核心与取消链路回归 21/21 PASS：D01–D11、GUI 双 Agent 取消、仲裁模型独立性。
+
+---
+
+## 42. 0.9.1 中文界面聊天显示与联合报告本地化
+
+### 42.1 功能定义
+中文界面下，聊天区与模型回复必须使用中文：
+- 普通聊天与双 Agent（最强AI/自适应）请求把当前界面语言传给服务端；模型系统提示要求用户可见回复使用简体中文
+  （代码、路径、工具名、JSON 键等标识符保持原样，用户明确要求其它语言时以用户要求为准）。
+- 最强AI联合报告的标题、系统事实摘要、修正说明、跳过原因、最终裁决与审核事实全部随界面语言输出中文或英文；
+  中文界面报告不再出现固定英文模板；旧会话中已保存的英文报告在回放时以中文显示（不改写磁盘记录）。
+- 运行反馈与统计文案中文化：实时状态“第 N 步”、底部“工具完成/总数 · 失败 · 请求数”、状态详情“运行中/等待模型恢复/已完成/失败/已取消”、
+  分角色 Token 显示“Token / 次请求”。
+
+### 42.2 涉及模块
+- `core/task.mjs` — `runDualAgent({ language })`、`buildFinalReport`、`makeHarnessFactSummary`、`effectiveDevReport`
+- `core/loop.mjs` — 系统提示追加回复语言约束
+- `gui/server.mjs` — `/api/chat` 与 `/api/dual-agent` 读取请求 `language` 并传入模型配置与报告语言
+- `gui/public/static/app.js` — 请求携带 `language: lang`、报告解析/显示、旧报告显示翻译、状态/统计中文文案
+- `tests/integration.hotfix-dual-feedback.test.mjs` — 中文报告、中文统计与系统提示语言回归
+
+### 42.3 实现原理
+- 浏览器前端在 `/api/chat`、`/api/dual-agent`（最强AI与自适应）请求体显式携带 `language: lang`（zh/en）；
+  服务端优先采用请求值，其次仅在配置明确为 zh/en 时采用，未提供时保持原有英文/无约束行为（兼容 API 与既有测试）。
+- 服务端把语言放入模型配置 `config.language`；`core/loop.mjs` 在系统提示中追加 `Response language` 约束，
+  要求模型用界面语言输出用户可见文本。
+- `/api/dual-agent` 把 `language` 作为 `reportLanguage` 传给 `runDualAgent`；报告生成器按语言拼接标题、
+  事实摘要、修正说明、跳过原因、最终裁决与审核事实。默认仍为英文，既有协议断言不变。
+- 前端报告解析同时识别英文与中文标题/全角标点，按 P1–P4 与最终裁决分块渲染；
+  `localizeDualReportText()` 对旧历史中的英文报告在中文界面下做显示翻译，不修改已保存记录。
+- 状态详情任务状态、实时状态步数、底部请求数与 Token 单位按当前界面语言显示；内部协议枚举与接口字段不变。
+
+### 42.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`core/task.mjs`、`core/loop.mjs`、`gui/server.mjs`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-dual-feedback.test.mjs`、本节文档
+- 接口：`/api/chat` 与 `/api/dual-agent` 新增可选请求字段 `language`（`zh`/`en`）；`runDualAgent` 新增可选 `language` 参数；
+  既有响应字段与默认英文行为不变
+- 修复的 Bug：中文界面聊天中模型缺少明确语言约束；最强AI报告固定英文标题/事实摘要/裁决/审核事实；
+  旧会话英文报告无法用中文显示；运行状态/统计残留 `Step`、`req`、`RUNNING`、`tok` 等英文单位
+- 风险预警：模型即使收到中文回复约束仍可能因自身能力混入英文（属模型输出，不由前端改写正文）；
+  报告语言默认英文以保护外部协议/自动化解析，只有显式中文请求（界面或 API）才生成中文模板
+- 测试证据：
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：
+    - 最强AI浏览器链路（中文界面）：报告含 `P1（开发者首次交付）`、`=== 最终裁决 ===`、`（已跳过 — 审核通过）`，
+      无英文模板标题/跳过原因/英文单位；实时状态为“第 N 步”、底部为“请求 N”、状态详情为“运行中”；
+      模型系统提示含 `Simplified Chinese`；旧英文报告显示翻译包含中文标题/事实摘要/裁决/审核事实且无英文残留。
+    - 普通聊天中文请求：Mock 模型真实收到含 `Response language` 与 `Simplified Chinese` 的系统提示，回复正常返回。
+  - 界面/双 Agent 定向回归 25/25 PASS；双 Agent 核心与报告完整性 60/60 PASS（英文默认路径无回归）。
