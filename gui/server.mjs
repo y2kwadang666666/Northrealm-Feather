@@ -1382,6 +1382,18 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const stat = fs.statSync(abs);
+      // 轻量存在性查询：供聊天区把真实存在的文件路径变成可点击链接并登记到活跃文件；
+      // 只返回元数据，不读取/返回文件内容，仍走同一 workspace 守卫。
+      if (url.searchParams.get('meta') === '1') {
+        json(res, 200, {
+          exists: true,
+          path: guard.relative(abs),
+          name: path.basename(abs),
+          size: stat.size,
+          mtime: stat.mtimeMs,
+        });
+        return;
+      }
       const ext = path.extname(abs).toLowerCase();
       const IMAGE_MIME = {
         '.png': 'image/png',
