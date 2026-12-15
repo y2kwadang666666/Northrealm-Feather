@@ -5261,3 +5261,68 @@ I08 配置磁盘持久化、I09 关闭重启后配置恢复、I10 竞争入口�
 - 浏览器对不完整 SVG（如缺少闭合标签 `</svg>`）有容错解析能力，不一定触发 `onerror`——真正的回退触发条件是**完全空文件**或**完全无法解析的内容**。这是浏览器行为，非代码缺陷。
 - HTML 预览的 sandbox iframe 保留 `allow-scripts`（既有设计），CSP `script-src 'self'` 对 iframe srcdoc 不生效（srcdoc 继承宿主 CSP 但 'self' 对 srcdoc 语义不同）——这是既有设计边界，本轮未改。
 - 未推送、未发布。等待总工人工验收。
+
+---
+
+## 29. AI 大师跑分（Engineering Arena）（NRF-WO-101）
+
+### 29.1 功能定义
+两个 Developer 在完全隔离的环境（独立 Session / 工作区 / 上下文 / Token 计数）中并行执行同一工程任务，
+Harness 记录各自耗时、步数、工具调用数、文件产出；完成后可选由第三方 AI 盲评（100 分制），
+输出结构化对比报告。用于衡量"模型 + 灵羽"组合的真实工程能力。
+
+### 29.2 涉及模块
+- `gui/server.mjs` — `/api/arena` POST 端点（SSE 流式推送）
+  - `createArenaRegistry(ws)` — 为指定工作区创建独立工具注册表
+  - `collectArenaFiles(dir)` — 收集工作区产出文件
+  - `runOneDev(label, mdl, ws)` — 单 Developer 执行（计时 + 指标采集）
+  - 并行 `Promise.all([runOneDev(A), runOneDev(B)])`
+  - 第三方 AI 盲评（judgeModel ≠ A 且 ≠ B 时触发）
+- `scripts/engineering-arena.mjs` — CLI 跑分器（T01-T06 标准任务集）
+  - 复用 `core/loop.mjs` 的 `runTask` + `tools/registry.mjs` 的 `createToolRegistry`
+  - 指标从 `task.metrics` 读取（steps / calls / failures / durationMs）
+- `gui/public/static/app.js` — 工具调用分组折叠（`.tool-group`）
+- `gui/public/static/style.css` — 工具分组样式
+
+### 29.3 实现原理
+- **隔离**：每个 Developer 拥有独立 workspace 目录（`data/arena/<label>-<ts>`）、
+  独立 session（`store.create`）、独立工具注册表（`createArenaRegistry(ws)`），
+  共享同一 `DATA_DIR`（会话存储）但各自 `artifactDir` 独立。
+- **并行**：`Promise.all` 同时启动两个 `runTask`，各自独立的 AbortSignal
+  来自同一个 AbortController（一个取消全部）。
+- **计时**：`Date.now()` 墙钟时间，从 `runTask` 调用前到返回后。
+  `task.metrics.durationMs` 是 Harness 内部计时（`performance.now()`），两者互补。
+- **盲评**：评判 prompt 只包含任务描述 + 双方摘要（result.slice(0,2000) + 文件列表），
+  不标注 A/B 身份（用 Developer A / Developer B 称呼），要求输出 JSON 评分。
+  评分维度：correctness(40) + completeness(30) + quality(20) + efficiency(10) = 100。
+- **降级**：评判失败（JSON 解析失败 / 模型超时）→ `scores: null`，不阻断主竞赛结果。
+  同模型对跑 → 无盲评，`note: 'same-model race'`。
+
+### 29.4 标准工程任务（T01-T06）
+| ID | 名称 | 超时 | 要点 |
+|----|------|------|------|
+| T01 | 简单文件创建与修改 | 300s | slugify/truncate/capitalize + TAP 测试 |
+| T02 | 多文件项目（HTTP API） | 300s | 4 端点 + 中间件 + 数据层 + README |
+| T03 | 前端交互页面 | 300s | 任务管理器 + localStorage + 响应式 |
+| T04 | Three.js 3D 场景（鹈鹕骑车） | 400s | 几何建模 + 动画 + OrbitControls |
+| T05 | 数据处理与可视化 | 300s | CSV → JSON → SVG/Canvas 图表 |
+| T06 | Bug 诊断与修复 | 300s | 在现有代码中找 bug 并修复 |
+
+### 29.5 验收证据
+- T01 × ollama(qwen3.5:9b)：COMPLETED / 53s / 20 步 / 19 工具 / 2 文件 / 15 测试全 PASS
+- T02 × ollama：CANCELLED(300s) / 14 步 / 5 文件（代码生成正确但 POST 路由有 bug）
+- T04 × ollama：FAILED(length_truncated) / 76s / 4 步 / 0 文件（9B 输出截断，能力边界）
+- Arena × ollama×2（简单任务）：各 2.4s/2.7s 完成，2 步 1 工具
+- Arena × ollama×2（calc.py）：各 ~6s，3 步 2 工具，wall=7.0s
+- npm test：1004 项，1001 PASS / 2 FAIL（既有：p5-fault-matrix 超时 + p9-window-pressure）
+
+### 29.6 不可破坏的约定
+- 两个 Developer 绝不共享 session / workspace / 上下文——隔离是跑分有效性的前提。
+- 评判模型不得是参赛模型之一（否则不是"第三方"）。
+- 评判失败不阻断主竞赛——scores 为 null 时报告仍展示双方数据。
+- 不修改 `core/loop.mjs` 的 runTask 内核——arena 复用同一套 Agent Loop。
+
+### 29.7 剩余 / 风险
+- 27B 评判者对简单任务返回空文本（已降级处理），复杂任务需验证 JSON 输出稳定性。
+- T04（Three.js）需要 ≥27B 模型才能通过，9B 是能力边界记录而非 harness 缺陷。
+- 前端 GUI 尚未添加 arena 入口按钮（当前通过 API 直接调用），P1 补充。
