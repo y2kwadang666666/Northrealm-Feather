@@ -117,6 +117,17 @@ test('read_file 支持行范围，不整文件灌入', async () => {
   assert.doesNotMatch(r.content, /L99/);
 });
 
+test('read_file 缺失文件返回结构化失败，不靠界面猜测文本', async () => {
+  const { workspace, registry } = makeEnv();
+  const r = await registry.execute(
+    { id: 'c1', name: 'read_file', arguments: { path: 'missing.txt' }, complete: true },
+    { workspace, artifactDir: '' },
+  );
+  assert.equal(r.outcome, 'FAILED');
+  assert.equal(r.error?.code, 'FILE_NOT_FOUND');
+  assert.match(r.content, /文件不存在/);
+});
+
 test('输出预算：超限截断 + 全文落 artifact 可回读', async () => {
   const { root, workspace, registry } = makeEnv();
   fs.writeFileSync(path.join(root, 'huge.txt'), 'A'.repeat(500));

@@ -59,12 +59,18 @@ function linesFittingBudget(all, start, budgetTokens) {
 export function readFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   if (!fs.existsSync(target)) {
-    return { content: `文件不存在：${ctx.workspace.relative(target)}` };
+    return { outcome: ToolOutcome.FAILED, error: 'FILE_NOT_FOUND', content: `文件不存在：${ctx.workspace.relative(target)}` };
   }
   const stat = fs.statSync(target);
-  if (stat.isDirectory()) return { content: `这是目录，请用 list_directory：${ctx.workspace.relative(target)}` };
+  if (stat.isDirectory()) {
+    return { outcome: ToolOutcome.FAILED, error: 'NOT_A_FILE', content: `这是目录，请用 list_directory：${ctx.workspace.relative(target)}` };
+  }
   if (stat.size > MAX_READ_BYTES) {
-    return { content: `文件过大（${stat.size}B > ${MAX_READ_BYTES}B），请用 start_line/max_lines 分段读取。` };
+    return {
+      outcome: ToolOutcome.FAILED,
+      error: 'FILE_TOO_LARGE',
+      content: `文件过大（${stat.size}B > ${MAX_READ_BYTES}B），请用 start_line/max_lines 分段读取。`,
+    };
   }
 
   const raw = fs.readFileSync(target, 'utf8');
@@ -135,7 +141,7 @@ export function listDirectory(args, ctx) {
   const target = ctx.workspace.resolve(args.path ?? '.');
   const stat = fs.statSync(target);
   if (!stat.isDirectory()) {
-    return { content: `不是目录：${ctx.workspace.relative(target)}` };
+    return { outcome: ToolOutcome.FAILED, error: 'NOT_A_DIRECTORY', content: `不是目录：${ctx.workspace.relative(target)}` };
   }
   const entries = fs.readdirSync(target, { withFileTypes: true })
     .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
@@ -181,12 +187,14 @@ export function writeFile(args, ctx) {
 
 export function editFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
-  if (!fs.existsSync(target)) return { content: `文件不存在：${ctx.workspace.relative(target)}` };
+  if (!fs.existsSync(target)) {
+    return { outcome: ToolOutcome.FAILED, error: 'FILE_NOT_FOUND', content: `文件不存在：${ctx.workspace.relative(target)}` };
+  }
 
   const original = fs.readFileSync(target, 'utf8');
   const find = String(args.find ?? '');
   const replace = String(args.replace ?? '');
-  if (!find) return { content: '参数错误：find 不能为空。' };
+  if (!find) return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：find 不能为空。' };
 
   const occurrences = original.split(find).length - 1;
   if (occurrences === 0) {
@@ -215,7 +223,7 @@ export function editFile(args, ctx) {
 export function searchFiles(args, ctx) {
   const root = ctx.workspace.resolve(args.path ?? '.');
   const query = String(args.query ?? '');
-  if (!query) return { content: '参数错误：query 不能为空。' };
+  if (!query) return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：query 不能为空。' };
 
   let re;
   try { re = new RegExp(query, 'i'); }
@@ -324,18 +332,22 @@ export function readToolOutput(args, ctx) {
   if (args.call_id) return readHistoricalToolResult(args, ctx);
 
   const artifactDir = ctx.artifactDir;
-  if (!artifactDir) return { content: '当前环境未启用 artifact 目录。' };
+  if (!artifactDir) return { outcome: ToolOutcome.FAILED, error: 'ARTIFACT_STORE_DISABLED', content: '当前环境未启用 artifact 目录。' };
   const name = String(args.artifact ?? '');
-  if (!name) return { content: '参数错误：artifact 不能为空（或用 call_id 召回历史工具结果）。' };
+  if (!name) return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：artifact 不能为空（或用 call_id 召回历史工具结果）。' };
 
   const file = path.resolve(artifactDir, path.basename(name));
   if (!file.startsWith(path.resolve(artifactDir))) {
-    return { content: '拒绝：只能读取 artifacts 目录内的文件。' };
+    return { outcome: ToolOutcome.FAILED, error: 'PATH_FORBIDDEN', content: '拒绝：只能读取 artifacts 目录内的文件。' };
   }
-  if (!fs.existsSync(file)) return { content: `artifact 不存在：${path.basename(file)}` };
+  if (!fs.existsSync(file)) {
+    return { outcome: ToolOutcome.FAILED, error: 'ARTIFACT_NOT_FOUND', content: `artifact 不存在：${path.basename(file)}` };
+  }
 
   const stat = fs.statSync(file);
-  if (stat.size > 8 * 1024 * 1024) return { content: `artifact 过大（${stat.size}B），请指定 offset/limit。` };
+  if (stat.size > 8 * 1024 * 1024) {
+    return { outcome: ToolOutcome.FAILED, error: 'FILE_TOO_LARGE', content: `artifact 过大（${stat.size}B），请指定 offset/limit。` };
+  }
 
   const text = fs.readFileSync(file, 'utf8');
   const offset = Math.max(0, Number.isInteger(args.offset) ? args.offset : 0);

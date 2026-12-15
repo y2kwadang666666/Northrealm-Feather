@@ -2312,14 +2312,11 @@ async function runChatTask(message, attachmentIds) {
     let toolFail = 0;
     let toolRunning = 0;
 
-    // 仅用于界面摘要：v0.9 的若干只读工具把"文件不存在/权限拒绝"放在 content 里，
-    // outcome 仍是 COMPLETED。这里保守识别这些明确失败文本，让折叠状态下也能看见失败；
-    // 不改变工具执行协议和后端证据语义。
+    // 工具成败只认结构化协议：error 存在或 outcome 不是 COMPLETED 才算失败。
+    // 不从 content 自然语言里猜结果，避免“输出里提到错误但调用成功”被误判。
     function toolResultFailed(d) {
-      const outcome = String(d.outcome || '').toUpperCase();
-      if (d.error || (outcome && outcome !== 'COMPLETED')) return true;
-      return /文件不存在|路径校验失败|被拒绝|权限不足|未知工具|参数错误|执行失败|渲染失败|TIMEOUT|FAILED|DENIED/i
-        .test(String(d.content || ''));
+      if (d?.error) return true;
+      return String(d?.outcome || '').toUpperCase() !== 'COMPLETED';
     }
 
     function updateToolGroupLabel() {
@@ -2523,7 +2520,8 @@ async function runChatTask(message, attachmentIds) {
                   toolRunning = Math.max(0, toolRunning - 1);
                   if (ok) toolOk += 1; else toolFail += 1;
                 }
-                const errorText = d.error ? ` · ${esc(String(d.error.message || d.error.code || 'error'))}` : '';
+                const errDetail = typeof d.error === 'string' ? d.error : (d.error?.message || d.error?.code || 'error');
+                const errorText = d.error ? ` · ${esc(String(errDetail))}` : '';
                 const resultText = `&#128196; ${esc((d.content || '').slice(0, 300))}${errorText}`;
                 const statusText = `${ok ? (lang === 'zh' ? '成功' : 'ok') : (lang === 'zh' ? '失败' : 'failed')}${d.durationMs != null ? ` ${d.durationMs}ms` : ''}`;
                 const meta = { id: d.id, statusText, statusClass: ok ? '' : 'failed' };
