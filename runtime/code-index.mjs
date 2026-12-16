@@ -95,7 +95,10 @@ function parseImportStatement(codeLines, rawLines, i, rel) {
       endLine = j;
       accCode += '\n' + codeLines[j];
       accRaw += '\n' + rawLines[j];
-      if (codeLines[j].includes(';') || /['"]\s*$/.test(codeLines[j])) break;
+      // 【R3 P07 修复】结束判断必须用 rawLines：codeLines 已经过 stripCommentsAndStrings，
+      // from './mod.mjs' 的引号被替换为空格 → 以引号结尾判断永远不成立 →
+      // 多行 import 会吞掉后续所有行直到 EOF，导致声明全部丢失（S03）。
+      if (rawLines[j].includes(';') || /['"]\s*$/.test(rawLines[j].trim())) break;
     }
   }
 
@@ -208,7 +211,8 @@ export function parseFile(abs, rel) {
   const codeLines = stripCommentsAndStrings(rawLines);
   const symbols = [];
   const imports = [];
-  const calls = [];   // 调用点：{ name, line, column, context }
+  const calls = [];   // 调用点：{ name, line, column, context, enclosingFunc }
+  const funcParams = {}; // 【R3 P08】函数名 → 参数名数组，用于作用域遮蔽判定
   let depth = 0;            // 大括号深度（顶层 = 0）
   let classDepth = -1;      // 当前类体的 depth；-1 表示不在类内
   let currentFunc = null;   // 当前所在顶层函数名（用于关联调用点）
@@ -246,7 +250,11 @@ export function parseFile(abs, rel) {
           name: m[2], kind: p.kind, file: rel, line: lineNo,
           column: line.indexOf(m[2]) + 1, exported: /^\s*export\b/.test(code),
         });
-        if (p.kind === 'function') currentFunc = m[2];
+        if (p.kind === 'function') {
+          currentFunc = m[2];
+          // 【R3 P08】记录函数参数，供调用遮蔽判定：函数参数同名调用不得冒充 import 绑定调用
+          funcParams[currentFunc] = extractParams(code);
+        }
         break;
       }
     }
@@ -268,7 +276,7 @@ export function parseFile(abs, rel) {
     // - 顶层函数声明行（depth==0 但含 function ... { ... }）：
     //   单行函数体的调用也需提取（如 export function f() { return g(); }）
     if (depth > 0) {
-      extractCalls(code, lineNo, calls);
+      extractCalls(code, lineNo, calls, 0, currentFunc);
     } else if (currentDepth === 0) {
       // 检测本行是否是一个完整的单行函数/方法（开闭括号都在本行）
       const singleLineFunc = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{.*\}/.test(code);
@@ -278,7 +286,7 @@ export function parseFile(abs, rel) {
         if (bodyMatch) {
           const body = bodyMatch[1];
           const bodyOffset = code.indexOf(bodyMatch[1]);
-          extractCalls(body, lineNo, calls, bodyOffset);
+          extractCalls(body, lineNo, calls, bodyOffset, currentFunc);
         }
       }
     }
@@ -292,7 +300,7 @@ export function parseFile(abs, rel) {
     if (classDepth >= 0 && depth < classDepth) classDepth = -1;
     if (depth < 0) depth = 0;
   }
-  return { symbols, imports, calls, mtimeMs: stat.mtimeMs, size: stat.size, contentHash };
+  return { symbols, imports, calls, funcParams, mtimeMs: stat.mtimeMs, size: stat.size, contentHash };
 }
 
 /**
@@ -304,8 +312,9 @@ export function parseFile(abs, rel) {
  * @param {number} lineNo - 行号
  * @param {Array} calls - 输出数组
  * @param {number} [offset=0] - 列偏移（用于函数体片段在完整行中的起始位置）
+ * @param {string} [enclosingFunc=null] - 【R3 P08】调用点所在函数名，用于参数遮蔽判定
  */
-function extractCalls(code, lineNo, calls, offset = 0) {
+function extractCalls(code, lineNo, calls, offset = 0, enclosingFunc = null) {
   // 匹配 identifier( 或 this.identifier( 或 obj.identifier(
   const callRe = /(?:(?:this|super)\.|\b[A-Za-z_$][\w$]*\.)?([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
@@ -319,8 +328,25 @@ function extractCalls(code, lineNo, calls, offset = 0) {
     const before = code.slice(0, m.index);
     if (/(?:function|new)\s*$/.test(before)) continue;
     // 排除注释残留（stripCommentsAndStrings 已处理大部分，此处兜底）
-    calls.push({ name, line: lineNo, column: m.index + 1 + offset, context: 'call' });
+    calls.push({ name, line: lineNo, column: m.index + 1 + offset, context: 'call', enclosingFunc });
   }
+}
+
+/**
+ * 【R3 P08】从函数声明行提取参数名列表。
+ * 只做静态词法提取（identifier），不解析默认值里的复杂表达式。
+ * @param {string} code 去注释后的声明行
+ * @returns {string[]} 参数名
+ */
+function extractParams(code) {
+  const m = code.match(/(?:function|class)?\s*[A-Za-z_$][\w$]*\s*\(([^)]*)\)/);
+  if (!m) return [];
+  return m[1].split(',').map((seg) => {
+    const t = seg.trim();
+    // 取第一段标识符：支持 "name = default"、"...rest"、TS 风格 "name: Type"
+    const im = t.match(/^\.\.\.?([A-Za-z_$][\w$]*)|^([A-Za-z_$][\w$]*)/);
+    return im ? (im[1] || im[2]) : null;
+  }).filter(Boolean);
 }
 
 /**
@@ -814,10 +840,20 @@ export function createCodeIndexer(workspace) {
             break; // 只取第一个匹配的绑定
           }
         }
+        // 【R3 P08】作用域遮蔽检查：调用点若位于一个把同名标识符声明为参数的函数体内，
+        // 该调用指向的是局部参数，不是模块级 import 绑定 → 不得确认，降级为 shadowed。
+        // 这是静态词法能可靠识别的遮蔽；变量遮蔽/嵌套闭包等仍属盲区，不冒充 confirmed。
+        let shadowed = false;
+        const parsedFuncParams = parsed.funcParams || {}; // 旧缓存无该字段 → 空，不误判遮蔽
+        if (confirmed && call.enclosingFunc && parsedFuncParams[call.enclosingFunc]?.includes(call.name)) {
+          shadowed = true;
+          confirmed = false;
+          bindingEvidence = `shadowed_by_parameter: ${call.enclosingFunc}(${call.name})`;
+        }
         callers.push({
           file: rel, line: call.line, column: call.column,
           confirmed,
-          type: confirmed ? 'confirmed' : 'candidate',
+          type: shadowed ? 'shadowed' : (confirmed ? 'confirmed' : 'candidate'),
           ...(bindingEvidence ? { evidence: bindingEvidence } : {}),
         });
         if (callers.length >= limit) break;
