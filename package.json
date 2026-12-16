@@ -21,7 +21,8 @@
   "dependencies": {
     "docx": "^9.16.2",
     "exceljs": "^4.4.0",
-    "pptxgenjs": "^4.0.1"
+    "pptxgenjs": "^4.0.1",
+    "three": "^0.170.0"
   },
   "private": true
 }

@@ -6103,3 +6103,295 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 - 27B 评判者对简单任务返回空文本（已降级处理），复杂任务需验证 JSON 输出稳定性。
 - T04（Three.js）需要 ≥27B 模型才能通过，9B 是能力边界记录而非 harness 缺陷。
 - 前端 GUI 尚未添加 arena 入口按钮（当前通过 API 直接调用），P1 补充。
+
+---
+
+## 46. 通用视觉渲染工具 render_preview（NRF-WO-103 核心）
+
+### 46.1 功能定义
+灵羽必须让模型**看到自己创建的视觉作品**。此前 read_file 只能读文本，PNG/SVG 二进制对模型不可见，
+导致模型声称"没有 rsvg-convert/CairoSVG"后手写 Pillow 渲染器（WO-102 审计发现）。
+`render_preview` 用系统 Chrome/Edge 无头浏览器将 HTML/SVG/多文件项目渲染为 PNG 截图，
+模型通过视觉反馈闭环（PNG → 视觉模型 image_url）观察并迭代改进作品。
+
+### 46.2 涉及模块
+- `tools/render.mjs` — 核心渲染工具（~500 行）
+  - `findBrowser()` — 自动发现 Chrome/Edge（Windows/Linux/Mac 标准路径）
+  - `CDPClient` — 最小 CDP WebSocket 客户端（flatten 模式，session 级命令）
+  - `waitForPort(host, port, timeoutMs, signal)` — TCP 端口就绪等待
+  - `getCDPWebSocketUrl(port)` — 获取 `/json/version` 的 WebSocket URL
+  - `createStaticServer(rootDir)` — 临时 HTTP 服务器（仅 127.0.0.1，路径穿越保护）
+  - `renderPreview(args, ctx)` — 主渲染函数
+  - `registerRenderTools(registry)` — 工具注册（sideEffect: false, timeoutMs: 60000）
+- `tools/registry.mjs` — `done()` 透传 `__imageAttachments`（视觉反馈附件）
+- `core/loop.mjs` — `toApiMessage` 透传 tool `_imageAttachments` 与 user `attachments`；`drive()` toolMsg 携带附件；`emit('tool.result')` 携带 `renderOutput`
+- `models/gateway.mjs` — `toOpenAIMessages` 扩展支持 tool 消息图片（`_imageAttachments` → `image_url`）；`toApiPayload` 在视觉路径临时携带内部附件元数据；`toFinalApiMessages` 在构造 HTTP body 前彻底剥离
+- `gui/server.mjs` — `createRegistry()` 和 `createArenaRegistry()` 调用 `registerRenderTools`
+- `gui/public/static/app.js` — `tool.result` 事件处理 `renderOutput` 提供预览入口
+
+### 46.3 实现原理
+**渲染流程**：
+1. 解析路径 → workspace guard 校验（Fail-Closed）
+2. 检测文件类型（SVG/HTML/目录）
+3. 启动 headless Chrome（独立临时 profile `os.tmpdir()/feather-render-*`）
+4. 等待 CDP 端口就绪 → 连接 WebSocket → `Target.createTarget` + `Target.attachToTarget`（flatten）
+5. 启用 Runtime/Log/Page/Emulation 域（session 级）
+6. 单文件 → `file://`；多文件项目 → 临时 HTTP 服务器（127.0.0.1，路径穿越 404）
+7. `Page.navigate` → 等待 `waitMs`（默认 3s，动画建议 5-10s）
+8. `Page.captureScreenshot`（PNG，clip 指定 width×height）
+9. 保存 PNG → 返回结构化结果 + `__imageAttachments`（base64）+ `__artifact`
+10. 清理：关闭 CDP → 关闭 HTTP 服务器 → taskkill 浏览器 → 1s 后 rm 临时 profile
+
+**视觉反馈闭环**（P03）：
+- `render_preview` 返回 `__imageAttachments: [{base64, mime, ...}]`
+- `registry.execute()` → `done()` 透传 `__imageAttachments`
+- `drive()` → `toolMsg._imageAttachments = result.__imageAttachments`
+- `toApiMessage(m)` → tool 消息携带 `_imageAttachments`
+- `chatStreamWithRetry(visionEnabled)` → `toApiPayload(includeMultimodalMetadata=true)` 临时保留 `_imageAttachments` → `toOpenAIMessages` → 展开为 `image_url` → `toFinalApiMessages` 剥离所有内部附件字段
+- Ollama 原生协议把 user/tool 的 `image_url` content 统一转成 `images: [base64]`
+- 文本模型（visionEnabled=false）在协议净化阶段丢弃全部图片元数据，不收到图片，只获得文本证据（路径/大小/状态/错误）
+
+**GUI 集成**（P05）：
+- `emit('tool.result')` 新增 `renderOutput` 字段（PNG 路径）
+- GUI `tool.result` 处理：`renderOutput` → `openFileTab` 打开预览
+- 图片走现有 `/api/file?raw=1&path=...` → `<img>` 渲染
+
+### 46.4 安全设计（P04）
+- 独立临时 profile：`--user-data-dir=os.tmpdir()/feather-render-*`，绝不使用用户浏览器数据
+- 路径校验：`workspace.resolve` Fail-Closed，越界即拒绝
+- 临时 HTTP 服务器：仅绑定 127.0.0.1，仅服务项目目录，路径穿越 404
+- 截图限制：10MB 上限
+- 资源清理：finally 块保证 CDP/HTTP/浏览器/临时 profile 全部清理
+- AbortSignal：取消时返回 CANCELLED + 清理
+- 无第三方依赖：仅 Node 内置模块（http/fs/child_process/crypto/os/net）
+- 9 项安全测试（V01-V09）覆盖路径穿越/本地绑定/清理/隔离
+
+### 46.5 验收测试（P06）
+15 项确定性验收测试（`tests/unit.render-acceptance.test.mjs`）：
+- V01-V03: SVG/HTML/多文件项目渲染 → 有效 PNG
+- V04-V07: 路径穿越/不存在/不支持类型/空路径 → 拒绝
+- V08-V11: 截图限制/独立 profile/清理保证/AbortSignal → 代码验证
+- V12-V15: JS 错误收集/自定义 output/自定义尺寸/自定义等待 → 功能验证
+- 全部通过官方工具注册表执行，不依赖外部模型
+
+### 46.6 已知限制
+- Three.js CDN 在无头环境可能不加载（环境限制，非工具缺陷）
+- 仓库当前没有本地 Three.js 依赖；P03 已验证无 CDN 的本地 WebGL 场景可渲染，
+  但 Three.js 本地库本身标记为 NOT_OBSERVED，不增加第三方渲染引擎来伪造通过。
+- 无限动画页面可能阻止 CDP 截图（已修复：captureScreenshot 超时 60s，并用两次截图差异验证持续动画）
+- 多文件项目需要 HTTP 协议（ES module 不支持 file://）
+
+### 46.7 剩余 / 风险
+- P07 真实鹈鹕实验（A: 现有 SVG → 渲染 → 用户预览；B: 自主创作动态鹈鹕场景）待执行
+- 视觉能力只决定模型能否观察真实画面，不是绘图、网页开发、动画开发或 Three.js 开发的前置条件；
+  纯文本模型必须能凭运行错误与文本证据完成创作（NRF-WO-104 纪律）
+
+---
+
+## 47. 视觉反馈附件生产接线与协议兼容（NRF-WO-104 P01）
+
+### 47.1 功能定义
+`render_preview` 截图必须能从工具结果进入真实模型请求：工具返回 `__imageAttachments`，
+`registry.execute()` 透传，`core/loop.mjs` 写入 tool message `_imageAttachments`，
+Gateway 在多模态层展开为模型可识别的图片字段。该链路只对支持视觉的模型开启；
+纯文本模型继续获得路径、尺寸、错误和耗时等文本证据，不接收 PNG base64。
+
+### 47.2 涉及模块
+- `models/gateway.mjs` — `toApiPayload` / `toOpenAIMessages` / `toFinalApiMessages` / `chatStream`
+- `core/loop.mjs` — `toApiMessage` 新增 user `attachments` 透传；既有 tool `_imageAttachments` 透传保持不变
+- `tools/registry.mjs` — 既有 `__imageAttachments` 透传保持不变
+- `tests/unit.api-protocol-boundary.test.mjs` — B01-B07 协议闭环、用户上传图片与真实链路测试
+
+### 47.3 实现原理
+- `toApiMessage()`：保留 user `attachments`，让 GUI/CLI 上传图片能到达 Gateway；治理字段仍保留给 buildContext。
+- `toApiPayload(messages, { includeMultimodalMetadata })`：视觉模型路径临时保留 user `attachments`
+  与 tool `_imageAttachments`，让多模态转换层能够读取；治理字段仍被剥离。
+- `toOpenAIMessages()`：把最近一轮图片附件展开为 `image_url`，历史图片降级为文本引用，
+  并保留 tool message 的 `tool_call_id`。
+- `toFinalApiMessages()`：在构造 HTTP body 前白名单复制 `role/content/tool_calls/tool_call_id`，
+  删除 `attachments/_imageAttachments/_artifact/_outcome` 等全部内部字段。
+- Ollama 原生 `/api/chat`：把 user 与 tool 的 `image_url` content 统一转换为 `images: [base64]`，
+  content 降级为字符串；assistant 消息不接收图片字段。
+- 纯文本模型：`includeMultimodalMetadata=false`，图片元数据在协议净化阶段直接丢弃。
+
+### 47.4 本轮修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`core/loop.mjs`、`models/gateway.mjs`、`tests/unit.api-protocol-boundary.test.mjs`、`docs/FEATURES.md`
+- 新增/修改接口：
+  - `toApiPayload(messages, { includeMultimodalMetadata = true })`：新增多模态临时载荷开关
+  - `toFinalApiMessages(messages)`：新增最终 API 净化（内部函数）
+  - `toApiMessage()`：恢复 user `attachments` 的内部透传
+  - Ollama 原生图片转换由 user-only 扩展为 user/tool 统一处理
+- 修复的 Bug：
+  - `toApiPayload` 在 `toOpenAIMessages` 前剥离 `_imageAttachments`，导致视觉反馈链断裂
+  - Ollama 原生协议不转换 tool message 图片，导致视觉反馈在 Ollama 路径断裂
+  - `toApiMessage()` 剥离 user `attachments`，导致 GUI/CLI 上传图片到不了 Gateway
+- 风险预警：
+  - 本地可控 HTTP 服务已验证 OpenAI 兼容 / vLLM 同类路径与 Ollama 原生路径的请求体；
+    第三方真实视觉服务是否接受 tool role 的多模态 content 仍需在 P05 真实验中按服务能力确认。
+- 测试证据：
+  - 定向测试 `tests/unit.api-protocol-boundary.test.mjs`：11/11 PASS（A01-A04 + B01-B07）
+  - B06 走真实 `runTask → registry → buildContext → Gateway → HTTP`，任务终态 `COMPLETED`
+  - B07 走真实 `runTask` 用户上传图片链，图片以 `image_url` 进入请求体，任务终态 `COMPLETED`
+  - 相邻回归：gateway / render 相关 72/72 PASS
+  - 全量回归：1035 tests / 1032 pass / 2 fail / 1 todo；2 项为既有外部依赖失败
+    （`p5-fault-matrix` 120s 超时、`p9-window-pressure` 模型服务不可达）
+
+---
+
+## 48. 纯文本模型视觉创作能力（NRF-WO-104 P02）
+
+### 48.1 功能定义
+不支持视觉的模型仍必须能使用灵羽完成视觉作品创作：编写 SVG/HTML/CSS/JS、调用 `render_preview`、
+读取路径/尺寸/耗时/页面错误等文本证据、修复运行错误并交付 PNG。视觉能力只增强观察真实画面，
+不是绘图、网页开发、动画开发或 Three.js 开发的前置条件。
+
+### 48.2 涉及模块
+- `tests/unit.text-model-creation.test.mjs` — T01-T04 真实运行测试
+- 复用 `core/loop.mjs`、`tools/fs.mjs`、`tools/render.mjs`、`models/gateway.mjs`
+- P02 未新增生产代码；P01 已完成的纯文本协议净化是本节能力前提
+
+### 48.3 实现原理
+- 测试用脚本化纯文本模型驱动真实 `runTask`，模型只发起 `write_file` / `render_preview` 工具调用与文本回答。
+- `visionEnabled=false`：Gateway 在协议净化阶段丢弃全部图片元数据，模型请求体不含 `image_url`、`attachments` 或 PNG base64。
+- `render_preview` 使用系统 Chrome/Edge + CDP 渲染真实 SVG/HTML/持续动画，截图写入工作区并输出结构化文本。
+- 页面 JS 错误以文本回灌模型，模型据此覆盖源文件并二次渲染。
+
+### 48.4 本轮修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：仅新增测试文件 `tests/unit.text-model-creation.test.mjs` 与本节文档；生产代码未改。
+- 新增/修改接口：无。
+- 修复的 Bug：无新增生产缺陷；首轮 T03/T04 失败为验证器把“无页面错误”误判为“有页面错误”，已修正断言。
+- 风险预警：
+  - 本阶段使用脚本化文本模型验证调用链与真实渲染，不证明真实模型具备自主审美或自主规划能力；
+    真实模型能力由 P05 鹈鹕实验 A/B 按实际服务能力验证。
+- 测试证据：
+  - `tests/unit.text-model-creation.test.mjs`：4/4 PASS
+    - T01：已有 SVG → `render_preview` → 有效 PNG，任务 `COMPLETED`
+    - T02：自主创建静态 HTML → 渲染 → 有效 PNG，任务 `COMPLETED`
+    - T03：`requestAnimationFrame` 持续动画 → 渲染 → 有效 PNG 且无页面错误，任务 `COMPLETED`
+    - T04：页面 JS 错误文本回灌 → 修复落盘 → 二次渲染无错误，任务 `COMPLETED`
+  - 每次请求体均断言不含 `image_url`、`__imageAttachments`、`attachments`
+  - 全量回归：1039 tests / 1036 pass / 2 fail / 1 todo；2 项仍为既有外部依赖失败
+
+---
+
+## 49. render_preview 可靠性收口（NRF-WO-104 P03）
+
+### 49.1 功能定义
+`render_preview` 不仅在单测可用，还必须在 CLI、GUI 普通对话、GUI Arena、双 Agent Developer 全量工具集中注册；
+Reviewer 与仲裁者保持只读白名单，不获得带 PNG 写入副作用的渲染工具。
+工具输出必须可结构化验证，SVG 转换、持续动画截图与本地 WebGL 渲染必须有真实证据。
+
+### 49.2 涉及模块
+- `tools/render.mjs` — 工具契约保持不变
+- `cli/main.mjs` — bootstrap 全量工具集新增 `registerRenderTools`
+- `core/task.mjs` — Developer 全量工具集新增 `registerRenderTools`；Reviewer 不注册
+- `gui/server.mjs` — 既有 createRegistry / createArenaRegistry 已注册
+- `tests/unit.render-reliability.test.mjs` — P03-01~06 专项验收
+
+### 49.3 实现原理
+- 注册矩阵：通过源码接线 + 工具契约测试确认五个入口的注册/隔离状态。
+- SVG 精度：解析 PNG IHDR/IDAT，验证 120×80 尺寸和三个关键区域颜色。
+- 持续动画：同一 `requestAnimationFrame` 页面在 300ms 与 1200ms 两次截图字节不同，证明动画没有停止。
+- 本地 WebGL：无 CDN 的 canvas WebGL 清屏色可被截图像素验证。
+- 副作用语义：`render_preview` 声明 `sideEffect:false`，PNG 写入是渲染产物；只渲染不写源码不得被完成判定当作工程写入证据。
+
+### 49.4 本轮修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`cli/main.mjs`、`core/task.mjs`、新增 `tests/unit.render-reliability.test.mjs`、本节文档
+- 新增/修改接口：无新增工具接口；两处产品入口补齐工具注册
+- 修复的 Bug：CLI 与双 Agent Developer 全量工具集中没有 `render_preview`，导致同一创作能力只在 GUI 可用
+- 风险预警：
+  - 仓库无本地 Three.js 依赖，本轮没有新增第三方渲染引擎；Three.js 本地库验证为 NOT_OBSERVED。
+    已验证的等价底层能力是本地 WebGL，不等同于 Three.js 库通过。
+  - 全量并发下 G13 / Reviewer R01 曾各出现一次时序失败；定向复跑 34/34 与 22/22 通过，第二次全量未复现。
+- 测试证据：
+  - `tests/unit.render-reliability.test.mjs`：6/6 PASS
+  - P03-03 SVG 尺寸与像素颜色正确；P03-04 持续动画两次截图不同；P03-05 本地 WebGL 像素正确；
+    P03-06 只渲染 PNG 不冒充工程完成
+  - 全量回归：1045 tests / 1042 pass / 2 fail / 1 todo；2 项仍为既有外部依赖失败
+
+---
+
+## 50. v0.9.1 修复回归主线与唯一开发工作区（NRF-WO-106）
+
+### 50.1 功能定义
+将已正式发布并通过 NRF-WO-105 审计的 v0.9.1 修复成果，通过 Git merge 整合回唯一主源码目录
+`J:\北境项目\北境灵羽`，同时完整保留 1.0 主线 WO-103/WO-104 未提交成果（`render_preview`、
+多模态视觉协议、GUI 资源隔离等）。整合后不再维护独立 Hotfix worktree。
+
+### 50.2 涉及模块
+- Git 提交图：`9a47ca3`（本地 main，1.0 Arena + 完整注释）与 `origin/main`/`v0.9.1`（`8d34b67`，48 个 hotfix 提交）
+  在 v0.9.0 `822fc2d` 处分叉，采用 `--no-ff` 真合并，产出 `ef31029`。
+- 冲突解决文件：`core/task.mjs`、`docs/FEATURES.md`、`gui/public/index.html`、
+  `gui/public/static/app.js`、`gui/public/static/style.css`、`gui/server.mjs`。
+- 二次冲突（stash 恢复）：`gui/public/static/app.js`（结构化工具状态 + `renderOutput` PNG 预览接线合并）、
+  `package-lock.json`（版本号回归 0.9.1，保留 1.0 的 `three` 依赖）。
+- 恢复点：`.workbuddy/wo106/`（17 文件物理备份 + 含未跟踪文件的 stash `f51a5ca`，stash 保留未删除）。
+- 发行资产迁移：`.workbuddy/release-assets/`（正式 ZIP + 5 个历史候选包 + WO-105 审计报告与截图）。
+
+### 50.3 实现原理
+- 合并前以 `git stash push -u` 保存 17 项未提交成果，并做物理逐文件备份；验证 tracked patch 完全一致、
+  6 个未跟踪文件哈希一致后才开始合并。
+- 冲突解决规则：0.9.1 修复功能（会话竞态、工具结构化状态、实时反馈、预览/脚本执行、中文报告、
+  模型状态同步、发行门禁）取 origin/main；1.0 新功能与注释（Arena、render 接线、详细模块注释、
+  `taskIntent`）取 HEAD 或双方并集。
+  - `style.css` 重复的旧 tool-group 块（引用不存在的 `chatScroll`）被删除，保留 0.9.1 含 `.fail/.running`
+    状态色的完整实现。
+  - `gui/server.mjs` 同时保留 `language` 字段与 `taskIntent` 注释。
+  - `core/task.mjs` 保留 1.0 详细注释并合入 0.9.1 的 `language` 本地化实现。
+  - `docs/FEATURES.md` 保留 0.9.1 §29–§44，1.0 Arena 章节重编号为 §45。
+- stash pop 后逐项恢复 17 项成果：`render_preview` 在 CLI/GUI/Arena/Developer 注册，Reviewer 不注册（Fail-Closed）；
+  视觉附件协议不泄漏内部字段；5 个新增测试文件完整存在。
+- 冲突解决后把 4 个 CRLF 文件统一为 LF（与仓库规范一致），修复 I18N-4 文本切片定位失败（非功能回归）。
+- 移除 Hotfix worktree 与分支前，先迁移发行 ZIP、历史候选包与审计证据并校验哈希；随后
+  `git worktree remove --force` + `git branch -D hotfix/0.9.1`，分支数回到 2。
+
+### 50.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：上述 6 个冲突文件 + 2 个二次冲突文件 + `docs/FEATURES.md` 本节；未新增接口。
+- 修复的 Bug：无新增产品缺陷；解决 1.0 与 0.9.1 在 GUI/内核上的重复实现冲突。
+- 风险预警：
+  - 暂存区含 17 项未提交 WO-103/WO-104 成果（按要求未强行提交）；保留 stash 与物理备份直到后续确认。
+  - `main` 领先 `origin/main` 4 个提交（merge + 后续文档），仅本地，未推送（按要求不二次发布）。
+  - 历史会话回放不重建实时工具折叠组（0.9.0 既有行为，非本轮回归）。
+- 测试证据：
+  - `render` 与视觉协议 71/71 PASS（含真实浏览器渲染、Fail-Closed、纯文本模型四阶段交付）。
+  - GUI/0.9.1 修复定向 26/26 PASS；核心/双 Agent/工具 122/122 PASS。
+  - 真实启动主工作区 GUI：1758×854，sidebar=272、main=1485、preview=1 收起、status=28、
+    `hasArena=true`、无注释泄漏、无横向溢出；截图 `.workbuddy/wo106/screens/merged-main-home.png`。
+  - Git：HEAD `ef31029`，父提交 `9a47ca3` + `8d34b67`；Hotfix 为祖先；worktree=1，分支=2；
+    `v0.9.1` 标签与 GitHub Release 资产哈希未变。
+
+---
+
+## 51. v0.9.1 主线合并后审计与收口（NRF-WO-107）
+
+### 51.1 功能定义
+本轮不开发新功能。对 NRF-WO-106 的合并结果做只读审计与最小修复，重点：行尾纪律、
+17 项未提交研发成果完整性、FEATURES 章节编号一致性、关键功能定向回归与工作区收口。
+
+### 51.2 涉及模块
+- `docs/FEATURES.md` — 仅章节编号修复（WO-103/104 四章与 WO-106 章节重编号）与本节记录
+- 审计对象：`core/task.mjs`、`gui/public/index.html`、`gui/public/static/app.js`、
+  `gui/public/static/style.css`、`gui/server.mjs`、`package-lock.json`
+- 恢复点（保持不动）：stash `f51a5ca`、`.workbuddy/wo106/backup`（17 文件）
+
+### 51.3 实现原理与审计结论
+- 行尾：`.gitattributes` 规定源码 `eol=lf`；物理备份（合并前真实工作区字节）、两个父提交、
+  merge commit、暂存区与当前工作区全部为纯 LF，`crlf=0`、无混合行尾。
+  `git diff --numstat` 与 `--ignore-space-at-eol` 结果一致（665=665），无整文件行尾噪声。
+  WO-106 的 LF 规范化只是把 Git 在 Windows 上产生的 CRLF 恢复为原始 LF，结果与原始一致，
+  故无污染可回滚、不改写任何已提交历史。
+- 成果：17 项中 9 项与 stash/备份逐字节一致；其余 8 项因合入 0.9.1 基线而变化，
+  但 WO-103/104 与 0.9.1 双方关键功能标记逐项存在、无遗漏、无重复函数/监听器/CSS 规则。
+  `app.js` 的结构化工具状态（`toolResultFailed`）与 1.0 `renderOutput` PNG 预览接线兼容。
+- 章节：合并导致 WO-103/104 四章与 0.9.1 §30–§33 编号重复，已将 WO-103/104 四章与 WO-106
+  章节重编号为 §46–§50；§29–§50 连续，无本次引入的重复编号（§3 重复为历史既有，两父提交均如此）。
+- 回归：render/多模态/协议/Arena/双 Agent/GUI 单元 88/88 PASS；GUI 集成 13/13 PASS；
+  Arena 与 dual-agent 端点真实调用返回 SSE（200）；CLI `render_preview` 注册完整。
+
+### 51.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：仅 `docs/FEATURES.md`（章节编号 + 本节）；无源码、无接口变更。
+- 修复的 Bug：FEATURES 章节编号重复（文档问题，非产品缺陷）。
+- 风险预警：工作区保留 17 项未提交成果（11 暂存 + 6 未跟踪 + 本节文档未暂存），按要求未提交、未清理；
+  stash 与物理备份保持可用；本地 main 领先 origin/main 4 提交，未推送。
+- 证据：`git diff --check` 通过；冲突标记扫描无新增；行尾 numstat 665=665；
+  测试见 `.workbuddy/wo107/p04-unit.log`、`.workbuddy/wo107/p04-integration.log`。
