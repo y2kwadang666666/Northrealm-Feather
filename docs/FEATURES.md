@@ -6175,9 +6175,12 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 - 全部通过官方工具注册表执行，不依赖外部模型
 
 ### 46.6 已知限制
-- Three.js CDN 在无头环境可能不加载（环境限制，非工具缺陷）
-- 仓库当前没有本地 Three.js 依赖；P03 已验证无 CDN 的本地 WebGL 场景可渲染，
-  但 Three.js 本地库本身标记为 NOT_OBSERVED，不增加第三方渲染引擎来伪造通过。
+- Three.js CDN 无法在 render_preview 无头环境加载（网络守卫拦截 CONNECT/外部 https，
+  属安全设计，非工具缺陷）。
+- 仓库不声明 Three.js 依赖（NRF-WO-109 已移除无效的 `three` 包）；P03 已验证无 CDN 的
+  本地 WebGL 场景可渲染。Three.js 库本身仅在用户把 `three.module.js` 手动放进项目目录、
+  用相对路径导入时才能渲染（NRF-WO-109 P01 三组真实浏览器实验证实）；npm 依赖声明
+  不会自动提供该能力，render_preview 不生成 import map、静态服务器只服务项目目录、不映射 node_modules。
 - 无限动画页面可能阻止 CDP 截图（已修复：captureScreenshot 超时 60s，并用两次截图差异验证持续动画）
 - 多文件项目需要 HTTP 协议（ES module 不支持 file://）
 
@@ -6395,3 +6398,47 @@ Reviewer 与仲裁者保持只读白名单，不获得带 PNG 写入副作用的
   stash 与物理备份保持可用；本地 main 领先 origin/main 4 提交，未推送。
 - 证据：`git diff --check` 通过；冲突标记扫描无新增；行尾 numstat 665=665；
   测试见 `.workbuddy/wo107/p04-unit.log`、`.workbuddy/wo107/p04-integration.log`。
+
+---
+
+## 52. 无效依赖清理与渲染能力边界审计（NRF-WO-109）
+
+### 52.1 功能定义
+核定 `three@0.170.0` 是否为真实产品能力依赖，并用真实浏览器实验界定 render_preview 的渲染能力边界。
+确认无消费者后仅移除依赖，不重构渲染工具、不改发行资产、不新增渲染引擎、不引入 CDN。
+
+### 52.2 涉及模块
+- `package.json` / `package-lock.json` — 移除 `three` 声明与锁定条目
+- `tools/render.mjs` — 只读审计对象，未修改
+- `gui/server.mjs` — `/api/preview` 路由只读审计对象，未修改
+- `docs/FEATURES.md` — §46.6 能力边界更正与本节记录
+
+### 52.3 渲染能力边界（P01 三组真实浏览器实验）
+| 能力层级 | 机制 | 实测判定 |
+|---|---|---|
+| SVG/HTML/CSS 基础渲染 | 单文件 `file://` 或多文件本地 HTTP 静态服务 | 已验证（V01-V15） |
+| JavaScript 动态页面 | 内联/外部脚本 + requestAnimationFrame | 已验证（P03-04 两时刻截图字节不同） |
+| WebGL 原生场景 | canvas.getContext('webgl') 清屏色 | 已验证（P03-05 像素正确） |
+| Three.js 本地库加载 | 用户自带 three.module.js 放入项目目录，相对路径导入 | 已验证：THREE r170 红色立体立方体，22,018 红色像素，截图视觉确认 |
+| Three.js 裸模块说明符 | `import ... from 'three'`，无 import map | 失败：浏览器无法解析裸说明符，零渲染 |
+| Three.js 外部 CDN | import map 指向 HTTPS CDN | 失败：render 网络守卫拦截 CONNECT/外部 https，零渲染 |
+
+结论：Three.js 库本身能在本地渲染环境运行，但唯一可行路径是用户手动把库文件放进项目目录并用相对路径导入。
+npm 的 `three` 依赖声明对此零贡献——render_preview 不读取 node_modules、不生成 import map、
+静态服务器仅服务项目目录、网络守卫禁止外网，因此删除依赖不影响任何已验证渲染能力。
+
+### 52.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`package.json`、`package-lock.json`、`docs/FEATURES.md`（§46.6 与本节）
+- 新增/修改接口：无
+- 修复的 Bug：移除源码零引用、对渲染能力零贡献的 `three` 依赖，消除"依赖存在但能力标注 NOT_OBSERVED"的矛盾
+- 风险预警：
+  - 发行包体积：正式 v0.9.1 ZIP 52,148,406 bytes 曾误含 three（未压缩 27,476,113 bytes）；
+    本轮不重建发行包，已发行资产 SHA256 不变，后续构建不再复制该依赖。
+  - 用户若要用 Three.js 必须自带库文件并用相对路径导入；裸说明符与 CDN 路径均不可用，属既有安全边界。
+- 测试证据：
+  - P01 三组真实浏览器实验：裸说明符 FAILED（0 红像素）、本地文件 COMPLETED（22,018 红像素、
+    截图确认透视立方体）、CDN FAILED（0 红像素），证据截图在临时审计目录。
+  - P04 定向回归：render 核心/多文件/边界/安全/视觉协议 73/73 PASS，
+    CLI/GUI 入口集成 5/5 PASS，注册矩阵（CLI/GUI/Arena/Developer 有、Reviewer 无）保持。
+  - `npm ls --depth=0` 仅 docx/exceljs/pptxgenjs，lock 中 three 条目清零，版本保持 0.9.1。
+  - `git diff --check` 通过；修改文件均为纯 LF；未改历史提交、未建发行版、未推送。
