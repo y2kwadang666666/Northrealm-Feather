@@ -6442,3 +6442,60 @@ npm 的 `three` 依赖声明对此零贡献——render_preview 不读取 node_m
     CLI/GUI 入口集成 5/5 PASS，注册矩阵（CLI/GUI/Arena/Developer 有、Reviewer 无）保持。
   - `npm ls --depth=0` 仅 docx/exceljs/pptxgenjs，lock 中 three 条目清零，版本保持 0.9.1。
   - `git diff --check` 通过；修改文件均为纯 LF；未改历史提交、未建发行版、未推送。
+
+---
+
+## 53. 代码符号检索与 LSP 基础能力（NRF-WO-110）
+
+### 53.1 功能定义
+让 Agent 理解现有代码仓库，用一次代码智能查询替代多次 read_file / search_files 遍历，降低无效阅读、提升小模型工程准确率。
+本轮先完整支持 JavaScript / ESM（.mjs/.js/.cjs，源码 224 个 .mjs 为主体），提供统一工具 `code_intel` 的六类能力：
+symbol_search（工作区符号搜索）、document_symbols（文件符号）、goto_definition（定义定位）、
+find_references（跨文件引用）、imports（导入关系）、diagnostics（语法/语义诊断）、status（能力状态）。
+
+### 53.2 能力审计结论（P01/P02）
+- 已存在且完整：search_files 文本/正则检索、read_file/list_directory、workspace-fingerprint 文件哈希、
+  tools/review.mjs 的 verify_syntax（node --check）。
+- 确实不存在：符号索引、AST 解析、LSP 客户端/协议、任何语言服务器。
+  PATH、npm 全局、VS Code/Cursor 安装位置均无 tsc/tsserver/typescript-language-server/pyright/gopls/rust-analyzer/clangd；
+  node_modules 无 typescript/acorn/tree-sitter。
+- LSP 关键词的历史命中均为误判（worksheet / toolsPerRound 等无关词）。
+- 纪律：LSP 是协议 ≠ 已有语言服务器；未配置服务器时如实报告不可用，绝不伪造响应、不下载未确认服务器。
+
+### 53.3 涉及模块与实现原理
+- `runtime/code-index.mjs`（新增，~300 行）— 静态词法索引器。
+  - parseFile()：只索引模块顶层 function/class/variable 与类体内真实方法；用大括号深度 + 流程关键字黑名单排除
+    if/while/catch 与局部变量噪声（符号数从 12,380 降到 2,599，render.mjs 只保留 findBrowser/CDPClient/send/on/close 等真实符号）。
+  - 字符串/块注释屏蔽后扫描，行列号对照源码逐项吻合（findBrowser@52、registerRenderTools@545）。
+  - createCodeIndexer(workspace)：按 workspace.root 隔离缓存；每个文件记 mtimeMs+size 增量失效 → 改完文件即可查到新符号。
+  - resolveImportFile()：把相对 import 映射到工作区内源码文件（node: 外部包不解析）。
+- `runtime/lsp-client.mjs`（新增，~120 行）— 标准 LSP JSON-RPC 客户端骨架。
+  - 仅当环境变量 FEATHER_LSP_COMMAND 指定真实服务器命令时启用；stdio Content-Length 帧、initialize 握手、shutdown/exit、
+    进程生命周期（单例复用、abort 杀进程树、退出清理）。未配置/失败返回 available:false，不伪造诊断。
+- `tools/code-intel.mjs`（新增，~220 行）— 统一工具 code_intel。
+  - 主路径静态索引（accuracy:'static'），可选 LSP 语义增强；诊断无 LSP 时降级 node --check 并标注 source。
+  - 结果恒带 accuracy 字段与 partial 提示，静态索引不得冒充完整语义分析。
+  - 所有路径走 workspace.resolve（Fail-Closed）；结果限量（limit ≤ 200）；输入 schema 枚举校验。
+- 接线：`cli/main.mjs`、`gui/server.mjs`（createRegistry 与 createArenaRegistry）、`core/task.mjs`
+  （Developer full 注册；Reviewer 只读白名单加入 code_intel——无写入/无命令执行副作用）。
+
+### 53.4 修改模块 / 接口 / 风险 / 测试证据
+- 新增模块：runtime/code-index.mjs、runtime/lsp-client.mjs、tools/code-intel.mjs；
+  新增测试：tests/unit.code-intel.test.mjs、tests/integration.code-intel.test.mjs。
+- 修改模块：cli/main.mjs、gui/server.mjs、core/task.mjs（各加 import + 注册/白名单）。
+- 新增接口：工具 code_intel（sideEffect:false，timeoutMs 30000），action 枚举七项。
+- 修复的 Bug：无（本轮为能力建设，非缺陷修复）。
+- 风险预警 / 能力边界（明确列出，不得混入完成报告）：
+  - LSP 语义查询、跨文件语义定义、调用层级（call hierarchy）、类型级诊断【未实现】：本机无语言服务器，
+    code_intel 走静态词法路径；配置为 LSP 时提供标准客户端但需真实服务器实测，本轮未验证任何真实 LSP 服务器。
+  - 静态索引局限：不解析动态属性、eval、重导出别名、TS 类型；goto_definition 返回同名候选不消歧（deterministic:false）。
+  - diagnostics 无 LSP 时只是 node --check 语法级，非类型/语义诊断。
+- 测试证据：
+  - 单元 tests/unit.code-intel.test.mjs 11/11 PASS；集成 tests/integration.code-intel.test.mjs 5/5 PASS。
+  - P04 真实仓库查询：registerRenderTools 符号@tools/render.mjs:545、registerFsTools 定义@tools/fs.mjs:565、
+    createStaticServer 引用 6 处、cli/main.mjs 导入关系 23 条（含 node: 外部包正确识别）。
+  - 端到端（真实 runTask + 脚本化模型）：模型实际调用 code_intel → tool.call/tool.result 事件产生 →
+    下一轮模型请求体包含工具返回的 tools/render.mjs:545，任务 state=COMPLETED，结果确进入执行路径。
+  - 全量回归：1081 tests / 1077 pass / 2 fail / 1 skip / 1 todo；2 fail 经基线 c7c5a37 复跑确认为既有失败
+    （p5-fault-matrix、p9-window-pressure），本轮未引入；api-protocol-boundary 单独复跑 11/11 PASS（全量时偶发时序）。
+  - `git diff --check` 通过；无新增依赖；未改用户配置/会话/工作区；未推送。
