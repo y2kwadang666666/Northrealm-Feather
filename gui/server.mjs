@@ -39,6 +39,7 @@ import { registerDocumentTools } from '../tools/document.mjs';
 import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
+import { registerRenderTools } from '../tools/render.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
 import { planTaskAssignment, decideReviewRisk, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
@@ -158,6 +159,7 @@ function createRegistry() {
   // 导致 GUI 用户无法主动检索历史/项目记忆，与 CLI 行为不一致）。
   // 与 CLI 使用同一 DATA_DIR + WORKSPACE，保证两套入口记忆行为一致（同一数据根）。
   registerMemoryTools(registry, { dataDir: DATA_DIR, workspace: createWorkspaceGuard(WORKSPACE) });
+  registerRenderTools(registry);
   return registry;
 }
 
@@ -175,6 +177,7 @@ function createArenaRegistry(ws) {
   registerDocumentTools(registry);
   registerDocumentCreateTools(registry, createWorkspaceGuard(ws));
   registerTerminalTools(registry, createWorkspaceGuard(ws));
+  registerRenderTools(registry);
   return registry;
 }
 

@@ -39,6 +39,10 @@ import { registerFsTools } from '../tools/fs.mjs';
 import { registerDocumentTools } from '../tools/document.mjs';
 import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
+// 【做什么】Developer 全量工具集加入 render_preview。
+// 【为什么】双 Agent 的 Developer 需要能渲染并核验视觉作品；Reviewer 走只读白名单，不能获得该工具。
+// 【关联】buildRegistry(whiteSet=null) 给 Developer 返回 full；reviewMode 时不会注册，保持 Fail-Closed。
+import { registerRenderTools } from '../tools/render.mjs';
 import { registerReviewTools, hashWorkspaceSources } from '../tools/review.mjs';
 import { workspaceFingerprint } from '../runtime/workspace-fingerprint.mjs';
 
@@ -477,6 +481,8 @@ export async function runDualAgent({
     if (!reviewMode) registerTerminalTools(full);
     registerDocumentTools(full);
     registerDocumentCreateTools(full);
+    //  Developer 全量工具集可渲染作品；Reviewer 不注册，避免只读角色产生 PNG 副作用。
+    if (!reviewMode) registerRenderTools(full);
     if (!whiteSet) return full;   // null → 全量（Developer 需要 write/edit/execute）
     const out = createToolRegistry({ maxOutputChars, artifactDir });
     for (const def of full.list()) {

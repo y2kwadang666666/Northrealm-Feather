@@ -23,6 +23,10 @@ import { registerFsTools } from '../tools/fs.mjs';
 import { registerDocumentTools } from '../tools/document.mjs';
 import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
+// 【做什么】把浏览器渲染能力加入 CLI 全量工具集。
+// 【为什么】CLI 与 GUI 必须共享同一创作能力，纯文本模型也能靠 render_preview 的文本证据交付 SVG/HTML 作品。
+// 【关联】与 gui/server.mjs createRegistry 的注册集合保持一致。
+import { registerRenderTools } from '../tools/render.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { registerBlueprintCheckTools } from '../tools/blueprint-check.mjs';
 import { createHttpGetTool } from '../tools/http.mjs';
@@ -184,6 +188,8 @@ async function bootstrap(cfg) {
   registerDocumentTools(registry);
   registerDocumentCreateTools(registry);
   registerTerminalTools(registry);
+  // 创作闭环：CLI 模型同样可渲染 SVG/HTML/动态项目并读取结构化文本结果。
+  registerRenderTools(registry);
   // 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
   // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
   registry.register(createHttpGetTool({ configObj: cfg }));

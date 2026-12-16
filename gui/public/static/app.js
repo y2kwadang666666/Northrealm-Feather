@@ -3043,6 +3043,8 @@ async function runChatTask(message, attachmentIds) {
                   const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
                   if (m) resultFp = m[1];
                 }
+                // 渲染工具：renderOutput 是 PNG 截图路径，提供预览入口（1.0 render_preview 接线）
+                if (d.renderOutput) resultFp = d.renderOutput;
                 const ok = !toolResultFailed(d);
                 if (d.id) {
                   if (!toolCallIds.has(d.id)) toolCallIds.add(d.id);
