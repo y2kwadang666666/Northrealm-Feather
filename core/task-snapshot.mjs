@@ -110,30 +110,45 @@ function relFromStorage(storageKey) {
 // ── 核心 API ──
 
 /**
- * 创建任务快照上下文。
- * 【做什么】初始化 <dataDir>/snapshots/<sessionId>/ 目录结构。
- * 【何时调用】drive 开始执行第一个副作用工具前（lazy init）。
+ * 创建任务快照上下文（WO-113-R1 P01：三重身份 sessionId + taskId + workspaceRoot）。
+ * 【做什么】初始化 <dataDir>/snapshots/<sessionId>/<taskId>/ 目录结构。
+ * 【为什么三重身份】同一会话可包含多个独立任务；任务 A 的撤销不得影响任务 B。
+ *   目录结构 <sessionId>/<taskId> 保证身份隔离；manifest 内记录全部三个字段。
+ * 【何时调用】drive 开始执行第一个副作用工具前（lazy init），或 resumeTask 恢复时。
+ * 【关键规则】续作/重入时不覆盖已有 manifest 的 files/checkpoints（保留首次修改快照）。
+ *   若 manifest 已存在，只补充缺失的身份字段（向后兼容旧版无 taskId 结构）。
  * @param {object} params
  * @param {string} params.dataDir - 数据根目录
  * @param {string} params.sessionId - 会话 ID
  * @param {string} params.workspaceRoot - 工作区根目录（绝对路径）
+ * @param {string} [params.taskId] - 任务 ID（R1 新增；缺省时回退为 sessionId，兼容旧调用）
  * @returns {{sessionDir: string, manifest: object|null}}
  */
-export function createTaskSnapshot({ dataDir, sessionId, workspaceRoot }) {
-  const sessionDir = path.join(dataDir, SNAPSHOT_DIR_NAME, sessionId);
+export function createTaskSnapshot({ dataDir, sessionId, workspaceRoot, taskId }) {
+  // 【R1 P01】目录结构从 <sessionId>/ 升级为 <sessionId>/<taskId>/
+  // 向后兼容：未传 taskId 时沿用旧结构 <sessionId>/（不迁移，只隔离新任务）
+  const dirName = taskId && taskId !== sessionId ? sessionId + '/' + taskId : sessionId;
+  const sessionDir = path.join(dataDir, SNAPSHOT_DIR_NAME, dirName);
   const filesDir = path.join(sessionDir, 'files');
   fs.mkdirSync(filesDir, { recursive: true });
 
   // 如果 manifest 已存在（续作/重入），返回已有状态
+  // 【R1】续作不覆盖首次快照：只补充缺失字段
   const existing = readManifest(sessionDir);
   if (existing) {
+    // 补充身份字段（旧版 manifest 可能缺 taskId）
+    let needSave = false;
+    if (taskId && !existing.taskId) { existing.taskId = taskId; needSave = true; }
+    if (workspaceRoot && existing.workspaceRoot !== workspaceRoot) { existing.workspaceRoot = workspaceRoot; needSave = true; }
+    if (needSave) atomicWriteJson(path.join(sessionDir, 'manifest.json'), existing);
     return { sessionDir, manifest: existing };
   }
 
   // 新建 manifest
   const manifest = {
-    version: 1,
+    version: 2, // R1 起用 v2（含 taskId）
     sessionId,
+    taskId: taskId || sessionId,
     workspaceRoot,
     createdAt: new Date().toISOString(),
     status: 'active', // active → reverted → closed
@@ -148,11 +163,15 @@ export function createTaskSnapshot({ dataDir, sessionId, workspaceRoot }) {
  * 记录文件首次修改前的原始快照。
  * 【做什么】如果文件此前未被本任务修改过，保存原始字节 + SHA-256 到快照目录。
  * 【关键规则】重复编辑同一文件时，只保留**第一次**修改前的原始内容（A），不覆盖为中间状态（B）。
+ * 【R1 P02 失败保护】
+ *   - 写前快照失败（文件读取/磁盘写入异常）→ 返回 {recorded: false, error}
+ *     调用方（loop.mjs）必须停止该文件的受保护操作，不得在无快照的情况下继续写入。
+ *   - 写后记录失败 → 保留已有备份，标记 manifest 为 incomplete，不得报告为"可安全撤销"。
  * @param {object} params
  * @param {string} params.sessionDir - 快照目录
  * @param {string} params.workspaceRoot - 工作区根
  * @param {string} params.relPath - 文件相对路径（workspace 内）
- * @returns {Promise<{recorded: boolean, reason?: string}>}
+ * @returns {Promise<{recorded: boolean, reason?: string, error?: string}>}
  */
 export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
   const manifest = readManifest(sessionDir);
@@ -166,17 +185,37 @@ export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
     return { recorded: false, reason: 'already_recorded' };
   }
 
-  // 读取原始内容
-  const buf = fs.readFileSync(abs);
-  const originalHash = sha256Buffer(buf);
-  const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
-  const eol = buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF';
+  // 【R1 P02】读原始内容 + 写快照文件：任何异常都必须返回结构化错误，
+  // 调用方据此决定是否继续写入（无备份的写入 = 不可恢复）。
+  let buf, originalHash, hasBOM, eol;
+  try {
+    buf = fs.readFileSync(abs);
+    originalHash = sha256Buffer(buf);
+    hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+    eol = buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF';
+  } catch (e) {
+    return { recorded: false, reason: 'read_failed', error: `读取原始文件失败：${e.message}` };
+  }
 
   // 存储原始字节
   const storageKey = safeStoragePath(relPath);
   const filePath = path.join(sessionDir, 'files', storageKey);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, buf);
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, buf);
+  } catch (e) {
+    return { recorded: false, reason: 'snapshot_write_failed', error: `快照文件写入失败：${e.message}` };
+  }
+
+  // 【R1 P02】写后验证：读回快照文件，比对 hash，确保字节完整
+  try {
+    const verifyBuf = fs.readFileSync(filePath);
+    if (sha256Buffer(verifyBuf) !== originalHash) {
+      return { recorded: false, reason: 'snapshot_verify_failed', error: `快照完整性校验失败：${relPath}` };
+    }
+  } catch (e) {
+    return { recorded: false, reason: 'snapshot_verify_failed', error: `快照验证读取失败：${e.message}` };
+  }
 
   // 更新 manifest
   manifest.files[relPath] = {
@@ -193,7 +232,13 @@ export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
     deleted: false,
     trashOperationId: null,
   };
-  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  try {
+    atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  } catch (e) {
+    // 【R1 P02】manifest 写入失败：快照文件已保存但 manifest 未更新
+    // 不删除快照文件（保留恢复能力），但标记 incomplete
+    return { recorded: false, reason: 'manifest_write_failed', error: `manifest 更新失败（快照文件已保留）：${e.message}` };
+  }
   return { recorded: true };
 }
 
@@ -215,10 +260,16 @@ export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, byte
   const abs = path.resolve(workspaceRoot, relPath);
   if (!fs.existsSync(abs)) return { ok: false, reason: 'file_not_exist' };
 
-  // 确保有 before 记录（如果没有，现在补一个——"修改后"意味着文件存在）
+  // 【R1 P02】确保有 before 记录 + 读取修改后内容：异常时保留已有快照，标记 incomplete
+  let buf;
+  try {
+    buf = fs.readFileSync(abs);
+  } catch (e) {
+    return { ok: false, reason: 'read_after_failed', error: `读取修改后文件失败：${e.message}` };
+  }
+
   if (!manifest.files[relPath]) {
     // 这是新建文件（不存在 before）
-    const buf = fs.readFileSync(abs);
     manifest.files[relPath] = {
       relPath,
       type: 'create',
@@ -234,13 +285,18 @@ export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, byte
       trashOperationId: null,
     };
   } else {
-    const buf = fs.readFileSync(abs);
     manifest.files[relPath].afterHash = sha256Buffer(buf);
     manifest.files[relPath].afterSize = buf.length;
     manifest.files[relPath].lastModifiedAt = new Date().toISOString();
   }
 
-  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  try {
+    atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  } catch (e) {
+    // 【R1 P02】manifest 写入失败：文件已被修改但 manifest 未更新
+    // 保留已有快照文件，标记 incomplete（不报告为"可安全撤销"）
+    return { ok: false, reason: 'manifest_write_failed', incomplete: true, error: `manifest 更新失败（文件已修改，快照可能不完整）：${e.message}` };
+  }
   return { ok: true, hash: manifest.files[relPath].afterHash };
 }
 
@@ -633,22 +689,56 @@ export function getChangeList({ sessionDir }) {
 /**
  * 关闭任务快照（任务结束后调用，标记为 closed）。
  * 【做什么】将 manifest.status 设为 'closed'，表示快照不再接受新记录。
+ * 【R1 P05】支持 endReason 参数，记录任务结束原因（completed/failed/cancelled/timeout 等）。
+ *   失败/取消的任务保留恢复数据（不删除快照），但标记为 closed。
  * @param {string} sessionDir
+ * @param {string} [endReason] - 结束原因（completed/failed/cancelled/timeout/step_budget 等）
  */
-export function closeTaskSnapshot(sessionDir) {
+export function closeTaskSnapshot(sessionDir, endReason) {
   const manifest = readManifest(sessionDir);
   if (!manifest) return;
   manifest.status = 'closed';
   manifest.closedAt = new Date().toISOString();
+  if (endReason) manifest.endReason = endReason;
   atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
 }
 
 /**
  * 获取快照根目录（供外部查询）。
+ * 【R1 P01】支持 taskId 参数：有 taskId 时返回 <sessionId>/<taskId>/，否则返回 <sessionId>/。
  * @param {string} dataDir
  * @param {string} sessionId
+ * @param {string} [taskId] - 任务 ID（可选；缺省返回会话级目录）
  * @returns {string}
  */
-export function snapshotDirOf(dataDir, sessionId) {
-  return path.join(dataDir, SNAPSHOT_DIR_NAME, sessionId);
+export function snapshotDirOf(dataDir, sessionId, taskId) {
+  const dirName = taskId && taskId !== sessionId ? sessionId + '/' + taskId : sessionId;
+  return path.join(dataDir, SNAPSHOT_DIR_NAME, dirName);
+}
+
+/**
+ * 列出会话下所有任务的快照目录（R1 P01：支持"同一会话多任务"查询）。
+ * 【做什么】扫描 <dataDir>/snapshots/<sessionId>/ 下的子目录，返回有 manifest.json 的 taskId 列表。
+ * 【向后兼容】若 <sessionId>/ 本身就有 manifest.json（旧版），返回 [sessionId]。
+ * @param {string} dataDir
+ * @param {string} sessionId
+ * @returns {string[]} taskId 列表（按名称排序）
+ */
+export function listTaskSnapshots(dataDir, sessionId) {
+  const sessionBase = path.join(dataDir, SNAPSHOT_DIR_NAME, sessionId);
+  // 旧版：manifest 直接在 <sessionId>/ 下
+  if (fs.existsSync(path.join(sessionBase, 'manifest.json'))) {
+    return [sessionId];
+  }
+  // 新版：<sessionId>/<taskId>/ 子目录
+  const tasks = [];
+  try {
+    const entries = fs.readdirSync(sessionBase, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.isDirectory() && fs.existsSync(path.join(sessionBase, e.name, 'manifest.json'))) {
+        tasks.push(e.name);
+      }
+    }
+  } catch { /* 目录不存在 */ }
+  return tasks.sort();
 }

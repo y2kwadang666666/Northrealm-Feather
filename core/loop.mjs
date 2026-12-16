@@ -39,7 +39,9 @@ import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
 // 不再把"请求未发出"的零值伪标为 measured。见 core/usage.mjs 契约。
 import { emptyUsage, UsageStatus } from './usage.mjs';
 // 【NRF-WO-113】任务级文件快照与变更追踪（安全撤销能力）
-import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot } from './task-snapshot.mjs';
+import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot, createCheckpoint, restoreFromCheckpoint } from './task-snapshot.mjs';
+// 【R1 P07】代码智能缓存失效：文件变更后清除 code-index 缓存
+import { invalidateCodeIntelCache } from '../tools/code-intel.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -723,6 +725,17 @@ function attachTaskMetrics(task, usage, stats, startedAt) {
  * @param {object} o.task 已存在的 task（状态必须是可运行态）
  * @param {boolean} o.isResume 是否续作（影响事件与首条 user 消息处理）
  */
+/**
+ * 【R1 P05】统一的快照关闭辅助函数：在 drive 的所有终态出口调用。
+ * 失败/取消/超时/步数耗尽都保留恢复数据，只是标记 closed + 记录结束原因。
+ * WAITING/PAUSED 不是终态，不关闭。
+ */
+function closeSnapshotOnExit(fileSnapshot, reason) {
+  if (fileSnapshot) {
+    try { closeTaskSnapshot(fileSnapshot.sessionDir, reason); } catch { /* 不影响任务退出 */ }
+  }
+}
+
 async function drive({ task, session, registry, config, signal, onEvent, goal, isResume = false, attachments, visionEnabled, reasoningEffort, capabilities }) {
   const emit = makeEmit(session, onEvent);
   // 任务级的源码基准快照，用于辅助判断"工程产物是否变化"。
@@ -740,10 +753,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   const ensureFileSnapshot = () => {
     if (!fileSnapshot && config.dataDir && config.workspace?.root) {
       try {
+        // 【R1 P01】传入 taskId，实现同一会话内多任务身份隔离
         fileSnapshot = createTaskSnapshot({
           dataDir: config.dataDir,
           sessionId: session.id,
           workspaceRoot: config.workspace.root,
+          taskId: task.id,
         });
       } catch { /* 快照初始化失败不阻断任务 */ }
     }
@@ -939,12 +954,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         emit('turn.aborted', { taskId: task.id, step: task.stepIndex });
         task.result = '[CANCELLED at step ' + task.stepIndex + ']';
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
+        // 【R1 P05】取消任务：保留快照恢复数据，标记 closed
+        closeSnapshotOnExit(fileSnapshot, 'cancelled');
         attachMetrics();
         recordTaskMemoryEnd(task, 'user-cancel', { session, config });
         return task;
       }
 
       // 暂停安全边界：仅在 step 之间（无工具执行中）检查暂停标志
+      // 【R1 P05】暂停不是终态，不关闭快照（resume 时继续）
       if (session.pauseRequested === true && task.state === TaskState.RUNNING) {
         session.pauseRequested = false;
         emit('task.paused', { taskId: task.id, step: task.stepIndex, reason: 'user-pause' });
@@ -975,6 +993,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             events: session.events,
             reason: `step_budget_exhausted(${effectiveMaxSteps})${hasProgress ? ',no_progress_to_extend' : ''}`,
           });
+          // 【R1 P05】步数预算耗尽：保留快照恢复数据
+          closeSnapshotOnExit(fileSnapshot, 'step_budget_exhausted');
           recordTaskMemoryEnd(task, `step_budget_exhausted(${effectiveMaxSteps})`, { session, config }); // 失败记录
           attachMetrics();
           return task;
@@ -1077,6 +1097,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       } catch (e) {
         emit('context.error', { taskId: task.id, step, error: e.toJSON?.() ?? { message: e.message } });
         transitionTask(task, TaskState.FAILED, { events: session.events, reason: `context:${e.code ?? 'error'}` });
+        closeSnapshotOnExit(fileSnapshot, `context_error:${e.code ?? 'error'}`);
         attachMetrics();
         return task;
       }
@@ -1239,6 +1260,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           events: session.events,
           reason: `model:${e.code ?? 'error'}`,
         });
+        // 【R1 P05】模型错误：保留快照恢复数据
+        closeSnapshotOnExit(fileSnapshot, `model_error:${e.code ?? 'error'}`);
         attachMetrics();
         return task;
       }
@@ -1459,7 +1482,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 成功的写入类操作 id（不含 execute_command——它是否产生文件变化需命令级归因证明）。
         // 删除文件同样改变工作区，属于真实产物变化。
         const successfulWriteIds = [...toolCallsById.entries()]
-          .filter(([, name]) => name === 'write_file' || name === 'edit_file' || name === 'delete_file')
+          .filter(([, name]) => name === 'write_file' || name === 'edit_file' || name === 'batch_edit' || name === 'delete_file')
           .filter(([id]) => isSuccess(id))
           .map(([id]) => id);
         // 成功的命令执行 id（用于 hasExecOk，退出码非 0 的已在 terminal 层标 FAILED）。
@@ -1551,6 +1574,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           task.result = cut;
           emit('step.finished', { taskId: task.id, step, outcome: 'length_truncated' });
           transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'length_truncated' });
+          closeSnapshotOnExit(fileSnapshot, 'length_truncated');
           recordTaskMemoryEnd(task, 'length_truncated', { session, config });
           emit('task.failed', {
             taskId: task.id, reason: 'length_truncated',
@@ -1614,6 +1638,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               convergence.emptyAnswer = true;
               emit("step.finished", { taskId: task.id, step, outcome: "check_unable" });
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "check_unable" });
+              closeSnapshotOnExit(fileSnapshot, 'check_unable');
               recordTaskMemoryEnd(task, "check_unable", { session, config });
               emit("task.failed", { taskId: task.id, reason: "check_unable", detail: "检查无法执行：" + (unableReason || "unknown") });
               attachMetrics();
@@ -1630,6 +1655,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               convergence.emptyAnswer = true;
               emit("step.finished", { taskId: task.id, step, outcome: "empty_answer_incomplete" });
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer_incomplete" });
+              closeSnapshotOnExit(fileSnapshot, 'empty_answer_incomplete');
               recordTaskMemoryEnd(task, "empty_answer_incomplete", { session, config });
               emit("task.failed", { taskId: task.id, reason: "empty_answer_incomplete", detail: "补救后仍有交付物缺失" });
               attachMetrics();
@@ -1653,6 +1679,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               task.result = textAccum.buf || String(lastText ?? '');
               emit("step.finished", { taskId: task.id, step, outcome: "empty_answer" });
               transitionTask(task, TaskState.FAILED, { events: session.events, reason: "empty_answer" });
+              closeSnapshotOnExit(fileSnapshot, 'empty_answer');
               recordTaskMemoryEnd(task, "empty_answer", { session, config });
               emit("task.failed", { taskId: task.id, reason: "empty_answer", detail: "模型补答后仍未产生有效文本回答" });
               attachMetrics();
@@ -1677,6 +1704,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             // 纠偏用尽 + 无任何真实写入/执行 → 走了 FAILED
             task.result = '';
             transitionTask(task, TaskState.FAILED, { events: session.events, reason: 'incomplete_after_nudge' });
+            closeSnapshotOnExit(fileSnapshot, 'incomplete_after_nudge');
             recordTaskMemoryEnd(task, 'incomplete_after_nudge', { session, config });
             attachMetrics();
             return task;
@@ -1707,8 +1735,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
       task.result = textAccum.buf || String(resp.content ?? '');
       attachMetrics();
-      // 【NRF-WO-113】关闭文件快照（任务正常完成）
-      if (fileSnapshot) { try { closeTaskSnapshot(fileSnapshot.sessionDir); } catch { /* 不影响 */ } }
+      // 【R1 P05】关闭文件快照（任务正常完成）
+      closeSnapshotOnExit(fileSnapshot, 'completed');
       emit("task.completed", { taskId: task.id, result: resp.content });
       emit("task.metrics", { taskId: task.id, ...task.metrics });
       recordTaskMemoryEnd(task, "completed", { session, config });
@@ -1782,23 +1810,55 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const expandThis = !isReadOnly || readIdx < fullFilesAffordable;
         if (isReadOnly) readIdx += 1;
         // 统计"真实写入次数"，用于识别"只探索不落地"的停滞（见下方探索停滞纠偏）
-        if (call.name === 'write_file' || call.name === 'edit_file') toolStats.writes += 1;
+        // 【R1 P04】batch_edit 也是写入工具，必须计入 writes 统计
+        if (call.name === 'write_file' || call.name === 'edit_file' || call.name === 'batch_edit') toolStats.writes += 1;
 
         // 只有可能产生副作用的工具才需要"执行前基准快照"。
         // 只读工具（read_file / list_directory / search_files / read_tool_output / read_attachment）
         // 不可能改变工作区，为它们扫描整个源码目录纯属浪费 I/O。
         if (!READ_ONLY_TOOLS.has(call.name)) {
           ensureWorkspaceSnapshot();
-          // 【NRF-WO-113】文件快照：写/编辑/删除工具执行前保存原始内容
+          // 【NRF-WO-113 / R1 P02-P03】文件快照：写/编辑/删除工具执行前保存原始内容
+          // R1: 支持 batch_edit 多文件路径 + 快照失败保护
           const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'batch_edit', 'delete_file']);
           if (WRITE_TOOLS.has(call.name) && config.dataDir && config.workspace?.root) {
             ensureFileSnapshot();
-            const args = call.arguments || {};
-            if (args.path && typeof args.path === 'string') {
-              try {
-                const rel = config.workspace.relative(config.workspace.resolve(args.path));
-                await recordFileBefore({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
-              } catch { /* 快照记录失败不阻断工具执行 */ }
+            if (fileSnapshot) {
+              const args = call.arguments || {};
+              // 【R1 P03】支持多文件：batch_edit 用 args.files 数组，其他工具用 args.path
+              const targetPaths = [];
+              if (Array.isArray(args.files)) {
+                for (const f of args.files) {
+                  if (f?.path && typeof f.path === 'string') targetPaths.push(f.path);
+                }
+              } else if (args.path && typeof args.path === 'string') {
+                targetPaths.push(args.path);
+              }
+              // 【R1 P02】快照失败保护
+              let snapshotBlocked = false;
+              for (const p of targetPaths) {
+                try {
+                  const rel = config.workspace.relative(config.workspace.resolve(p));
+                  const recResult = await recordFileBefore({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+                  if (!recResult.recorded && recResult.reason !== 'already_recorded') {
+                    emit('snapshot.failed', { taskId: task.id, step, file: rel, reason: recResult.reason, error: recResult.error });
+                    if (recResult.reason === 'snapshot_write_failed' || recResult.reason === 'read_failed' || recResult.reason === 'snapshot_verify_failed') {
+                      snapshotBlocked = true;
+                    }
+                  }
+                } catch { /* 路径解析异常不阻断 */ }
+              }
+              if (snapshotBlocked) {
+                // 【R1 P02】写前备份失败 → 阻止写入，构造 FAILED 结果
+                const failContent = '快照备份失败，已阻止写入操作以保护文件安全。请重试或检查磁盘空间。';
+                emit('tool.result', { taskId: task.id, step, id: call.id, name: call.name, outcome: ToolOutcome.FAILED, content: failContent, durationMs: 0, truncated: false, error: { code: 'SNAPSHOT_BLOCKED', message: failContent } });
+                const toolMsg = { role: 'tool', tool_call_id: call.id, content: failContent, _outcome: ToolOutcome.FAILED, _name: call.name, _errorCode: 'SNAPSHOT_BLOCKED' };
+                toolMsg.taskId = toolMsg.taskId ?? task.id;
+                session.messages.push(toolMsg);
+                session.events.append('message', { message: { role: 'tool', tool_call_id: call.id, content: failContent, _outcome: ToolOutcome.FAILED, _name: call.name } });
+                toolStats.failures += 1;
+                continue; // 跳过 registry.execute
+              }
             }
           }
         }
@@ -1859,32 +1919,76 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         }
         if (result.__artifact?.contentChanged === true) sawArtifactChange = true;
 
+        // 【R1 P07】文件变更后失效代码智能缓存（确保 edit→query 不返回陈旧索引）
+        if (result.__artifact?.contentChanged === true && config.workspace?.root) {
+          try { invalidateCodeIntelCache(config.workspace); } catch { /* 缓存失效失败不影响任务 */ }
+        }
+
         // 【NRF-WO-113】记录文件修改后状态（写/编辑工具成功后）
         if (result.__artifact?.contentChanged === true && fileSnapshot && config.workspace?.root) {
           const args = call.arguments || {};
-          const filePath = args.path || result.__artifact.path;
-          if (filePath && typeof filePath === 'string') {
+          // 【R1 P03】支持多文件：batch_edit 的 __artifact 有 modified[] 数组，其他工具有单 path
+          const changedPaths = [];
+          if (Array.isArray(result.__artifact.modified)) {
+            for (const m of result.__artifact.modified) {
+              if (m?.path) changedPaths.push(m.path);
+            }
+          } else {
+            const filePath = args.path || result.__artifact.path;
+            if (filePath) changedPaths.push(filePath);
+          }
+          for (const filePath of changedPaths) {
+            if (typeof filePath !== 'string') continue;
             try {
               const rel = filePath.startsWith(config.workspace.root)
                 ? path.relative(config.workspace.root, filePath)
                 : (config.workspace.relative ? config.workspace.relative(config.workspace.resolve(filePath)) : filePath);
-              if (result.__artifact.deleted) {
-                // 删除：记录 trashOperationId（从 delete_file 的 __artifact 中获取）
+              if (result.__artifact.deleted && !Array.isArray(result.__artifact.modified)) {
+                // 删除（单文件 delete_file）
                 await recordFileDelete({
                   sessionDir: fileSnapshot.sessionDir,
                   workspaceRoot: config.workspace.root,
                   relPath: rel,
                   trashOperationId: result.__artifact.trashOperationId || null,
                 });
-              } else if (result.__artifact.existed === false) {
-                // 新建文件
+              } else if (result.__artifact.existed === false && !Array.isArray(result.__artifact.modified)) {
+                // 新建文件（单文件 write_file）
                 await recordFileCreate({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
               } else {
-                // 修改现有文件
+                // 修改现有文件（含 batch_edit 多文件）
                 await recordFileAfter({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
               }
             } catch { /* 快照记录失败不阻断 */ }
           }
+        }
+
+        // 【R1 P03】batch_edit 部分失败 → 回滚已修改文件到 batch 开始状态
+        if (call.name === 'batch_edit' && result.__artifact?.resultCode === 'batch_partial'
+          && result.__artifact?.modified?.length > 0 && fileSnapshot) {
+          try {
+            // batch_edit 部分失败：已修改的文件回滚到任务首次修改前的原始状态
+            // （不覆盖 batch 之前任务内其他编辑的结果——recordFileBefore 保留的是
+            //  任务级原始快照，不是 batch 开始时的中间状态）
+            const modifiedPaths = result.__artifact.modified.map((m) => m.path);
+            for (const p of modifiedPaths) {
+              try {
+                const rel = p.startsWith(config.workspace.root)
+                  ? path.relative(config.workspace.root, p)
+                  : (config.workspace.relative ? config.workspace.relative(config.workspace.resolve(p)) : p);
+                // 用 task-snapshot 的 revertFile 恢复原始字节
+                const { revertFile: rf } = await import('./task-snapshot.mjs');
+                const r = await rf({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel, dataDir: config.dataDir });
+                if (!r.ok && r.status === 'conflict') {
+                  emit('batch.rollback_conflict', { taskId: task.id, step, file: rel, message: r.message });
+                }
+              } catch { /* 单文件回滚失败不阻断其他文件 */ }
+            }
+            emit('batch.partial_rollback', {
+              taskId: task.id, step,
+              modified: modifiedPaths,
+              failed: (result.__artifact.failed || []).map((f) => f.path),
+            });
+          } catch { /* 回滚失败不阻断 */ }
         }
 
         if (result.outcome === ToolOutcome.FAILED) toolStats.failures += 1;
@@ -1976,6 +2080,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             events: session.events,
             reason: 'no_progress(correction_had_no_effect:results_unchanged_after_nudge)',
           });
+          closeSnapshotOnExit(fileSnapshot, 'correction_no_effect');
           recordTaskMemoryEnd(task, 'no_progress(correction_no_effect)', { session, config }); // 失败记录
           attachMetrics();
           return task;
@@ -2021,7 +2126,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
  // 若要求全只读则重复验证场景永不触发。仍保留"有写文件就不打扰"的边界。
  // 边界：只注入一次；只陈述客观结果并请模型给结论，绝不替模型判定任务已完成。
       if (!verificationNudged) {
-        const noWriteThisTurn = resp.toolCalls.length > 0 && resp.toolCalls.every((c) => c.name !== 'write_file' && c.name !== 'edit_file');
+        const noWriteThisTurn = resp.toolCalls.length > 0 && resp.toolCalls.every((c) => c.name !== 'write_file' && c.name !== 'edit_file' && c.name !== 'batch_edit');
         if (noWriteThisTurn) {
           const ev = extractLastVerification(session.messages);
           if (ev && ev.passed) {
@@ -2071,6 +2176,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               events: session.events,
               reason: `no_progress(ab_loop_after_nudge_budget(${taskNudges}/${maxTaskNudges}))`,
             });
+            closeSnapshotOnExit(fileSnapshot, 'ab_loop_budget_exhausted');
             recordTaskMemoryEnd(task, 'no_progress(ab_loop_budget_exhausted)', { session, config }); // 失败记录
             attachMetrics();
             return task;
@@ -2117,6 +2223,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 ? `no_progress(repeated_${entry.count}x_same_result_after_correction)`
                 : `no_progress(task_nudge_budget_exhausted(${taskNudges}/${maxTaskNudges}))`,
             });
+            closeSnapshotOnExit(fileSnapshot, 'no_progress');
             attachMetrics();
             return task;
           }
@@ -2125,6 +2232,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
       if (signal?.aborted) {
         transitionTask(task, TaskState.CANCELLED, { events: session.events, reason: 'user-cancel' });
+        closeSnapshotOnExit(fileSnapshot, 'cancelled');
         recordTaskMemoryEnd(task, 'user-cancel', { session, config }); // 取消：只确定性记录
         attachMetrics();
         return task;
@@ -2146,6 +2254,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
     } catch {
       task.stopReason = reason;
     }
+    closeSnapshotOnExit(fileSnapshot, `internal:${fe.code}`);
     attachMetrics();
     // /异常退出：保存真实失败位置与已完成步骤（从 task 状态恢复，不编造）
     recordTaskMemoryEnd(task, reason, { session, config });
