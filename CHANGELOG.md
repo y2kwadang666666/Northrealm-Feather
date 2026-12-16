@@ -2,6 +2,19 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.95.0] - 2026-12-17
+
+A staged release that improves everyday engineering workflows and fixes the conversation sidebar font size.
+
+- Fixed oversized titles in the conversation history sidebar; sidebar titles now use the intended 12.5px while the chat header title remains 15.5px.
+- Added code symbol search, definition and reference lookup, cross-file dependency analysis, and static call-graph impact analysis.
+- Added precise text editing, multi-occurrence edits, and multi-file batch edits with checkpoint-based recovery.
+- Added task-level file snapshots with change review and single-file/task-level revert in both GUI and CLI.
+- Added project AGENTS.md discovery at the workspace root and in subdirectories, scoped to the files each convention applies to.
+- Improved browser rendering and screenshot capture, and basic multimodal tool feedback.
+
+Known limitations: language-server semantics are not included (diagnostics fall back to a syntax check), not every file operation is reversible, and shell file recovery is limited to command interception. Skills, MCP integrations, and web search are not included in this release.
+
 ## [0.9.1] - 2026-12-16
 
 ### Session management, live execution feedback, and preview stability
