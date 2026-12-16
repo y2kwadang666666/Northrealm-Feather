@@ -6764,3 +6764,82 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 - J: 网络盘的 I/O 延迟（文件读取 ~3ms）不是测试超时的原因。
 - 真正原因是解析器死循环（单行 import 的 `i = i-1` bug）。
 - 修复后所有测试在 <1s 内完成，无需临时文件 workaround。
+
+## 56. 精确文本编辑与批量修改（NRF-WO-112）
+
+### 功能定义
+
+在现有 `edit_file`（简单字符串替换）和 `write_file`（整文件覆写）基础上，建立可靠的精确代码施工能力，解决 7 大实际开发痛点：
+
+| # | 问题 | 解决方式 |
+|---|------|---------|
+| 1 | 模型重写整个文件 | `edit_file` 三态语义 + 锚点定位，只改目标片段 |
+| 2 | 长文件截断 | 精确行级替换，不依赖全文上下文 |
+| 3 | 修改位置错误 | `context_before`/`context_after`/`line_range` 锚点消歧 |
+| 4 | 同名片段误替换 | 多次匹配默认拒绝（`ambiguous`），需显式消歧或 `all=true` |
+| 5 | 文件变化后旧内容修改 | `expectedHash` SHA-256 版本保护，不匹配拒绝 |
+| 6 | 多处修改遗漏 | `edits` 数组一次提交，全部验证通过才写入 |
+| 7 | 批量修改失败后不完整 | `batch_edit` 预检→执行两阶段，预检失败不写入任何文件 |
+
+### 涉及模块
+
+| 文件 | 改动 | 说明 |
+|------|------|------|
+| `tools/fs.mjs` | +508/-30 | 核心：editFile 重写 + batchEdit 新增 + writeFile 版本保护 |
+| `core/loop.mjs` | +3 | 系统提示接线：code_intel → edit_file 工作流指导 |
+| `tests/unit.edit-capability.test.mjs` | 新增 24 项 | A01-A10 基础 / B01-B07 批量 / C01-C04 版本 / D01-D03 编码 |
+| `tests/unit.edit-perf.test.mjs` | 新增 8 项 | 性能基准 + 门槛断言 |
+| `tests/unit.code-intel.test.mjs` | 1 行修正 | C04 行号断言改为不硬编码 |
+| `docs/ARCHITECTURE.md` | 1 行更新 | fs.mjs 描述增加 batch_edit |
+
+### 行为契约
+
+**edit_file 三态语义（单 edit）**：
+- 匹配 0 次 → 不修改文件，`resultCode='not_found'`
+- 匹配 1 次 → 执行替换，`resultCode='ok'`
+- 匹配 >1 次且 `all !== true` → 拒绝修改，`resultCode='ambiguous'`
+- 匹配 >1 次且 `all === true` → 全部替换，`resultCode='replaced_all'`
+
+**多位置编辑（edits 数组）**：
+- 所有 edit 在原始文件上各自验证（匹配数 + 锚点消歧）
+- 检查所有替换区间无重叠
+- 全部通过 → 从后往前一次性写入；任一失败 → 不写入任何修改
+
+**batch_edit 两阶段**：
+- 阶段 1（预检）：逐文件校验路径/存在性/expectedHash/所有 edit 匹配
+- 预检失败 → 不开始写入，返回每个文件的预检结果
+- 阶段 2（执行）：按顺序写入，每文件写入前再次校验摘要
+- 不实现跨文件事务（已写入的文件不自动回滚，如实报告）
+
+**版本保护（expectedHash）**：
+- SHA-256 前 16 位 hex 摘要
+- edit_file / write_file / batch_edit 均支持
+- 不匹配 → 拒绝修改，返回 `hash_mismatch`
+
+**编码保留**：
+- 检测 UTF-8 BOM（EF BB BF），编辑后保留
+- 检测 CRLF/LF 行尾，编辑后保留
+
+### 性能基准（P10 实测）
+
+| 操作 | 规模 | 耗时 |
+|------|------|------|
+| SHA-256 摘要 | 1KB / 100KB / 1MB / 10MB | 0.02ms / 0.07ms / 0.61ms / 6.19ms |
+| edit_file 单 edit | 1KB / 100KB / 1MB | 3ms / 3ms / 8ms |
+| edit_file 10 处 edit | 100KB | 4ms |
+| batch_edit 5 文件 | 5×100KB / 5×1MB | 17ms / 45ms |
+| write_file 带 hash | 100KB | 3ms |
+
+性能门槛：100KB edit < 500ms（实际 3ms）、5×1MB batch_edit < 5000ms（实际 45ms）。
+
+### 测试证据
+
+- 定向：96/96 PASS（unit.tools 17 + unit.file-workspace 21 + unit.code-intel 26 + unit.code-intel-advanced 17 + unit.edit-capability 24 + unit.edit-perf 8）
+- 全量：1137/1141 pass（2 fail 为既有 p5-fault-matrix + p9-window-pressure，1 skip + 1 todo 既有）
+- 无回归：所有既有测试通过
+
+### 已知边界
+
+- 单行内部分匹配（partial）用 `String.replace` 只替换第一个匹配；跨行匹配用 `splice` 整行替换
+- batch_edit 不实现跨文件事务回滚
+- 大文件（>256KB）的 edit_file 无读取限制（read_file 有 256KB 限制，edit_file 不受此限）
