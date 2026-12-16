@@ -68,10 +68,10 @@ function classifyNetworkError(e) {
  * 要求"不能简单删除 taskId 解决协议问题"——保留内部元数据供治理用，
  * 只在**最终 API 序列化**这一步剥离协议外字段，治理层（buildContext 之前/之中）不受影响。
  * 【如何实现】
- * 白名单式复制：只保留 role / content / tool_calls / tool_call_id 四类协议字段，
- * 其余（taskId/__recall/__evictionManifest/__summary/_source 等）一律不复制。
- * content 为字符串或数组（多模态展开后）都原样保留；attachments 不在此展开，
- * 交由 toOpenAIMessages 处理（保持单一职责，避免双处展开图片）。
+ * 白名单式复制：基础字段只保留 role / content / tool_calls / tool_call_id；
+ * taskId/__recall/__evictionManifest/__summary/_source 等治理字段一律不复制。
+ * 视觉模型路径额外临时保留 attachments 与 tool 消息的 _imageAttachments，
+ * 交由 toOpenAIMessages 展开；多模态展开后 toFinalApiMessages 会把这些内部字段彻底剥离。
  * 【与谁关联】
  * 被 chatStream 在 toOpenAIMessages 之前调用；core/loop.mjs 的 buildContext/主动召回
  * 产出带内部字段的 built.messages，经本函数净化后才进请求体。
@@ -79,40 +79,85 @@ function classifyNetworkError(e) {
  * - 不改变任何内部治理逻辑（buildContext 内部仍拿到完整内部消息）。
  * - 多模态 attachments→image_url 转换不受影响（在 toOpenAIMessages 运行）。
  * - tool_call/tool_result 配对完整性不受影响（tool_call_id/tool_calls 原样保留）。
+ * - 内部附件元数据只能作为多模态转换层的临时输入，绝不能进入最终 HTTP body。
  */
-export function toApiPayload(messages) {
+export function toApiPayload(messages, { includeMultimodalMetadata = true } = {}) {
   return messages.map((m) => {
     const out = { role: m.role };
     // content / tool_calls / tool_call_id 是协议字段，原样保留（含数组形式的多模态 content）
     if ('content' in m) out.content = m.content ?? (m.role === 'assistant' ? null : '');
     if (m.tool_calls !== undefined) out.tool_calls = m.tool_calls;
     if (m.tool_call_id !== undefined) out.tool_call_id = m.tool_call_id;
-    // attachments 交给 toOpenAIMessages（多模态层）展开，此处不复制避免重复
-    if (m.attachments !== undefined && Array.isArray(m.attachments) && m.attachments.length > 0) {
+    // attachments 交给 toOpenAIMessages（多模态层）展开；纯文本模型不需要携带，直接丢掉以减负。
+    if (includeMultimodalMetadata && m.attachments !== undefined && Array.isArray(m.attachments) && m.attachments.length > 0) {
       out.attachments = m.attachments;
+    }
+    // 视觉反馈附件是内部字段：仅在视觉模型路径临时保留给 toOpenAIMessages。
+    // 不允许它继续进入 body；下面 toFinalApiMessages 会在请求前最终剥离。
+    if (includeMultimodalMetadata && m.role === 'tool' && Array.isArray(m._imageAttachments)) {
+      const images = m._imageAttachments.filter(
+        (a) => a && a.isImage === true && typeof a.base64 === 'string' && a.base64.length > 0,
+      );
+      if (images.length) out._imageAttachments = images;
     }
     // 其余字段（taskId/__recall/__evictionManifest/__summary/_source 等内部标记）在此被剥离
     return out;
   });
 }
 
+/**
+ * 【做什么】多模态展开后的最终 API 净化：只保留 chat message 的协议字段。
+ * 【为什么存在】toApiPayload 为了让 toOpenAIMessages 看到图片，临时保留了 attachments /
+ * _imageAttachments。展开完成后这些内部字段必须彻底消失，否则会随 JSON.stringify(body)
+ * 泄漏给外部 API，也可能让严格后端返回 400。
+ * 【如何实现】白名单复制 role/content/tool_calls/tool_call_id，不复制任何附件元数据。
+ * 【与谁关联】在 chatStream 中位于 toOpenAIMessages 之后、构造 body 之前。
+ */
+function toFinalApiMessages(messages) {
+  return messages.map((m) => {
+    const out = { role: m.role };
+    if ('content' in m) out.content = m.content ?? (m.role === 'assistant' ? null : '');
+    if (m.tool_calls !== undefined) out.tool_calls = m.tool_calls;
+    if (m.tool_call_id !== undefined) out.tool_call_id = m.tool_call_id;
+    return out;
+  });
+}
+
+/**
+ * 获取消息的图片附件数组。
+ * 【做什么】统一提取 user 消息的 attachments 和 tool 消息的 _imageAttachments，
+ * 返回含 base64 的图片附件数组（无则返回空数组）。
+ * 【为什么需要】P03 视觉反馈闭环：render_preview 工具通过 _imageAttachments 字段
+ * 携带截图 base64，需要和用户上传的图片走同一套 image_url 展开逻辑。
+ * 【与谁关联】被 toOpenAIMessages 调用；不直接暴露给模型。
+ */
+function getMessageImages(m) {
+  // user 消息：attachments 数组
+  if (m.role === 'user' && Array.isArray(m.attachments)) {
+    return m.attachments.filter((a) => a.isImage && a.base64);
+  }
+  // tool 消息：_imageAttachments 数组（render_preview 视觉反馈）
+  if (m.role === 'tool' && Array.isArray(m._imageAttachments)) {
+    return m._imageAttachments.filter((a) => a.isImage && a.base64);
+  }
+  return [];
+}
+
 export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
-  // 找到最后一个含图片附件的 user 消息索引
+  // 找到最后一个含图片的消息索引（user 或 tool 均可）
   let lastImgIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'user' && Array.isArray(messages[i].attachments) &&
-        messages[i].attachments.some((a) => a.isImage && a.base64)) {
+    if (getMessageImages(messages[i]).length > 0) {
       lastImgIdx = i;
       break;
     }
   }
   if (lastImgIdx < 0) return messages; // 无图片，原样返回
 
-  // 计算需要展开图片的索引范围（最近 recentImageTurns 个含图片的 user 消息）
+  // 计算需要展开图片的索引范围（最近 recentImageTurns 个含图片的消息）
   const imgMsgIdxs = [];
   for (let i = lastImgIdx; i >= 0 && imgMsgIdxs.length < recentImageTurns; i--) {
-    if (messages[i].role === 'user' && Array.isArray(messages[i].attachments) &&
-        messages[i].attachments.some((a) => a.isImage && a.base64)) {
+    if (getMessageImages(messages[i]).length > 0) {
       imgMsgIdxs.push(i);
     }
   }
@@ -120,8 +165,7 @@ export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
 
   let changed = false;
   const out = messages.map((m, idx) => {
-    if (m.role !== 'user' || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
-    const imgs = m.attachments.filter((a) => a.isImage && a.base64);
+    const imgs = getMessageImages(m);
     if (imgs.length === 0) return m;
 
     if (expandSet.has(idx)) {
@@ -134,13 +178,22 @@ export function toOpenAIMessages(messages, { recentImageTurns = 1 } = {}) {
           image_url: { url: `data:${a.mime};base64,${a.base64}` },
         })),
       ];
-      return { role: m.role, content };
+      // 保留 tool 消息的 tool_call_id 协议字段
+      const result = { role: m.role, content };
+      if (m.role === 'tool' && m.tool_call_id !== undefined) {
+        result.tool_call_id = m.tool_call_id;
+      }
+      return result;
     } else {
       // 历史轮次：降级为文本引用（保留文件名，不发送 base64）
       changed = true;
       const refs = imgs.map((a) => `[历史图片: ${a.filename || a.id} (${a.mime})]`);
       const text = (m.content || '') + '\n' + refs.join('\n');
-      return { role: m.role, content: text };
+      const result = { role: m.role, content: text };
+      if (m.role === 'tool' && m.tool_call_id !== undefined) {
+        result.tool_call_id = m.tool_call_id;
+      }
+      return result;
     }
   });
   return changed ? out : messages;
@@ -197,8 +250,14 @@ export async function chatStream({
     : `${baseURL.replace(/\/+$/, '')}/chat/completions`;
 
   // 协议净化 + 多模态展开（共享逻辑，不分 Ollama/OpenAI）
-  const cleanedMessages = toApiPayload(messages);
-  const apiMessages = visionEnabled ? toOpenAIMessages(cleanedMessages, { recentImageTurns: 1 }) : cleanedMessages;
+  // 视觉模型：toApiPayload 临时保留 attachments / _imageAttachments 供 toOpenAIMessages 展开；
+  // 纯文本模型：不保留任何图片元数据，图片绝不进入请求体；
+  // 两条路径最终都经过 toFinalApiMessages，确保内部字段不泄漏到 HTTP body。
+  const payloadMessages = toApiPayload(messages, { includeMultimodalMetadata: visionEnabled });
+  const expandedMessages = visionEnabled
+    ? toOpenAIMessages(payloadMessages, { recentImageTurns: 1 })
+    : payloadMessages;
+  const apiMessages = toFinalApiMessages(expandedMessages);
 
   // 统一有效窗口：显式 numCtx 优先，未设时回退 contextWindow；仅有限正数才发送。
   const effectiveNumCtx = Number.isFinite(numCtx) && numCtx > 0
@@ -230,12 +289,17 @@ export async function chatStream({
       return m;
     });
 
-    // Ollama native image messages: convert OpenAI content arrays to Ollama images field
+    // Ollama native image messages: convert OpenAI content arrays to Ollama images field.
+    // WO-104 P01: render_preview 的图片进入 tool message，原生 Ollama 只处理 user 图片会
+    // 让视觉反馈链再次断裂。这里对 user 与 tool 一律转换；assistant 消息不接受图片字段。
     if (visionEnabled) {
       for (const m of ollamaMessages) {
-        if (m.role !== 'user' || !Array.isArray(m.content)) continue;
-        const parts = m.content.filter((b) => b.type === 'text');
-        const imgs = m.content.filter((b) => b.type === 'image_url').map((b) => b.image_url.url.replace(/^data:.*;base64,/, ''));
+        if (m.role !== 'user' && m.role !== 'tool') continue;
+        if (!Array.isArray(m.content)) continue;
+        const parts = m.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string');
+        const imgs = m.content
+          .filter((b) => b && b.type === 'image_url' && typeof b.image_url?.url === 'string')
+          .map((b) => b.image_url.url.replace(/^data:[^;,]+;base64,/, ''));
         if (imgs.length) {
           m.content = parts.map((p) => p.text).join('\n');
           m.images = imgs;

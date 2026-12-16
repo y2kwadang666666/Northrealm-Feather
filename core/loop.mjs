@@ -61,10 +61,23 @@ function toApiMessage(m) {
     return out;
   }
   if (m.role === 'tool') {
-    return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content ?? '' };
+    const out = { role: 'tool', tool_call_id: m.tool_call_id, content: m.content ?? '' };
+    // 视觉反馈附件透传：render_preview 产生的截图 base64 通过此字段
+    // 进入 gateway toOpenAIMessages，仅在 visionEnabled 时展开为 image_url。
+    // 文本模型（visionEnabled=false）不会调用 toOpenAIMessages，不会收到图片。
+    if (Array.isArray(m._imageAttachments) && m._imageAttachments.length > 0) {
+      out._imageAttachments = m._imageAttachments;
+    }
+    return out;
   }
   const out = { role: m.role, content: m.content ?? '' };
   if (m.taskId != null) out.taskId = m.taskId;
+  // 用户上传图片/文档附件是内部消息的一部分，必须在治理层保留到 Gateway 之前的
+  // 多模态转换阶段。最终 HTTP 序列化由 gateway 的 toApiPayload/toFinalApiMessages
+  // 负责剥离 attachments，避免内部字段泄漏。
+  if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+    out.attachments = m.attachments;
+  }
   return out;
 }
 
@@ -1826,6 +1839,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           artifact: result.artifact ? true : false,
           dedup: result.dedup ?? false,
           error: result.error,
+          // 渲染工具输出：PNG 截图路径（供 GUI 预览面板打开）
+          renderOutput: result.__artifact?.path ?? null,
         });
 
         const toolMsg = {
@@ -1841,6 +1856,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 与 _outcome/_name 一样是内部字段，不进入模型可见内容。
           _artifact: result.__artifact ?? null,
         };
+        // 视觉反馈附件（render_preview 的截图 base64），
+        // toApiMessage 透传给 toOpenAIMessages 展开为 image_url（仅视觉模型）。
+        // P04：纯文本任务不保存 base64，避免普通任务承担图片存储/上下文膨胀成本；
+        // PNG 路径仍由 _artifact 与 tool.result.renderOutput 提供给用户预览。
+        if (visionEnabled && Array.isArray(result.__imageAttachments) && result.__imageAttachments.length > 0) {
+          toolMsg._imageAttachments = result.__imageAttachments;
+        }
         toolMsg.taskId = toolMsg.taskId ?? task.id;
         session.messages.push(toolMsg);
         session.events.append('message', { message: toolMsg });

@@ -32,8 +32,16 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { buildContext, assertContextProtocol } from '../core/context.mjs';
-import { toOpenAIMessages, toApiPayload } from '../models/gateway.mjs';
+import { runTask } from '../core/loop.mjs';
+import { chatStream, toOpenAIMessages, toApiPayload } from '../models/gateway.mjs';
+import { createSessionStore } from '../storage/session.mjs';
+import { createToolRegistry } from '../tools/registry.mjs';
+import { createWorkspaceGuard } from '../runtime/paths.mjs';
+import { startMockModel } from './helpers/mock-model-server.mjs';
 
 // toApiMessage 未从 loop.mjs 导出（私有），在此按 loop.mjs 语义复刻一份用于驱动序列。
 // 与 loop.mjs 的 toApiMessage 保持一致：保留 taskId（内部治理字段）。
@@ -203,4 +211,285 @@ test('A04: 协议完整性校验在剥离前后都通过（tool 配对不被破�
   const payload = toApiPayload(built.messages);
   const p = assertContextProtocol(payload);
   assert.ok(p.ok, `剥离后协议应完整，实际：${p.problems.join('; ')}`);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NRF-WO-104 P01：视觉反馈附件从内部消息到真实 HTTP 请求体的闭环。
+// 关键边界：_imageAttachments 只允许临时交给多模态转换层，最终 body 必须彻底消失。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ8AAAAASUVORK5CYII=';
+
+function toolImage(tag, base64 = PNG_B64) {
+  return {
+    id: `render-${tag}`,
+    filename: `${tag}.png`,
+    mime: 'image/png',
+    size: base64.length,
+    isImage: true,
+    base64,
+    source: 'render_preview',
+  };
+}
+
+function assistantToolCalls(calls) {
+  return {
+    role: 'assistant',
+    content: null,
+    tool_calls: calls.map((c) => ({
+      id: c.id,
+      type: 'function',
+      function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) },
+    })),
+  };
+}
+
+function visionTurn(calls, images) {
+  return [
+    assistantToolCalls(calls),
+    ...calls.map((c, i) => ({
+      role: 'tool',
+      tool_call_id: c.id,
+      content: `渲染结果 ${i + 1}`,
+      taskId: 'task-vision',
+      _imageAttachments: [toolImage(c.id, images[i])],
+    })),
+  ];
+}
+
+const FORBIDDEN_BODY_KEYS = [
+  'taskId', '__recall', '__evictionManifest', '__summary', '_source',
+  '_imageAttachments', 'attachments', '_artifact', '_outcome', '_name', '_errorCode',
+];
+
+function assertNoInternalBodyFields(body, label) {
+  const json = JSON.stringify(body);
+  for (const key of FORBIDDEN_BODY_KEYS) {
+    assert.ok(!json.includes(`"${key}"`), `${label} 不应泄漏内部字段 ${key}`);
+  }
+}
+
+async function callGateway(messages, extra = {}) {
+  const srv = await startMockModel([{ text: 'OK' }]);
+  try {
+    await chatStream({
+      baseURL: srv.baseURL,
+      model: 'm',
+      messages,
+      timeoutMs: 8000,
+      ...extra,
+    });
+    return srv.requests.map((r) => r.body);
+  } finally {
+    await srv.close();
+  }
+}
+
+test('B01: OpenAI/vLLM 兼容路径——tool 截图进入 image_url，内部字段不进入 body', async () => {
+  const b64 = 'QUFB';
+  const bodies = await callGateway(
+    visionTurn([{ id: 'call_render', name: 'render_preview', args: { path: 'pelican.svg' } }], [b64]),
+    { visionEnabled: true },
+  );
+  assert.equal(bodies.length, 1);
+  const tool = bodies[0].messages.find((m) => m.role === 'tool');
+  assert.ok(tool, '请求体应包含 tool message');
+  assert.equal(tool.tool_call_id, 'call_render', 'tool_call_id 必须保留');
+  assert.ok(Array.isArray(tool.content), '视觉模型的 tool content 应展开为多模态数组');
+  assert.ok(
+    tool.content.some((p) => p.type === 'image_url' && p.image_url.url.includes(b64)),
+    'tool content 应包含真实 PNG base64',
+  );
+  assertNoInternalBodyFields(bodies[0], 'OpenAI 兼容请求体');
+});
+
+test('B02: Ollama 原生路径——tool 截图进入 images 字段，content 降级为文本', async () => {
+  const b64 = 'QkJC';
+  const bodies = await callGateway(
+    visionTurn([{ id: 'call_ollama', name: 'render_preview', args: { path: 'pelican.html' } }], [b64]),
+    { visionEnabled: true, provider: 'ollama' },
+  );
+  assert.equal(bodies.length, 1);
+  const tool = bodies[0].messages.find((m) => m.role === 'tool');
+  assert.ok(tool, 'Ollama 请求体应包含 tool message');
+  assert.equal(typeof tool.content, 'string', 'Ollama 原生协议 content 必须是字符串');
+  assert.deepEqual(tool.images, [b64], 'tool 截图必须转成 Ollama images 字段');
+  assert.equal(tool.tool_call_id, 'call_ollama', 'Ollama tool_call_id 必须保留');
+  assertNoInternalBodyFields(bodies[0], 'Ollama 请求体');
+});
+
+test('B03: 纯文本模型——图片元数据在协议净化阶段被彻底丢弃', async () => {
+  const b64 = 'Q0ND';
+  const messages = [
+    {
+      role: 'user',
+      content: '看这张图',
+      attachments: [toolImage('uploaded', b64)],
+      taskId: 'task-text',
+    },
+    ...visionTurn([{ id: 'call_text', name: 'render_preview', args: { path: 'p.svg' } }], [b64]),
+  ];
+  const bodies = await callGateway(messages, { visionEnabled: false });
+  const json = JSON.stringify(bodies[0]);
+  assert.ok(!json.includes(b64), '纯文本请求不得包含 PNG base64');
+  assert.ok(!json.includes('image_url'), '纯文本请求不得包含 image_url');
+  assert.ok(!bodies[0].messages.some((m) => Array.isArray(m.images)), '纯文本请求不得包含 Ollama images');
+  assertNoInternalBodyFields(bodies[0], '纯文本请求体');
+});
+
+test('B04: 历史图片降级 + 多 tool 结果配对——仅最近一轮展开 base64', async () => {
+  const oldB64 = 'T0xE';
+  const newB64 = 'TkVX';
+  const bodies = await callGateway(
+    visionTurn([
+      { id: 'call_old', name: 'render_preview', args: { path: 'old.svg' } },
+      { id: 'call_new', name: 'render_preview', args: { path: 'new.svg' } },
+    ], [oldB64, newB64]),
+    { visionEnabled: true },
+  );
+  const tools = bodies[0].messages.filter((m) => m.role === 'tool');
+  assert.equal(tools.length, 2, '两个 tool result 都必须保留');
+  assert.deepEqual(tools.map((m) => m.tool_call_id), ['call_old', 'call_new'], '配对 ID 不得错位');
+  assert.equal(typeof tools[0].content, 'string', '历史图片应降级为文本');
+  assert.match(tools[0].content, /历史图片/, '历史图片应留下文本引用');
+  assert.ok(!JSON.stringify(tools[0]).includes(oldB64), '历史图片不得重复发送 base64');
+  assert.ok(Array.isArray(tools[1].content), '最近一轮图片应展开为多模态数组');
+  assert.ok(JSON.stringify(tools[1].content).includes(newB64), '最近一轮应携带真实 PNG base64');
+  assertNoInternalBodyFields(bodies[0], '历史降级请求体');
+});
+
+test('B05: 多模型 Session 隔离——两次请求只携带各自截图，不串图', async () => {
+  const srv = await startMockModel([{ text: 'OK1' }, { text: 'OK2' }]);
+  try {
+    const b64A = 'U0VTU0lPVA==';
+    const b64B = 'T1RIRVI=';
+    await chatStream({
+      baseURL: srv.baseURL, model: 'm', timeoutMs: 8000, visionEnabled: true,
+      messages: visionTurn([{ id: 'call_a', name: 'render_preview', args: { path: 'a.svg' } }], [b64A]),
+    });
+    await chatStream({
+      baseURL: srv.baseURL, model: 'm', timeoutMs: 8000, visionEnabled: true,
+      messages: visionTurn([{ id: 'call_b', name: 'render_preview', args: { path: 'b.svg' } }], [b64B]),
+    });
+    assert.equal(srv.requests.length, 2);
+    const jsonA = JSON.stringify(srv.requests[0].body);
+    const jsonB = JSON.stringify(srv.requests[1].body);
+    assert.ok(jsonA.includes(b64A) && !jsonA.includes(b64B), '第一次请求不得串入第二次截图');
+    assert.ok(jsonB.includes(b64B) && !jsonB.includes(b64A), '第二次请求不得串入第一次截图');
+    assertNoInternalBodyFields(srv.requests[0].body, 'Session A 请求体');
+    assertNoInternalBodyFields(srv.requests[1].body, 'Session B 请求体');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('B06: runTask → registry → buildContext → Gateway → HTTP 真实链路携带 tool 截图', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'wo104-vision-'));
+  const guard = createWorkspaceGuard(ws);
+  const registry = createToolRegistry({ artifactDir: path.join(ws, 'art') });
+  registry.register({
+    name: 'render_preview',
+    description: 'Render a visual artifact and return its screenshot.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+    },
+    sideEffect: false,
+    handler: async () => ({
+      content: 'render ok',
+      __imageAttachments: [toolImage('run-task', 'UlVOVEFTS0')],
+    }),
+  });
+
+  const srv = await startMockModel([
+    { toolCalls: [{ name: 'render_preview', arguments: { path: 'pelican.svg' } }] },
+    { text: '已完成渲染' },
+    { text: 'done' },
+    { text: 'done' },
+  ]);
+  const store = createSessionStore(path.join(ws, 'data'));
+  const session = store.create({
+    workspace: ws,
+    model: { baseURL: srv.baseURL, model: 'mock', contextWindow: 16384, maxOutputTokens: 4096 },
+  });
+
+  let task;
+  try {
+    task = await runTask({
+      session,
+      goal: '渲染 pelican.svg 并给出结果',
+      registry,
+      config: {
+        maxSteps: 6,
+        contextWindow: 16384,
+        maxOutputTokens: 4096,
+        timeoutMs: 40000,
+        workspace: guard,
+        dataDir: path.join(ws, 'data'),
+      },
+      visionEnabled: true,
+      capabilities: { vision: true, tools: true, streaming: true },
+    });
+  } finally {
+    await srv.close();
+  }
+
+  const withImage = srv.requests.find((r) => JSON.stringify(r.body).includes('UlVOVEFTS0'));
+  assert.ok(withImage, '工具执行后的真实模型请求应携带截图 base64');
+  const tool = withImage.body.messages.find(
+    (m) => m.role === 'tool' && Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
+  );
+  assert.ok(tool, '真实请求体应包含展开为 image_url 的 tool message');
+  assert.ok(tool.tool_call_id, '真实请求体必须保留 tool_call_id');
+  assertNoInternalBodyFields(withImage.body, 'runTask 请求体');
+  assert.equal(task?.state, 'COMPLETED', 'runTask 应真实完成，而不是只发出请求');
+});
+
+test('B07: runTask 用户上传图片经 toApiMessage 保留，并在 Gateway 展开为 image_url', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'wo104-upload-'));
+  const guard = createWorkspaceGuard(ws);
+  const registry = createToolRegistry({ artifactDir: path.join(ws, 'art') });
+  const b64 = 'VVBMT0FE';
+  const srv = await startMockModel([
+    { text: '已看图' },
+    { text: 'done' },
+    { text: 'done' },
+  ]);
+  const store = createSessionStore(path.join(ws, 'data'));
+  const session = store.create({
+    workspace: ws,
+    model: { baseURL: srv.baseURL, model: 'mock', contextWindow: 16384, maxOutputTokens: 4096 },
+  });
+
+  let task;
+  try {
+    task = await runTask({
+      session,
+      goal: '说明这张图片',
+      registry,
+      attachments: [toolImage('uploaded', b64)],
+      config: {
+        maxSteps: 4,
+        contextWindow: 16384,
+        maxOutputTokens: 4096,
+        timeoutMs: 40000,
+        workspace: guard,
+        dataDir: path.join(ws, 'data'),
+      },
+      visionEnabled: true,
+      capabilities: { vision: true, tools: true, streaming: true },
+    });
+  } finally {
+    await srv.close();
+  }
+
+  const withUpload = srv.requests.find((r) => JSON.stringify(r.body).includes(b64));
+  assert.ok(withUpload, '用户上传图片应进入真实模型请求体');
+  const userMsg = withUpload.body.messages.find(
+    (m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
+  );
+  assert.ok(userMsg, '用户上传图片应展开为 user image_url content');
+  assertNoInternalBodyFields(withUpload.body, 'runTask 用户上传请求体');
+  assert.equal(task?.state, 'COMPLETED', '上传图片任务应真实完成');
 });

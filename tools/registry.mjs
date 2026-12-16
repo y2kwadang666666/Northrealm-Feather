@@ -149,6 +149,10 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
       // 产物变化事实（写入/编辑类工具提供 contentChanged 等），
       // 供完成判定判断"是否真的产生了新产物"，不从目录扫描或文本推测。同上，不进入模型可见 content。
       __artifact: extra.__artifact,
+      // 视觉反馈附件（render_preview 提供截图 base64），
+      // 视觉模型可通过 toOpenAIMessages 展开为 image_url；文本模型不展开。
+      // 不进入模型可见 content（text），仅通过 attachments 通道传递。
+      __imageAttachments: extra.__imageAttachments,
       durationMs: Math.round(performance.now() - started),
     });
 
@@ -240,6 +244,8 @@ export function createToolRegistry({ maxOutputChars = 8000, artifactDir }) {
         __subtaskUsage: result?.__subtaskUsage,
         // 透传写入/编辑类工具的产物变化事实（contentChanged 等）。
         __artifact: result?.__artifact,
+        // 透传视觉反馈附件（render_preview 的截图），视觉模型展开，文本模型忽略
+        __imageAttachments: result?.__imageAttachments,
         dedup: budgeted.dedup,
         error: result?.error ? { code: result.error, message: raw } : undefined,
       });
