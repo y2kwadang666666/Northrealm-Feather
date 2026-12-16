@@ -97,7 +97,12 @@ async function codeIntel(args, ctx) {
     } else if (action === 'goto_definition') {
       if (!args.path || !args.symbol) return { content: '参数错误：goto_definition 需要 path 与 symbol。', error: 'MISSING_ARGS' };
       const r = indexer.gotoDefinition(String(args.path), String(args.symbol));
-      const statusLabel = { exact: '精确定位', multi: '多候选（非消歧）', not_found: '未找到', unresolved: '无法解析' }[r.status] || r.status;
+      const statusLabel = {
+        unique_candidate: '唯一候选（非消歧，未核实 import 绑定）',
+        multi: '多候选（非消歧）',
+        not_found: '未找到',
+        unresolved: '无法解析',
+      }[r.status] || r.status;
       payload = { action, ...r, content: r.error
         ? `无法解析：${r.error}`
         : r.definitions.length
@@ -164,7 +169,8 @@ function formatSymbols(list, truncated, imports) {
 
 /** 格式化依赖图输出 */
 function formatDependencyGraph(r) {
-  const lines = [`依赖图（accuracy=static）：${r.nodes.length} 节点 / ${r.edges.length} 边 / ${r.cycles.length} 循环 / ${r.externalDeps.length} 外部依赖`];
+  const cycleLabel = { acyclic: '无环（已解析边范围内）', has_cycles: '存在环', cannot_prove_acyclic: '无法证明无环（存在未解析盲区）' }[r.cycleStatus] || r.cycleStatus;
+  const lines = [`依赖图（accuracy=static）：${r.nodes.length} 节点 / ${r.edges.length} 已解析边 / ${r.externalDeps.length} 外部 / ${r.unresolvedImports.length} 未解析 / 环状态=${cycleLabel}`];
   if (r.edges.length > 0) {
     lines.push('');
     lines.push('边（前 50）：');
@@ -181,11 +187,19 @@ function formatDependencyGraph(r) {
     }
     if (r.cycles.length > 10) lines.push(`  ... 共 ${r.cycles.length} 个循环`);
   }
+  if (r.unresolvedImports.length > 0) {
+    lines.push('');
+    lines.push(`未解析相对 import（${r.unresolvedImports.length}，前 20）：`);
+    for (const d of r.unresolvedImports.slice(0, 20)) {
+      lines.push(`  ${d.from} → ${d.source} (L${d.line}) [目标不存在]`);
+    }
+    lines.push('  注：这些是本地缺失文件（多为验收脚本引用虚构模块），不是第三方包。');
+  }
   if (r.externalDeps.length > 0) {
     lines.push('');
     lines.push(`外部依赖（${r.externalDeps.length}，前 20）：`);
     for (const d of r.externalDeps.slice(0, 20)) {
-      lines.push(`  ${d.from} → ${d.source} (L${d.line})`);
+      lines.push(`  ${d.from} → ${d.source} (L${d.line}, ${d.type})`);
     }
   }
   lines.push('');
@@ -234,7 +248,13 @@ function formatImpact(r) {
       lines.push(`  ${a.file} [${a.confidence}] — ${a.reasons.join('; ')}`);
     }
   } else {
-    lines.push('未找到受影响文件');
+    lines.push('受影响文件（下游）：无');
+  }
+  if (r.upstreamDeps?.length) {
+    lines.push(`上游依赖（修改目标时不受影响，仅供参考，${r.upstreamDeps.length}）：`);
+    for (const u of r.upstreamDeps) {
+      lines.push(`  ${u.file} — ${u.reasons.join('; ')}`);
+    }
   }
   if (r.unresolved?.length) {
     lines.push(`未确定关系（${r.unresolved.length}）：`);

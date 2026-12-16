@@ -314,35 +314,42 @@ export function createCodeIndexer(workspace) {
   }
 
   /** 定义定位：静态匹配同名声明。
-   *  明确区分四种结果状态：
-   *  - 'exact':     精确定位（仅一个候选，或本文件唯一声明）
-   *  - 'multi':     多候选（同名符号存在于多个文件/位置，无法自动消歧）
-   *  - 'not_found': 未找到同名声明
-   *  - 'unresolved': 无法解析（目标文件不存在或路径无效）
-   *  不得把多候选包装成确定的定义结果。 */
+   *
+   *  结果状态（不得将词法匹配包装成语义确认）：
+   *  - 'unique_candidate': 全工作区唯一同名声明——是【唯一候选】，非确认的调用目标。
+   *    即使只有一个同名函数，若存在 import alias、局部遮蔽、或不同模块同名函数，
+   *    它不必然是真实调用目标。deterministic=false 表示无法通过 import 绑定消歧。
+   *  - 'multi':            多候选（同名符号存在于多个文件/位置，无法自动消歧）
+   *  - 'not_found':        未找到同名声明
+   *  - 'unresolved':       无法解析（目标文件不存在或路径无效）
+   *
+   *  关键纪律：本方法不解析 import 绑定关系。返回的"唯一候选"不等于"精确定义"，
+   *  调用方（code_intel 工具层）必须在输出中标注"非消歧"，不得称为 exact/confirmed。 */
   function gotoDefinition(rel, symbolName) {
     ensureIndex();
     const name = String(symbolName ?? '');
     if (!name) return { status: 'not_found', definitions: [], accuracy: 'static', deterministic: false };
-    // 先验证目标文件在工作区内
     let abs;
     try { abs = workspace.resolve(rel); }
     catch { return { status: 'unresolved', definitions: [], accuracy: 'static', deterministic: false, error: 'path outside workspace' }; }
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
       return { status: 'unresolved', definitions: [], accuracy: 'static', deterministic: false, error: 'file not found' };
     }
-    const exact = [];
+    const candidates = [];
     const self = parseTracked(rel);
-    if (self) for (const s of self.symbols) if (s.name === name) exact.push({ ...s });
+    if (self) for (const s of self.symbols) if (s.name === name) candidates.push({ ...s });
     for (const [file, { parsed }] of cache) {
       if (file === rel) continue;
       for (const s of parsed.symbols) {
-        if (s.name === name && s.exported) exact.push({ ...s });
+        if (s.name === name && s.exported) candidates.push({ ...s });
       }
     }
-    if (exact.length === 0) return { status: 'not_found', definitions: [], accuracy: 'static', deterministic: false };
-    if (exact.length === 1) return { status: 'exact', definitions: exact, accuracy: 'static', deterministic: true };
-    return { status: 'multi', definitions: exact.slice(0, 20), accuracy: 'static', deterministic: false, candidateCount: exact.length };
+    if (candidates.length === 0) return { status: 'not_found', definitions: [], accuracy: 'static', deterministic: false };
+    if (candidates.length === 1) {
+      // 唯一候选：不是"精确定位"——没有 import 绑定核实，不能叫 exact
+      return { status: 'unique_candidate', definitions: candidates, accuracy: 'static', deterministic: false, note: '唯一同名声明，但未核实 import 绑定，非确认调用目标' };
+    }
+    return { status: 'multi', definitions: candidates.slice(0, 20), accuracy: 'static', deterministic: false, candidateCount: candidates.length };
   }
 
   /** 跨文件引用：用 stripCommentsAndStrings 屏蔽注释/字符串后扫描，
@@ -415,12 +422,24 @@ export function createCodeIndexer(workspace) {
   // 不得把无法静态解析的依赖强行纳入确定关系。
   // ─────────────────────────────────────────────────────────────────────────
 
-  /** 构建完整依赖图，返回 { nodes, edges, cycles, externalDeps, accuracy } */
+  /** 构建完整依赖图，返回 { nodes, edges, cycles, externalDeps, unresolvedImports, accuracy }
+   *
+   * 依赖分类纪律（不得混淆）：
+   *   - edges:            相对路径 import 成功解析到工作区内文件 → 确定边
+   *   - externalDeps:     非相对路径（node:xxx / npm 包名）→ 外部包，明确标注 type
+   *   - unresolvedImports: 相对路径但目标文件不存在 → 无法解析（分析盲区），必须显式报告
+   *
+   * 不得把 unresolvedImports 当成 externalDeps（它们是本地缺失文件，不是第三方包）。
+   * 不得把未解析关系当成不存在关系。
+   *
+   * 循环依赖：DFS 颜色标记，报告检测到的环。0 环不等于"无环"——
+   * 若存在 unresolvedImports，则无法证明不存在环（盲区），note 中显式说明。 */
   function buildDependencyGraph() {
     ensureIndex();
     const nodes = new Map();    // rel → { file, imports: [], exports: [] }
-    const edges = [];           // { from, to, symbols, type, line }
-    const externalDeps = [];    // { from, source, line }
+    const edges = [];           // { from, to, source, type, line }
+    const externalDeps = [];    // { from, source, line, type: 'node-builtin'|'npm' }
+    const unresolvedImports = []; // { from, source, line } —— 相对路径但目标不存在
     const adj = new Map();      // rel → Set<rel>（邻接表，用于环检测）
 
     for (const [rel, { parsed }] of cache) {
@@ -432,22 +451,29 @@ export function createCodeIndexer(workspace) {
       for (const imp of parsed.imports) {
         const target = resolveImportFile(rel, imp.source);
         if (target) {
-          // 相对路径 → 工作区内文件
           if (!adj.get(rel).has(target)) {
             adj.get(rel).add(target);
             edges.push({ from: rel, to: target, source: imp.source, type: 'static', line: imp.line });
           }
           node.imports.push({ source: imp.source, target, line: imp.line });
+        } else if (imp.source.startsWith('.')) {
+          // 相对路径但目标不存在 → 无法解析（分析盲区），不得归入 external
+          unresolvedImports.push({ from: rel, source: imp.source, line: imp.line });
         } else {
-          // 外部包 / 无法解析
-          externalDeps.push({ from: rel, source: imp.source, line: imp.line, resolved: false });
+          // 非相对路径 → 外部包（node 内置 或 npm 包）
+          externalDeps.push({
+            from: rel, source: imp.source, line: imp.line,
+            type: imp.source.startsWith('node:') ? 'node-builtin' : 'npm',
+          });
         }
       }
     }
 
-    // 循环依赖检测：DFS + 颜色标记（white=未访问, gray=在栈中, black=已完成）
+    // 循环依赖检测：DFS + 颜色标记
+    // 注意：DFS 检测的是已解析边构成的环。若存在 unresolvedImports，
+    // 未解析的依赖可能形成环但无法检测 → 报告时须注明"盲区"。
     const cycles = [];
-    const color = new Map(); // rel → 'white'|'gray'|'black'
+    const color = new Map();
     const pathStack = [];
 
     function dfs(u) {
@@ -456,10 +482,9 @@ export function createCodeIndexer(workspace) {
       for (const v of adj.get(u) || []) {
         const c = color.get(v) || 'white';
         if (c === 'gray') {
-          // 发现环：从 pathStack 中 v 的位置到末尾
           const idx = pathStack.indexOf(v);
           const cycle = pathStack.slice(idx);
-          cycle.push(v); // 闭合
+          cycle.push(v);
           cycles.push(cycle);
         } else if (c === 'white') {
           dfs(v);
@@ -473,13 +498,27 @@ export function createCodeIndexer(workspace) {
       if ((color.get(rel) || 'white') === 'white') dfs(rel);
     }
 
+    // 循环依赖状态：区分"无环"与"无法证明无环"
+    const cycleStatus = cycles.length > 0 ? 'has_cycles'
+      : unresolvedImports.length > 0 ? 'cannot_prove_acyclic'
+      : 'acyclic';
+
     return {
       nodes: [...nodes.values()],
       edges,
       cycles,
       externalDeps,
+      unresolvedImports,
+      cycleStatus,
       accuracy: 'static',
-      note: '依赖图基于静态 import 分析；动态 import() 和运行时动态路径未纳入。',
+      note:
+        `依赖图基于静态 import 分析（${edges.length} 条已解析边 / ${externalDeps.length} 外部 / ` +
+        `${unresolvedImports.length} 无法解析）。` +
+        (unresolvedImports.length > 0
+          ? `存在 ${unresolvedImports.length} 条相对路径 import 目标文件不存在（多为验收脚本引用虚构模块），` +
+            '这些盲区中的环依赖无法检测，不能证明整个依赖图无环。'
+          : '无未解析相对 import，已解析边范围内无环。') +
+        '动态 import() 和运行时动态路径未纳入。',
     };
   }
 
@@ -597,57 +636,72 @@ export function createCodeIndexer(workspace) {
   // 不得将影响面分析包装成绝对完整的安全保证。
   // ─────────────────────────────────────────────────────────────────────────
 
-  /** 影响面分析：修改某文件或符号后，哪些文件/符号可能受影响 */
+  /** 影响面分析：修改某文件或符号后，哪些文件/符号可能受影响
+   *
+   * 方向语义（关键纪律，不得混淆）：
+   *   A imports B（A 依赖 B）
+   *   - 修改 B → A 是受影响的下游（downstream）
+   *   - 修改 A → B 是 A 的上游依赖（upstream），B 不受 A 修改影响
+   *
+   *   affectedFiles:    修改目标后可能受影响的文件（下游）
+   *   upstreamDeps:     目标文件依赖的文件（上游）——修改目标时上游不受影响，
+   *                     仅列出供上下文参考，不得标为 affected/confirmed
+   *   不得将上游依赖混入 affectedFiles 且标 confirmed。
+   *   不得将静态影响面报告解释为完整的运行时影响面。 */
   function impactAnalysis({ file = null, symbol = null, depth = 2, limit = 50 } = {}) {
     ensureIndex();
     if (!file && !symbol) return { error: 'need file or symbol', accuracy: 'static' };
 
-    const affected = new Map(); // rel → { reasons: Set<string>, confirmed: boolean }
+    const affected = new Map();    // rel → { reasons: Set, confirmed: boolean }
+    const upstream = new Map();    // rel → { reasons: Set }（上游依赖，不受修改影响）
     const unresolved = [];
 
-    function mark(rel, reason, confirmed) {
+    function markAffected(rel, reason, confirmed) {
       if (!affected.has(rel)) affected.set(rel, { reasons: new Set(), confirmed: false });
       affected.get(rel).reasons.add(reason);
       if (confirmed) affected.get(rel).confirmed = true;
     }
+    function markUpstream(rel, reason) {
+      if (!upstream.has(rel)) upstream.set(rel, { reasons: new Set() });
+      upstream.get(rel).reasons.add(reason);
+    }
 
-    // 如果指定了文件：找谁依赖它
+    // 如果指定了文件
     if (file) {
       let abs;
       try { abs = workspace.resolve(file); }
       catch { return { error: 'path outside workspace', accuracy: 'static' }; }
       if (!fs.existsSync(abs)) return { error: 'file not found', accuracy: 'static' };
 
-      // 1. 直接引用者（谁 import 了这个文件）
       const graph = buildDependencyGraph();
+
+      // 1. 下游（谁 import 了这个文件 → 修改它会影响这些文件）
       for (const edge of graph.edges) {
         if (edge.to === file) {
-          mark(edge.from, `imports ${file}`, true);
+          markAffected(edge.from, `imports ${file}`, true);
         }
       }
 
-      // 2. 上游依赖（它依赖谁 → 上游变化会影响它）
+      // 2. 上游（它依赖谁 → 修改它时上游不受影响，仅列出供参考）
       for (const edge of graph.edges) {
         if (edge.from === file) {
-          mark(edge.to, `${file} imports it (upstream)`, true);
+          markUpstream(edge.to, `${file} imports it`);
         }
       }
 
-      // 3. 如果 depth > 1，追踪多层
+      // 3. 多层下游追踪（只追踪"谁依赖它"方向，不追踪上游）
       if (depth > 1) {
         const visited = new Set([file]);
-        const queue = [...graph.edges.filter((e) => e.to === file).map((e) => e.from)];
+        const queue = graph.edges.filter((e) => e.to === file).map((e) => e.from);
         let level = 1;
         while (queue.length > 0 && level < depth) {
           const next = [];
           for (const from of queue) {
             if (visited.has(from)) continue;
             visited.add(from);
-            mark(from, `transitive dependency (level ${level})`, false);
+            markAffected(from, `transitive downstream (level ${level})`, false);
             for (const edge of graph.edges) {
-              if (edge.to === from) {
-                next.push(edge.from);
-              }
+              if (edge.to === from) next.push(edge.from);
             }
           }
           queue.length = 0;
@@ -657,18 +711,17 @@ export function createCodeIndexer(workspace) {
       }
     }
 
-    // 如果指定了符号：找谁引用/调用了它
+    // 如果指定了符号
     if (symbol) {
       const refs = findReferences(symbol, { limit: 200 });
       for (const ref of refs.references) {
         if (ref.role === 'call' || ref.role === 'reference') {
-          mark(ref.file, `references ${symbol} at L${ref.line}`, ref.role === 'call');
+          markAffected(ref.file, `references ${symbol} at L${ref.line}`, ref.role === 'call');
         }
       }
-      // 调用者
       const cr = callRelationships(symbol, { limit: 200 });
       for (const caller of cr.callers) {
-        mark(caller.file, `calls ${symbol} at L${caller.line}`, caller.confirmed);
+        markAffected(caller.file, `calls ${symbol} at L${caller.line}`, caller.confirmed);
       }
       for (const un of cr.unresolved) {
         unresolved.push({ name: un.name, reason: 'unresolved call' });
@@ -678,7 +731,7 @@ export function createCodeIndexer(workspace) {
     // 构建输出
     const items = [];
     for (const [rel, info] of affected) {
-      if (rel === file) continue; // 排除自身
+      if (rel === file) continue;
       items.push({
         file: rel,
         reasons: [...info.reasons],
@@ -686,15 +739,24 @@ export function createCodeIndexer(workspace) {
       });
       if (items.length >= limit) break;
     }
+    const upItems = [];
+    for (const [rel, info] of upstream) {
+      if (rel === file) continue;
+      upItems.push({ file: rel, reasons: [...info.reasons] });
+    }
 
     return {
       target: { file: file || null, symbol: symbol || null },
       affectedFiles: items,
+      upstreamDeps: upItems,
       unresolved,
-      total: affected.size - 1,
-      truncated: affected.size - 1 > limit,
+      total: affected.size - (file ? 1 : 0),
+      truncated: affected.size - (file ? 1 : 0) > limit,
       accuracy: 'static',
-      note: '影响面基于静态依赖图和调用关系推断；动态依赖、运行时行为不在分析范围内。不得将此结果作为绝对完整的安全保证。',
+      note:
+        `影响面基于静态依赖图和调用关系推断（${items.length} 受影响 / ${upItems.length} 上游依赖）。` +
+        '修改下游文件时其上游依赖不受影响；上游仅列出供上下文参考。' +
+        '动态依赖、运行时行为不在分析范围内，不得将此结果作为绝对完整的安全保证。',
     };
   }
 
