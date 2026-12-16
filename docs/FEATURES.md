@@ -7013,3 +7013,12 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - 不建设独立版本控制平台或常驻文件监控
 - 不承诺彻底消除任意外部进程造成的文件系统竞争；F02 保护"写入后恢复前"窗口，无大型锁系统
 - 无 dataDir 兼容运行模式可写入但明确标注不可撤销
+
+### R4 阶段 A 最小安全补丁（NRF-WO-121，2026-12-16）
+
+- **recovered 判据最终修正**：改为基于"全部实际受影响文件"（perFile 中非 not_attempted/not_modified 者）逐文件确认 restored，且无任何 unknown/conflict/failed/pending；路径解析失败进 perFile=unknown 的文件不再被 every(orderedRel) 排除。写入失败文件的磁盘核对从"仅 else 分支"提升为所有分支共用（含 no_checkpoint / 全部写入失败），A03 实证磁盘已变时标 unknown 而非 not_modified。
+- **taskPriorStatePreserved 有事实依据才为 true**：仅当全部恢复或无需恢复且无未决状态才 true，否则 false + taskPriorStateNote 说明。
+- **单文件写入摘要归属**：write_file / edit_file 写后立即回读，artifact 带完整 SHA-256（writeHash/readBackHash/writeVerified）；loop 单文件 changedEntries 也携带这些字段，写后记录 afterHash 用 writeHash 而非事后磁盘摘要。writeVerified=false 标记 recovery_required。revertFile 统一消费 recovery-required.json，状态不完整文件拒绝不安全撤销。
+- **创建意图持久化**：recordFileBefore 对不存在文件在写入前写 createIntent=true 的 manifest 记录（原始不存在状态可靠记录），避免创建后写记录前异常退出丢失恢复依据。
+- **测试注入隔离审计结论 PASS**：CLI buildRunConfig 与 GUI mkCfg 均为逐字段白名单构造，`{...cfg}` 展开的产品字段不含用户配置；config.__testWriteFailure 唯一读取点在 loop，普通产品入口无法触发（A05 实证）。保留既有注入机制，不建新框架。
+- **阶段 A 验收**：A01-A05 全通过；F01-F04 保留；定向回归 59/59。
