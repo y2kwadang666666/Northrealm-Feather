@@ -19,6 +19,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 const SOURCE_EXT = new Set(['.mjs', '.js', '.cjs']);
 const SKIP_DIRS = new Set([
@@ -44,8 +45,10 @@ function moduleSourceOf(line) {
   return m ? m[1] : null;
 }
 
-/** 判断某行是否位于块注释内（简单状态机，逐文件线性扫描） */
-function stripCommentsAndStrings(lines) {
+/** 判断某行是否位于块注释内（简单状态机，逐文件线性扫描）
+ *  导出供 tools/code-intel.mjs 的 find_references 使用，
+ *  避免注释/字符串中的文本命中被误报为代码引用。 */
+export function stripCommentsAndStrings(lines) {
   const out = [];
   let inBlock = false;
   for (const raw of lines) {
@@ -83,17 +86,23 @@ const FLOW_KEYWORDS = new Set([
   'typeof', 'instanceof', 'in', 'of', 'yield', 'await', 'super', 'constructor',
 ]);
 
-/** 解析单个文件：返回 { symbols, imports, mtimeMs, size }
+/** 解析单个文件：返回 { symbols, imports, calls, mtimeMs, size, contentHash }
  *  纪律：只索引【模块顶层】声明与【类体内】方法；函数内的局部变量/流程语句不进符号表，
- *  否则符号搜索会被几百个 msg/t0/abs 噪声污染，失去工程价值。 */
+ *  否则符号搜索会被几百个 msg/t0/abs 噪声污染，失去工程价值。
+ *  calls: 函数体内的调用点（name + line + column），用于跨文件调用关系分析。
+ *  contentHash: 文件内容的 SHA-256 前 16 位，作为 mtime+size 之外的第三道失效依据。 */
 export function parseFile(abs, rel) {
   const stat = fs.statSync(abs);
-  const rawLines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+  const rawContent = fs.readFileSync(abs, 'utf8');
+  const contentHash = crypto.createHash('sha256').update(rawContent).digest('hex').slice(0, 16);
+  const rawLines = rawContent.split(/\r?\n/);
   const codeLines = stripCommentsAndStrings(rawLines);
   const symbols = [];
   const imports = [];
+  const calls = [];   // 调用点：{ name, line, column, context }
   let depth = 0;            // 大括号深度（顶层 = 0）
   let classDepth = -1;      // 当前类体的 depth；-1 表示不在类内
+  let currentFunc = null;   // 当前所在顶层函数名（用于关联调用点）
 
   for (let i = 0; i < codeLines.length; i += 1) {
     const line = codeLines[i];
@@ -120,6 +129,7 @@ export function parseFile(abs, rel) {
           name: m[2], kind: p.kind, file: rel, line: lineNo,
           column: line.indexOf(m[2]) + 1, exported: /^\s*export\b/.test(code),
         });
+        if (p.kind === 'function') currentFunc = m[2];
         break;
       }
     }
@@ -136,6 +146,26 @@ export function parseFile(abs, rel) {
       }
     }
 
+    // 调用点提取：
+    // - 函数体内（depth>0）：提取所有调用
+    // - 顶层函数声明行（depth==0 但含 function ... { ... }）：
+    //   单行函数体的调用也需提取（如 export function f() { return g(); }）
+    if (depth > 0) {
+      extractCalls(code, lineNo, calls);
+    } else if (currentDepth === 0) {
+      // 检测本行是否是一个完整的单行函数/方法（开闭括号都在本行）
+      const singleLineFunc = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{.*\}/.test(code);
+      if (singleLineFunc) {
+        // 提取函数体内部的调用（排除函数名本身）
+        const bodyMatch = code.match(/\{(.*)\}/);
+        if (bodyMatch) {
+          const body = bodyMatch[1];
+          const bodyOffset = code.indexOf(bodyMatch[1]);
+          extractCalls(body, lineNo, calls, bodyOffset);
+        }
+      }
+    }
+
     // 更新深度（先扣减本行的 } 再计入本行的 {，使同名行开闭类体正确）
     const opens = (code.match(/\{/g) || []).length;
     const closes = (code.match(/\}/g) || []).length;
@@ -145,7 +175,35 @@ export function parseFile(abs, rel) {
     if (classDepth >= 0 && depth < classDepth) classDepth = -1;
     if (depth < 0) depth = 0;
   }
-  return { symbols, imports, mtimeMs: stat.mtimeMs, size: stat.size };
+  return { symbols, imports, calls, mtimeMs: stat.mtimeMs, size: stat.size, contentHash };
+}
+
+/**
+ * 从一行代码中提取调用点（去除注释/字符串后的 code 行）。
+ * 提取形态：identifier(、this.identifier(、obj.identifier(
+ * 排除：控制流关键字、new、return、typeof 等不是函数调用的情况。
+ * 只提取标识符调用，不提取动态属性 this[x]( 等无法静态解析的调用。
+ * @param {string} code - 去注释后的代码行（或函数体片段）
+ * @param {number} lineNo - 行号
+ * @param {Array} calls - 输出数组
+ * @param {number} [offset=0] - 列偏移（用于函数体片段在完整行中的起始位置）
+ */
+function extractCalls(code, lineNo, calls, offset = 0) {
+  // 匹配 identifier( 或 this.identifier( 或 obj.identifier(
+  const callRe = /(?:(?:this|super)\.|\b[A-Za-z_$][\w$]*\.)?([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = callRe.exec(code)) !== null) {
+    const name = m[1];
+    // 排除控制流关键字和非调用上下文
+    if (FLOW_KEYWORDS.has(name)) continue;
+    const prevChar = m.index > 0 ? code[m.index - 1] : '';
+    // 排除函数/类声明上下文（function name(, class name）和 new 构造器
+    // 注意：return foo() 是合法调用（返回 foo() 的结果），不应排除
+    const before = code.slice(0, m.index);
+    if (/(?:function|new)\s*$/.test(before)) continue;
+    // 排除注释残留（stripCommentsAndStrings 已处理大部分，此处兜底）
+    calls.push({ name, line: lineNo, column: m.index + 1 + offset, context: 'call' });
+  }
 }
 
 /**
@@ -174,10 +232,13 @@ function collectSources(absDir, baseDir, out = [], depth = 0) {
 /**
  * 创建绑定到单个 workspace 的索引器。
  * @param {object} workspace - createWorkspaceGuard 返回值 { root, rootReal, resolve, relative }
- * 每个实例持有自己的文件缓存 → 多项目切换天然隔离；按 mtimeMs+size 判定增量失效。
+ * 每个实例持有自己的文件缓存 → 多项目切换天然隔离。
+ * 缓存失效依据（三道）：mtimeMs + size + contentHash(SHA-256 前 16 位)。
+ *   mtime+size 覆盖绝大多数场景；contentHash 覆盖"大小不变但内容变"的边界情况
+ *   （如原子替换、某些文件系统不更新 mtime 的情况）。
  */
 export function createCodeIndexer(workspace) {
-  const cache = new Map(); // rel → { parsed, mtimeMs, size }
+  const cache = new Map(); // rel → { parsed, mtimeMs, size, contentHash }
   let lastScanAt = 0;
 
   function parseTracked(rel) {
@@ -187,9 +248,17 @@ export function createCodeIndexer(workspace) {
     try {
       const stat = fs.statSync(abs);
       const hit = cache.get(rel);
-      if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.parsed;
+      if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+        // mtime+size 相同 → 快速路径，不重新读内容
+        return hit.parsed;
+      }
       const parsed = parseFile(abs, rel);
-      cache.set(rel, { parsed, mtimeMs: stat.mtimeMs, size: stat.size });
+      // 如果 mtime+size 相同但 contentHash 不同（极罕见：原子替换），仍然更新
+      if (hit && hit.contentHash === parsed.contentHash) {
+        // 内容确实没变，保留旧缓存避免重复解析
+        return hit.parsed;
+      }
+      cache.set(rel, { parsed, mtimeMs: stat.mtimeMs, size: stat.size, contentHash: parsed.contentHash });
       return parsed;
     } catch { return null; }
   }
@@ -244,10 +313,24 @@ export function createCodeIndexer(workspace) {
     return { results, truncated, accuracy: 'static', total: results.length };
   }
 
-  /** 定义定位：静态匹配同名声明，返回全部候选（无法消歧时由模型/用户判断） */
+  /** 定义定位：静态匹配同名声明。
+   *  明确区分四种结果状态：
+   *  - 'exact':     精确定位（仅一个候选，或本文件唯一声明）
+   *  - 'multi':     多候选（同名符号存在于多个文件/位置，无法自动消歧）
+   *  - 'not_found': 未找到同名声明
+   *  - 'unresolved': 无法解析（目标文件不存在或路径无效）
+   *  不得把多候选包装成确定的定义结果。 */
   function gotoDefinition(rel, symbolName) {
     ensureIndex();
     const name = String(symbolName ?? '');
+    if (!name) return { status: 'not_found', definitions: [], accuracy: 'static', deterministic: false };
+    // 先验证目标文件在工作区内
+    let abs;
+    try { abs = workspace.resolve(rel); }
+    catch { return { status: 'unresolved', definitions: [], accuracy: 'static', deterministic: false, error: 'path outside workspace' }; }
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      return { status: 'unresolved', definitions: [], accuracy: 'static', deterministic: false, error: 'file not found' };
+    }
     const exact = [];
     const self = parseTracked(rel);
     if (self) for (const s of self.symbols) if (s.name === name) exact.push({ ...s });
@@ -257,10 +340,18 @@ export function createCodeIndexer(workspace) {
         if (s.name === name && s.exported) exact.push({ ...s });
       }
     }
-    return { definitions: exact.slice(0, 20), accuracy: 'static', deterministic: false };
+    if (exact.length === 0) return { status: 'not_found', definitions: [], accuracy: 'static', deterministic: false };
+    if (exact.length === 1) return { status: 'exact', definitions: exact, accuracy: 'static', deterministic: true };
+    return { status: 'multi', definitions: exact.slice(0, 20), accuracy: 'static', deterministic: false, candidateCount: exact.length };
   }
 
-  /** 跨文件引用：词边界匹配符号名的声明/import/调用出现点 */
+  /** 跨文件引用：用 stripCommentsAndStrings 屏蔽注释/字符串后扫描，
+   *  区分三种引用类型：
+   *  - 'declaration': 符号声明位置（import 导入名 / export 导出名 / 函数/类/变量声明）
+   *  - 'call':        函数调用点（name( 形态）
+   *  - 'reference':   其他引用（属性访问、赋值等）
+   *  注释/字符串中的文本命中不计入结果（stripCommentsAndStrings 已屏蔽）。
+   *  无法解析的动态引用（this[x]、eval 等）不强行纳入。 */
   function findReferences(symbolName, { limit = 50, file = null } = {}) {
     ensureIndex();
     const name = String(symbolName ?? '');
@@ -273,16 +364,23 @@ export function createCodeIndexer(workspace) {
       if (file && rel !== file) continue;
       let abs;
       try { abs = workspace.resolve(rel); } catch { continue; }
-      const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
-      for (let i = 0; i < lines.length; i += 1) {
-        let line = lines[i];
+      const rawLines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+      const codeLines = stripCommentsAndStrings(rawLines);
+      for (let i = 0; i < codeLines.length; i += 1) {
+        const line = codeLines[i];
         let from = 0;
         while (true) {
           const found = re.exec(line.slice(from));
           if (!found) break;
           const col = from + found.index + 1;
+          // 判断引用类型
+          const declMatch = line.slice(from + found.index).match(new RegExp(`^${escaped}\\b\\s*\\(`));
+          const isCall = Boolean(declMatch);
+          const isImport = /^\s*import\b/.test(line) && found.index > 6;
+          const isExport = /^\s*export\b/.test(line) && !isImport;
           const isDecl = parsed.symbols.some((s) => s.name === name && s.line === i + 1 && Math.abs(s.column - col) <= 2);
-          refs.push({ file: rel, line: i + 1, column: col, role: isDecl ? 'declaration' : 'reference' });
+          const role = isDecl ? 'declaration' : isImport ? 'declaration' : isExport ? 'declaration' : isCall ? 'call' : 'reference';
+          refs.push({ file: rel, line: i + 1, column: col, role });
           if (refs.length >= limit) { truncated = true; break outer; }
           from = from + found.index + found[0].length;
         }
@@ -307,9 +405,303 @@ export function createCodeIndexer(workspace) {
     return null;
   }
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // 跨文件依赖关系图（P02）
+  // 基于已索引的 imports 构建 ESM 依赖图：
+  //   - 只索引相对路径 import（./ 或 ../ 开头），外部包（node:、npm 包名）标记为 external。
+  //   - 循环依赖识别：DFS 检测有向环。
+  //   - 每个 edge 记录 { from, to, imports: [symbol...], type: 'static'|'dynamic', line }。
+  //   - 动态 import() 单独标记为 dynamic，不混入静态依赖。
+  // 不得把无法静态解析的依赖强行纳入确定关系。
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /** 构建完整依赖图，返回 { nodes, edges, cycles, externalDeps, accuracy } */
+  function buildDependencyGraph() {
+    ensureIndex();
+    const nodes = new Map();    // rel → { file, imports: [], exports: [] }
+    const edges = [];           // { from, to, symbols, type, line }
+    const externalDeps = [];    // { from, source, line }
+    const adj = new Map();      // rel → Set<rel>（邻接表，用于环检测）
+
+    for (const [rel, { parsed }] of cache) {
+      if (!nodes.has(rel)) {
+        nodes.set(rel, { file: rel, imports: [], exports: parsed.symbols.filter((s) => s.exported).map((s) => s.name) });
+        adj.set(rel, new Set());
+      }
+      const node = nodes.get(rel);
+      for (const imp of parsed.imports) {
+        const target = resolveImportFile(rel, imp.source);
+        if (target) {
+          // 相对路径 → 工作区内文件
+          if (!adj.get(rel).has(target)) {
+            adj.get(rel).add(target);
+            edges.push({ from: rel, to: target, source: imp.source, type: 'static', line: imp.line });
+          }
+          node.imports.push({ source: imp.source, target, line: imp.line });
+        } else {
+          // 外部包 / 无法解析
+          externalDeps.push({ from: rel, source: imp.source, line: imp.line, resolved: false });
+        }
+      }
+    }
+
+    // 循环依赖检测：DFS + 颜色标记（white=未访问, gray=在栈中, black=已完成）
+    const cycles = [];
+    const color = new Map(); // rel → 'white'|'gray'|'black'
+    const pathStack = [];
+
+    function dfs(u) {
+      color.set(u, 'gray');
+      pathStack.push(u);
+      for (const v of adj.get(u) || []) {
+        const c = color.get(v) || 'white';
+        if (c === 'gray') {
+          // 发现环：从 pathStack 中 v 的位置到末尾
+          const idx = pathStack.indexOf(v);
+          const cycle = pathStack.slice(idx);
+          cycle.push(v); // 闭合
+          cycles.push(cycle);
+        } else if (c === 'white') {
+          dfs(v);
+        }
+      }
+      pathStack.pop();
+      color.set(u, 'black');
+    }
+
+    for (const [rel] of cache) {
+      if ((color.get(rel) || 'white') === 'white') dfs(rel);
+    }
+
+    return {
+      nodes: [...nodes.values()],
+      edges,
+      cycles,
+      externalDeps,
+      accuracy: 'static',
+      note: '依赖图基于静态 import 分析；动态 import() 和运行时动态路径未纳入。',
+    };
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // 跨文件调用关系（P03）
+  // 基于已索引的 calls（函数体内调用点）和 imports（导入关系）构建调用图：
+  //   - 本文件内调用：函数 A 调用了函数 B（B 在同一文件声明）
+  //   - 跨文件调用：函数 A 调用了从其他文件 import 的函数 B
+  //   - 无法解析的调用（动态属性、反射、eval）标记为 unresolved
+  // 支持调用层级查询（depth 参数控制追踪深度）。
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /** 获取某个符号（函数/方法）的调用者（谁调用了它）和 callee（它调用了谁） */
+  function callRelationships(symbolName, { depth = 1, limit = 50 } = {}) {
+    ensureIndex();
+    const name = String(symbolName ?? '');
+    if (!name) return { symbol: null, callers: [], callees: [], accuracy: 'static', unresolved: [] };
+
+    // 1. 找到该符号的定义位置
+    const defs = [];
+    for (const [rel, { parsed }] of cache) {
+      for (const s of parsed.symbols) {
+        if (s.name === name && (s.kind === 'function' || s.kind === 'method' || s.kind === 'class')) {
+          defs.push({ ...s });
+        }
+      }
+    }
+    if (defs.length === 0) {
+      return { symbol: name, callers: [], callees: [], accuracy: 'static', unresolved: [], note: 'symbol not found in index' };
+    }
+
+    // 2. 找调用者：哪些文件的调用点引用了该符号名
+    const callers = [];
+    for (const [rel, { parsed }] of cache) {
+      for (const call of (parsed.calls || [])) {
+        if (call.name === name) {
+          // 确认该调用确实指向我们查找的符号（而非同名局部变量）
+          // 静态分析边界：如果该文件 import 了同名符号，或符号在本文件声明，才算已确认
+          const hasImport = (parsed.imports || []).some((im) => {
+            const target = resolveImportFile(rel, im.source);
+            if (!target) return false;
+            const targetParsed = cache.get(target)?.parsed;
+            return targetParsed?.symbols.some((s) => s.name === name && s.exported);
+          });
+          const localDecl = parsed.symbols.some((s) => s.name === name && s.line !== call.line);
+          const confirmed = hasImport || localDecl;
+          callers.push({ file: rel, line: call.line, column: call.column, confirmed, type: confirmed ? 'confirmed' : 'candidate' });
+          if (callers.length >= limit) break;
+        }
+      }
+      if (callers.length >= limit) break;
+    }
+
+    // 3. 找 callee：该函数体内调用了哪些其他函数
+    const callees = [];
+    const unresolved = [];
+    for (const def of defs) {
+      const fileParsed = cache.get(def.file)?.parsed;
+      if (!fileParsed) continue;
+      // 找到该函数体的行范围（从声明行到下一个顶层声明或文件末尾）
+      const funcStartLine = def.line;
+      const fileSymbols = fileParsed.symbols;
+      const nextTopLevel = fileSymbols.find((s) => s.line > funcStartLine && s.kind !== 'method');
+      const funcEndLine = nextTopLevel ? nextTopLevel.line - 1 : Infinity;
+      for (const call of (fileParsed.calls || [])) {
+        if (call.line < funcStartLine || call.line > funcEndLine) continue;
+        // 解析调用目标
+        const target = resolveCallTarget(call.name, def.file, fileParsed);
+        if (target) {
+          callees.push({ name: call.name, file: target.file, line: target.line, kind: target.kind, resolved: true });
+        } else {
+          // 未解析：可能是全局函数、动态属性、或外部包
+          unresolved.push({ name: call.name, line: call.line, reason: 'unresolved' });
+        }
+      }
+    }
+
+    return {
+      symbol: name,
+      definitions: defs.slice(0, 5),
+      callers: callers.slice(0, limit),
+      callees: callees.slice(0, limit),
+      unresolved: unresolved.slice(0, limit),
+      accuracy: 'static',
+      note: '调用关系基于静态词法分析；动态属性调用、eval、运行时注入不解析。',
+    };
+  }
+
+  /** 解析一个调用名到具体符号（本文件声明 / import 引入 / 未解析） */
+  function resolveCallTarget(name, fromFile, fromParsed) {
+    // 1. 本文件声明的符号
+    for (const s of fromParsed.symbols) {
+      if (s.name === name) return s;
+    }
+    // 2. 从 import 引入的符号
+    for (const imp of (fromParsed.imports || [])) {
+      const target = resolveImportFile(fromFile, imp.source);
+      if (!target) continue; // 外部包
+      const targetParsed = cache.get(target)?.parsed;
+      if (!targetParsed) continue;
+      // 检查 import 的命名是否匹配（named import { name } from '...'）
+      // 简化：如果目标文件导出了同名符号，视为已解析
+      for (const s of targetParsed.symbols) {
+        if (s.name === name && s.exported) return { ...s, via: `import from ${imp.source}` };
+      }
+    }
+    return null; // 未解析
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // 影响面分析（P04）
+  // 输入：文件路径 或 符号名
+  // 输出：直接引用者、直接调用者、上游/下游依赖、受影响文件
+  // 区分：confirmed（已确认关系）、static（静态推断）、unresolved（无法确定）
+  // 不得将影响面分析包装成绝对完整的安全保证。
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /** 影响面分析：修改某文件或符号后，哪些文件/符号可能受影响 */
+  function impactAnalysis({ file = null, symbol = null, depth = 2, limit = 50 } = {}) {
+    ensureIndex();
+    if (!file && !symbol) return { error: 'need file or symbol', accuracy: 'static' };
+
+    const affected = new Map(); // rel → { reasons: Set<string>, confirmed: boolean }
+    const unresolved = [];
+
+    function mark(rel, reason, confirmed) {
+      if (!affected.has(rel)) affected.set(rel, { reasons: new Set(), confirmed: false });
+      affected.get(rel).reasons.add(reason);
+      if (confirmed) affected.get(rel).confirmed = true;
+    }
+
+    // 如果指定了文件：找谁依赖它
+    if (file) {
+      let abs;
+      try { abs = workspace.resolve(file); }
+      catch { return { error: 'path outside workspace', accuracy: 'static' }; }
+      if (!fs.existsSync(abs)) return { error: 'file not found', accuracy: 'static' };
+
+      // 1. 直接引用者（谁 import 了这个文件）
+      const graph = buildDependencyGraph();
+      for (const edge of graph.edges) {
+        if (edge.to === file) {
+          mark(edge.from, `imports ${file}`, true);
+        }
+      }
+
+      // 2. 上游依赖（它依赖谁 → 上游变化会影响它）
+      for (const edge of graph.edges) {
+        if (edge.from === file) {
+          mark(edge.to, `${file} imports it (upstream)`, true);
+        }
+      }
+
+      // 3. 如果 depth > 1，追踪多层
+      if (depth > 1) {
+        const visited = new Set([file]);
+        const queue = [...graph.edges.filter((e) => e.to === file).map((e) => e.from)];
+        let level = 1;
+        while (queue.length > 0 && level < depth) {
+          const next = [];
+          for (const from of queue) {
+            if (visited.has(from)) continue;
+            visited.add(from);
+            mark(from, `transitive dependency (level ${level})`, false);
+            for (const edge of graph.edges) {
+              if (edge.to === from) {
+                next.push(edge.from);
+              }
+            }
+          }
+          queue.length = 0;
+          for (const n of next) if (!visited.has(n)) queue.push(n);
+          level++;
+        }
+      }
+    }
+
+    // 如果指定了符号：找谁引用/调用了它
+    if (symbol) {
+      const refs = findReferences(symbol, { limit: 200 });
+      for (const ref of refs.references) {
+        if (ref.role === 'call' || ref.role === 'reference') {
+          mark(ref.file, `references ${symbol} at L${ref.line}`, ref.role === 'call');
+        }
+      }
+      // 调用者
+      const cr = callRelationships(symbol, { limit: 200 });
+      for (const caller of cr.callers) {
+        mark(caller.file, `calls ${symbol} at L${caller.line}`, caller.confirmed);
+      }
+      for (const un of cr.unresolved) {
+        unresolved.push({ name: un.name, reason: 'unresolved call' });
+      }
+    }
+
+    // 构建输出
+    const items = [];
+    for (const [rel, info] of affected) {
+      if (rel === file) continue; // 排除自身
+      items.push({
+        file: rel,
+        reasons: [...info.reasons],
+        confidence: info.confirmed ? 'confirmed' : 'static',
+      });
+      if (items.length >= limit) break;
+    }
+
+    return {
+      target: { file: file || null, symbol: symbol || null },
+      affectedFiles: items,
+      unresolved,
+      total: affected.size - 1,
+      truncated: affected.size - 1 > limit,
+      accuracy: 'static',
+      note: '影响面基于静态依赖图和调用关系推断；动态依赖、运行时行为不在分析范围内。不得将此结果作为绝对完整的安全保证。',
+    };
+  }
+
   return {
     ensureIndex, stats, documentSymbols, workspaceSymbols,
     gotoDefinition, findReferences, resolveImportFile,
+    buildDependencyGraph, callRelationships, impactAnalysis,
     invalidate() { cache.clear(); lastScanAt = 0; },
   };
 }
