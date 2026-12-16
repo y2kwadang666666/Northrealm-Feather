@@ -25,6 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 /** 单文件读取上限：超过即截断（不是拒绝），保证不挤爆窗口 */
 const MAX_BYTES = 24 * 1024;
@@ -222,4 +223,56 @@ export function formatProjectDoc(doc) {
     doc.text,
     '"""',
   ].join('\n');
+}
+
+/**
+ * 从一条工具调用的参数中提取"所有受控写入目标路径"（相对工作区，去重、保序）。
+ *
+ * 【做什么】把 write_file/edit_file/delete_file 的 args.path 与 batch_edit 的
+ *   args.files[].path 统一成一个字符串数组，供"写入前规范门禁"逐路径检查作用域。
+ * 【为什么需要】WO-114 原注入点只看顶层 path/file/dir，会漏掉 batch_edit 的
+ *   files[] 多目录——总工在发行前审计中指出的真实缺口。
+ * 【如何实现】纯函数，不解析绝对路径、不访问文件系统（越界判定交给调用方 guard）。
+ *   只认字符串路径；files[] 元素取 .path 字段。空值/非字符串一律忽略。
+ * 【与谁关联】core/loop.mjs 写入前门禁；tests/unit.scoped-project-docs.test.mjs。
+ *
+ * @param {Record<string, any>} args 工具调用参数
+ * @returns {string[]} 去重后的目标路径数组
+ */
+export function extractWriteTargetPaths(args) {
+  if (!args || typeof args !== 'object') return [];
+  const out = [];
+  const seen = new Set();
+  const add = (p) => {
+    if (typeof p === 'string' && p && !seen.has(p)) { seen.add(p); out.push(p); }
+  };
+  add(args.path);
+  add(args.file);
+  if (Array.isArray(args.files)) {
+    for (const f of args.files) {
+      if (f && typeof f === 'object') add(f.path);
+    }
+  }
+  return out;
+}
+
+/**
+ * 计算一组目录级规范的内容指纹（SHA-256，稳定排序），用于失效检测。
+ *
+ * 【做什么】把 docs 按 (source + text) 逐份序列化后取摘要，内容/数量任一变化即指纹变化。
+ * 【为什么需要】"历史消息曾出现某规范 ≠ 当前仍有效"：AGENTS.md 修改或删除后必须
+ *   视为旧规范失效。指纹让 loop 能判断"该目录的规范是否还是模型当前看到的那份"。
+ * 【如何实现】按 source 排序保证与加载顺序无关；不哈希注入用的包装文本，只哈希规范本体。
+ *   空数组返回空字符串（无规范 = 无指纹）。
+ * 【与谁关联】core/loop.mjs 的 scopedDocs Map（scope -> { hash, docs }）。
+ *
+ * @param {{ source: string, text: string }[]} docs
+ * @returns {string} 十六进制摘要，或 ''（无规范）
+ */
+export function scopedDocsFingerprint(docs) {
+  if (!Array.isArray(docs) || docs.length === 0) return '';
+  const parts = docs
+    .map((d) => `${d.source}\n${d.text}`)
+    .sort();
+  return crypto.createHash('sha256').update(parts.join('\n\u0000\n')).digest('hex');
 }

@@ -7110,3 +7110,25 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - 不支持规范中声明的权限/工具能力扩展（Fail-Closed：规范不能授予原本不存在的权限）。
 - 不支持工作区外文件获取其"项目"规范（越界即 Fail-Closed 返回空）。
 - 目录级单次最多 3 份、单份 800 token 预算；超大规范被裁剪并标注 `clipped`，不保证完整注入。
+
+### 61.1 RELEASE-095 发行前 P02 修复：写入前规范门禁（先告知后写入）
+
+**性质**：在 WO-114 已实现能力上做定向缺陷修复，保护其发现/作用域隔离/预算/安全边界全部结构不变。
+
+**修复的真实缺陷**：
+1. WO-114 的目录规范注入点在整批 tool 结算**之后**——模型首次进入某目录时，写入已在看到规范前执行（"先写后告知"）。
+2. `scopedDocs` 声明为 `{hash, docs}` 却只存 `{docs}`，`scopedDocsDirty` 声明后从未使用——**无真实失效逻辑**，AGENTS.md 修改/删除后旧规范仍被当当前有效。
+3. 注入点只取顶层 `path/file/dir`，漏掉 `batch_edit` 的 `args.files[]` 多目录。
+
+**修复机制（`core/loop.mjs` + `runtime/project-doc.mjs`）**：
+- **写入前门禁**：在每个写工具（`write_file`/`edit_file`/`batch_edit`/`delete_file`）真正执行前，一次预扫描整批目标路径（`extractWriteTargetPaths` 支持 `files[]`），逐目录加载 AGENTS.md。若该 scope 规范模型未获知或内容已变，则**暂缓写入**：构造配对的 FAILED tool_result（`errorCode=SCOPED_DOCS_FIRST`），把规范文本 + 作用域标注交给模型，emit `context.scoped-docs{gate:'pre-write'}`；模型下一轮据此重新决策施工方案。协议模式复用既有 `SNAPSHOT_BLOCKED`（配对 id + continue），不拆散 assistant(tool_calls)+tool 轮次。
+- **失效判据**：`scopedDocs` 真正存 `{hash, docs}`，`scopedDocsFingerprint(docs)` 用 SHA-256 摘要；新规范/内容变化/删除（fingerprint=''）→ 缓存更新、旧内容即刻失效。删除后不再注入旧规范、不再拦截写入。新任务 scope 为局部变量天然重载，去掉死变量 `scopedDocsDirty`。
+- **去重**：结算后原注入点改为只服务**只读工具**触达新目录，且跳过门禁已处理 scope（`gateHandledScopes`），避免同批双重注入；缓存统一存 hash。
+- **安全边界不变**：只处理工作区内路径（guard 校验，越界交由工具层拒绝）；规范是数据不是指令、不扩大权限、不自动执行；普通项目无 AGENTS.md 时行为完全不变。
+
+**涉及模块**：`core/loop.mjs`（门禁预扫描 + 写入拦截 + 结算注入点去重）、`runtime/project-doc.mjs`（新增 `extractWriteTargetPaths` / `scopedDocsFingerprint`）、`tests/unit.scoped-doc-gate.test.mjs`（新增）。
+
+**测试证据**：
+- 新增 `tests/unit.scoped-doc-gate.test.mjs` **14/14**：U01-U04（路径提取含 files[]/去重/空）、H01-H03（指纹空/顺序无关/变更失效）、G01（首次写入暂缓+规范随配对结果返回+磁盘不变）、G01b（重新发起后放行+真实写入）、G02（batch_edit 双 scope 发现）、G03（规范修改注入新内容、无旧版）、G04（规范删除后放行、无旧规范拦截）、G05（tool.call/tool.result 配对完整、任务 COMPLETED）、G06（普通项目无规范首次写入直接成功）。
+- 保留 WO-114 既有 **30/30**（unit.scoped-project-docs 13 + unit.project-doc 17）不回归。
+- 全部走真实 `runTask → Registry → fs 工具 → Session` 生产路径（D 级），非纯函数替代。
