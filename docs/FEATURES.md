@@ -6575,3 +6575,64 @@ find_references（跨文件引用）、imports（导入关系）、diagnostics�
   - 真实仓库验证：cli/main.mjs → 7 个直接依赖、tools/render.mjs 影响 9 个文件（全部 confirmed）、
     createStaticServer 3 个调用者（全部 confirmed）、registerRenderTools 8 个受影响文件。
   - `git diff --check` 通过；无新增依赖；未改用户配置/会话/工作区；未推送。
+
+## 55. 代码智能准确性审计与纠偏（NRF-WO-111-R1）
+
+### 审计结论
+对 WO-111 的 goto_definition、find_references、buildDependencyGraph、callRelationships、
+impactAnalysis 五项能力进行真实仓库审计，发现并修复 4 项真实问题，确认 2 项能力边界。
+
+### 修复项
+
+1. **依赖图 external/unresolved 混淆**（严重度：高）
+   - 问题：102 条相对路径 import 目标文件不存在（tests/acceptance 验收脚本引用虚构模块），
+     被静默归入 externalDeps（原 1107 条中 102 条是本地缺失文件，不是第三方包）。
+   - 修复：新增 `unresolvedImports` 字段，相对路径但目标不存在 → 单独报告为"分析盲区"；
+     externalDeps 只保留 node: 内置和 npm 包（1005 条全是 node: 内置，0 个 npm 包）。
+   - 新增 `cycleStatus` 三态：`acyclic`（无环）/ `has_cycles`（有环）/ `cannot_prove_acyclic`
+     （存在未解析盲区，不能证明无环）。当前仓库 = `cannot_prove_acyclic`（102 条盲区）。
+
+2. **goto_definition exact 语义错误**（严重度：中）
+   - 问题：`exact` 判据是"全工作区唯一同名声明"，无任何 import 绑定核实。
+     唯一同名函数不必然是真实调用目标（import alias、局部遮蔽、不同模块同名）。
+   - 修复：`exact` → `unique_candidate`，`deterministic: false`，
+     新增 note："唯一同名声明，但未核实 import 绑定，非确认调用目标"。
+   - 工具层输出标签改为"唯一候选（非消歧，未核实 import 绑定）"。
+
+3. **影响面方向语义错误**（严重度：高）
+   - 问题：修改 B 时把 B 的上游依赖 A 也标为 affectedFiles 且 confidence=confirmed。
+     按依赖方向语义：A imports B，修改 B 影响 A（下游），修改 A 不影响 B（上游）。
+   - 修复：新增 `upstreamDeps` 字段，上游依赖单独列出（仅供参考），不混入 affectedFiles。
+     affectedFiles 只含下游（谁 import 了目标）。上游不再标 confirmed。
+   - 工具层输出分两段："受影响文件（下游）"和"上游依赖（修改目标时不受影响，仅供参考）"。
+
+4. **A01 测试断言更新**：`精确定位` → `唯一候选` + `非消歧`。
+
+### 确认的能力边界（不修复，如实标注）
+
+- **嵌套函数未被索引**：DECL_PATTERNS 只索引模块顶层声明 + 类方法。
+  工厂函数体内的嵌套 `function`（如 core/task.mjs 的 buildRegistry）和箭头函数
+  （如 gui/server.mjs 的 handleChat）不在符号表中 → goto_definition 返回 not_found。
+  这是词法索引的固有边界，需 LSP 或 AST 才能覆盖。
+- **多行 import 被遗漏**：parseFile 只识别单行 `import ... from '...'`。
+  多行 import（如 cli/main.mjs:40 `import {` ... `} from '...'`）的首行无 source 字符串 → 不记录。
+  影响：依赖图可能少几条边，不影响核心分析（多行 import 在仓库中仅 2-3 处）。
+- **imports 只记 source 不记符号名**：`import { A as B } from '...'` 的 alias 关系未解析。
+  callRelationships 的 confirmed 判据基于"目标文件导出同名符号"，不精确匹配 import 的符号名。
+- **缓存 force=false 1s 内跳过**：ensureIndex(false) 在 1 秒内直接返回旧缓存（设计如此，
+  避免高频查询重复扫描）。force=true 时 contentHash 能检测到同尺寸同 mtime 的内容变化
+  （已实测验证）。
+
+### 测试结果
+- code-intel 全部 31 项测试通过（unit 11 + advanced 15 + integration 5）。
+- 真实仓库人工核对：registerRenderTools 11 调用者全 confirmed、createStaticServer 3 调用者全 confirmed、
+  tools/render.mjs 8 个下游 affected + 1 个上游（core/contracts.mjs）分离、
+  102 条 unresolved import 全部为 tests/acceptance 虚构模块引用。
+- 全量回归与基线一致（2 项既有失败 p5/p9 未变）。
+- `git diff --check` 通过；无新增依赖；未改用户配置/会话/工作区；未推送。
+
+### 修改文件
+- `runtime/code-index.mjs`（+108/-46）：buildDependencyGraph 新增 unresolvedImports/cycleStatus、
+  gotoDefinition exact→unique_candidate、impactAnalysis 新增 upstreamDeps 分离方向
+- `tools/code-intel.mjs`（+24/-4）：goto 标签更新、依赖图/影响面格式化适配新字段
+- `tests/unit.code-intel-advanced.test.mjs`（+4/-3）：A01 断言更新
