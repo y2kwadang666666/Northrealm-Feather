@@ -41,7 +41,7 @@ import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { registerRenderTools } from '../tools/render.mjs';
 // code_intel：GUI 普通对话与 Arena 的双 Developer 都注册，代码理解能力在所有执行入口一致可用。
-import { registerCodeIntelTools } from '../tools/code-intel.mjs';
+import { registerCodeIntelTools, invalidateCodeIntelCache } from '../tools/code-intel.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
 import { planTaskAssignment, decideReviewRisk, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
@@ -1252,7 +1252,11 @@ const server = http.createServer(async (req, res) => {
 
  // API: 获取会话历史消息（ P0-4 修复：浏览器刷新后恢复聊天历史）
  // 注意：排除 /api/sessions/attachments（附件列表，在后面处理）
-    if (pathname.startsWith('/api/sessions/') && pathname !== '/api/sessions/attachments' && req.method === 'GET') {
+ // 【R2 P07】排除 /changes 后缀：该路径由下方专用变更端点处理。
+ //   此前本通配 GET 路由抢先匹配 /api/sessions/:id/changes，把 id 误取为 "changes"
+ //   → store.open("changes") 失败 → 变更面板永远显示 session not found，端点不可达。
+    if (pathname.startsWith('/api/sessions/') && pathname !== '/api/sessions/attachments'
+        && !pathname.endsWith('/changes') && req.method === 'GET') {
       const id = pathname.split('/').pop();
       if (!id || id === 'new') {
         json(res, 404, { error: 'not found' });
@@ -1347,13 +1351,18 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         const wsRoot = manifest.workspaceRoot;
+        let revertResult;
         if (file) {
-          const result = await revertFile({ sessionDir, workspaceRoot: wsRoot, relPath: file, dataDir });
-          json(res, result.ok ? 200 : 409, result);
+          revertResult = await revertFile({ sessionDir, workspaceRoot: wsRoot, relPath: file, dataDir });
         } else {
-          const result = await revertTask({ sessionDir, workspaceRoot: wsRoot, dataDir });
-          json(res, result.ok ? 200 : 409, result);
+          revertResult = await revertTask({ sessionDir, workspaceRoot: wsRoot, dataDir });
         }
+        // 【R2 P08】GUI 撤销不经过 loop，必须在此失效代码智能缓存，
+        // 否则同一 GUI 进程后续 code_intel 查询会返回撤销前的陈旧符号。
+        if (revertResult.ok) {
+          try { invalidateCodeIntelCache(createWorkspaceGuard(wsRoot)); } catch { /* 缓存失效不影响撤销结果 */ }
+        }
+        json(res, revertResult.ok ? 200 : 409, revertResult);
       } catch (e) {
         json(res, 500, { error: e.message });
       }
