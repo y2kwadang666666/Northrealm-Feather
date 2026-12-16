@@ -91,20 +91,30 @@ function readManifest(sessionDir) {
   }
 }
 
-/** 将相对路径转为安全的存储文件名（防止路径穿越，兼容 Windows 文件名限制） */
+/**
+ * 将相对路径转为安全的存储文件名（防止路径穿越，兼容 Windows 文件名限制）。
+ * 【R2 P05】无歧义编码：旧格式 `a/b.txt` → `a~b.txt`；但字面 `~` 会造成碰撞
+ *   （`a/b.txt` 与 `a~b.txt` 都编码为 `a~b.txt`，后者覆盖前者，导致前者无法恢复）。
+ *   修复：字面 `~` 先转义为 `~0`，分隔符 `/` 用 `~`。
+ *   - 不含字面 `~` 的路径 → 编码与旧版完全一致（`src/core/foo.mjs` → `src~core~foo.mjs`），
+ *     保证旧快照兼容读取。
+ *   - 含字面 `~` 的路径 → `a~b.txt` → `a~0b.txt`，与 `a/b.txt` → `a~b.txt` 不再碰撞。
+ */
 function safeStoragePath(relPath) {
-  // 规范化为 forward slash
   const norm = relPath.replace(/\\/g, '/');
-  // 防止路径穿越
   if (norm.includes('..')) throw new Error(`路径越界：${relPath}`);
-  // 用 ~ 替换 /，用 __ 替换 \（防御性），生成扁平文件名
-  // 例: "src/core/foo.mjs" → "src~core~foo.mjs"
-  return norm.replace(/\//g, '~');
+  // 字面 ~ 转义为 ~0，再把 / 编码为 ~
+  return norm.replace(/~/g, '~0').replace(/\//g, '~');
 }
 
-/** 从存储文件名还原相对路径 */
+/**
+ * 从存储文件名还原相对路径（R2 P05：识别 ~0 转义）。
+ * 【兼容】旧格式（无 ~0）按旧语义还原：所有 ~ 当分隔符。
+ *   本函数当前无生产调用（恢复均走 safeStoragePath 正向计算），保留供诊断工具使用。
+ */
 function relFromStorage(storageKey) {
-  return storageKey.replace(/~/g, '/');
+  // 先保护 ~0 → 占位，再把剩余 ~ 还原为 /，最后把占位还原为字面 ~
+  return storageKey.replace(/~0/g, '\u0000').replace(/~/g, '/').replace(/\u0000/g, '~');
 }
 
 // ── 核心 API ──
@@ -381,7 +391,7 @@ export async function recordFileDelete({ sessionDir, workspaceRoot, relPath, tra
  * @param {string} [params.label] - 检查点标签
  * @returns {Promise<{ok: boolean, checkpointId: string}>}
  */
-export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, label }) {
+export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, label, taskId, operationId }) {
   const manifest = readManifest(sessionDir);
   if (!manifest) return { ok: false, reason: 'manifest_missing' };
 
@@ -389,31 +399,64 @@ export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, l
   const cpId = `cp-${n}`;
   const cpDir = path.join(sessionDir, `checkpoint-${n}`);
   const cpFilesDir = path.join(cpDir, 'files');
-  fs.mkdirSync(cpFilesDir, { recursive: true });
+  try {
+    fs.mkdirSync(cpFilesDir, { recursive: true });
+  } catch (e) {
+    return { ok: false, reason: 'checkpoint_dir_failed', checkpointId: cpId, error: e.message };
+  }
 
+  // 【R2 P02】写后字节校验：每个备份写入后读回比对完整 SHA-256，
+  // 任一备份不完整 → 不注册 checkpoint（禁止用不完整备份回滚）。
   const entries = {};
+  const integrityErrors = [];
   for (const relPath of filePaths) {
     const abs = path.resolve(workspaceRoot, relPath);
-    if (!fs.existsSync(abs)) continue;
-    const buf = fs.readFileSync(abs);
+    if (!fs.existsSync(abs)) continue; // 新建文件无"写入前状态"，跳过
+    let buf, hash;
+    try {
+      buf = fs.readFileSync(abs);
+      hash = sha256Buffer(buf);
+    } catch (e) {
+      integrityErrors.push({ path: relPath, reason: 'read_failed', error: e.message });
+      continue;
+    }
     const storageKey = safeStoragePath(relPath);
-    fs.writeFileSync(path.join(cpFilesDir, storageKey), buf);
-    entries[relPath] = {
-      hash: sha256Buffer(buf),
-      size: buf.length,
-    };
+    const cpFile = path.join(cpFilesDir, storageKey);
+    try {
+      fs.writeFileSync(cpFile, buf);
+      const verifyBuf = fs.readFileSync(cpFile);
+      if (sha256Buffer(verifyBuf) !== hash) {
+        integrityErrors.push({ path: relPath, reason: 'verify_failed' });
+        continue;
+      }
+    } catch (e) {
+      integrityErrors.push({ path: relPath, reason: 'write_failed', error: e.message });
+      continue;
+    }
+    entries[relPath] = { hash, size: buf.length };
+  }
+
+  if (integrityErrors.length > 0) {
+    return { ok: false, reason: 'checkpoint_incomplete', checkpointId: cpId, errors: integrityErrors };
   }
 
   manifest.checkpoints = manifest.checkpoints || [];
   manifest.checkpoints.push({
     id: cpId,
     label: label || `batch-${new Date().toISOString()}`,
+    // 【R2 P02】记录操作身份：taskId / operationId / 文件路径 + 完整 SHA-256（在 files 中）
+    taskId: taskId || manifest.taskId || null,
+    operationId: operationId || null,
     createdAt: new Date().toISOString(),
     files: entries,
-    status: 'active', // active → consumed
+    status: 'active', // active → consumed → partial（部分恢复失败保留供重试）
   });
-  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
-  return { ok: true, checkpointId: cpId };
+  try {
+    atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  } catch (e) {
+    return { ok: false, reason: 'manifest_write_failed', checkpointId: cpId, error: e.message };
+  }
+  return { ok: true, checkpointId: cpId, files: Object.keys(entries) };
 }
 
 /**
@@ -435,8 +478,10 @@ export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpo
 
   const cpFilesDir = path.join(sessionDir, `checkpoint-${parseInt(checkpointId.slice(3), 10)}`, 'files');
   const targets = filePaths || Object.keys(cp.files);
+  // 【R2 P02】逐文件状态：restored / skipped（含原因）/ failed（含原因）
   const restored = [];
   const skipped = [];
+  const failed = [];
 
   for (const relPath of targets) {
     const entry = cp.files[relPath];
@@ -446,10 +491,14 @@ export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpo
     const cpFile = path.join(cpFilesDir, storageKey);
     if (!fs.existsSync(cpFile)) { skipped.push({ path: relPath, reason: 'snapshot_missing' }); continue; }
 
-    // 冲突检测：当前文件 hash 是否等于 afterHash（用户未额外修改）
+    // 冲突检测：当前文件 hash 是否等于本次 batch 写入后的 afterHash。
+    // 【R2 P02】batch 回滚场景下，loop 会在写入后先 recordFileAfter 更新 afterHash 为 C，
+    // 再调用本函数；若此时当前 hash ≠ afterHash，说明外部又改了文件 → 拒绝覆盖。
     const abs = path.resolve(workspaceRoot, relPath);
     if (fs.existsSync(abs)) {
-      const curHash = sha256Buffer(fs.readFileSync(abs));
+      let curHash;
+      try { curHash = sha256Buffer(fs.readFileSync(abs)); }
+      catch (e) { failed.push({ path: relPath, reason: 'current_read_failed', error: e.message }); continue; }
       const rec = manifest.files[relPath];
       if (rec && rec.afterHash && curHash !== rec.afterHash) {
         skipped.push({ path: relPath, reason: 'conflict_user_modified' });
@@ -457,11 +506,32 @@ export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpo
       }
     }
 
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.copyFileSync(cpFile, abs);
+    // 校验 checkpoint 备份自身完整性（防止用损坏备份覆盖）
+    let cpBuf;
+    try { cpBuf = fs.readFileSync(cpFile); }
+    catch (e) { failed.push({ path: relPath, reason: 'checkpoint_read_failed', error: e.message }); continue; }
+    if (sha256Buffer(cpBuf) !== entry.hash) {
+      failed.push({ path: relPath, reason: 'checkpoint_verify_failed' });
+      continue;
+    }
+
+    try {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, cpBuf);
+      // 恢复后字节级验证：读回真实文件比对 hash
+      const verifyBuf = fs.readFileSync(abs);
+      if (sha256Buffer(verifyBuf) !== entry.hash) {
+        failed.push({ path: relPath, reason: 'restore_verify_failed' });
+        continue;
+      }
+    } catch (e) {
+      failed.push({ path: relPath, reason: 'restore_write_failed', error: e.message });
+      continue;
+    }
     restored.push(relPath);
 
-    // 更新 manifest 的 afterHash
+    // 更新 manifest 的 afterHash 为 batch 前状态（B）。
+    // beforeHash / files/ 原始备份完全不动——任务级恢复点保持不变。
     if (manifest.files[relPath]) {
       manifest.files[relPath].afterHash = entry.hash;
       manifest.files[relPath].afterSize = entry.size;
@@ -469,9 +539,14 @@ export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpo
     }
   }
 
-  cp.status = 'consumed';
+  // 全部成功 → consumed；有冲突/失败 → partial（保留 checkpoint 供诊断，不丢弃）
+  cp.status = (skipped.length === 0 && failed.length === 0) ? 'consumed' : 'partial';
+  cp.lastRestoreAt = new Date().toISOString();
   atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
-  return { ok: true, restored, skipped };
+  return {
+    ok: skipped.length === 0 && failed.length === 0,
+    restored, skipped, failed,
+  };
 }
 
 /**
@@ -701,6 +776,55 @@ export function closeTaskSnapshot(sessionDir, endReason) {
   manifest.closedAt = new Date().toISOString();
   if (endReason) manifest.endReason = endReason;
   atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+}
+
+/**
+ * 【R2 P03】标记恢复点不完整（写入已发生但 afterHash 持久化失败）。
+ * 【做什么】在 sessionDir 下写 recovery-required.json，记录哪些文件在写入后未能更新 afterHash。
+ * 【为什么】进程异常退出或 manifest 写失败时，文件可能已改但 manifest.afterHash 仍是旧值，
+ *   此时用户/模型不能再认为该文件"可安全撤销"。本标记提供最小恢复诊断，
+ *   不引入事务系统，也不篡改 manifest 的 files 记录（保留原始 beforeHash 与备份）。
+ * 【与谁关联】core/loop.mjs 写后记录失败时调用；GUI/CLI 可据此提示 recovery_required。
+ * @param {string} sessionDir
+ * @param {string} relPath
+ * @param {string} reason - 失败原因（manifest_write_failed / record_exception 等）
+ * @returns {{ok: boolean, markerPath: string}}
+ */
+export function markRecoveryRequired(sessionDir, relPath, reason) {
+  const markerPath = path.join(sessionDir, 'recovery-required.json');
+  let data = { version: 1, files: {} };
+  try {
+    if (fs.existsSync(markerPath)) data = JSON.parse(fs.readFileSync(markerPath, 'utf8')) || data;
+  } catch { /* 损坏则重建 */ }
+  data.files = data.files || {};
+  data.files[relPath] = {
+    reason: reason || 'unknown',
+    at: new Date().toISOString(),
+    note: '文件可能已写入但 afterHash 未持久化；撤销前必须人工核验真实字节。',
+  };
+  data.updatedAt = new Date().toISOString();
+  try {
+    atomicWriteJson(markerPath, data);
+    return { ok: true, markerPath };
+  } catch (e) {
+    return { ok: false, markerPath, error: e.message };
+  }
+}
+
+/**
+ * 【R2 P03】查询恢复点不完整标记（供 CLI/GUI 诊断）。
+ * @param {string} sessionDir
+ * @returns {{incomplete: boolean, files: object}}
+ */
+export function getRecoveryRequired(sessionDir) {
+  const markerPath = path.join(sessionDir, 'recovery-required.json');
+  if (!fs.existsSync(markerPath)) return { incomplete: false, files: {} };
+  try {
+    const data = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    return { incomplete: true, files: data.files || {}, updatedAt: data.updatedAt };
+  } catch {
+    return { incomplete: true, files: {}, note: 'recovery-required.json 损坏，需人工核验' };
+  }
 }
 
 /**
