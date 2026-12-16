@@ -39,7 +39,7 @@ import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
 // 不再把"请求未发出"的零值伪标为 measured。见 core/usage.mjs 契约。
 import { emptyUsage, UsageStatus } from './usage.mjs';
 // 【NRF-WO-113】任务级文件快照与变更追踪（安全撤销能力）
-import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot, createCheckpoint, restoreFromCheckpoint, markRecoveryRequired, verifyRecoveryReady } from './task-snapshot.mjs';
+import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot, createCheckpoint, restoreFromCheckpoint, markRecoveryRequired, verifyRecoveryReady, verifyFileAgainstCheckpoint } from './task-snapshot.mjs';
 // 【R1 P07】代码智能缓存失效：文件变更后清除 code-index 缓存
 import { invalidateCodeIntelCache } from '../tools/code-intel.mjs';
 
@@ -2082,7 +2082,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             }
           } else {
             const filePath = args.path || result.__artifact.path;
-            if (filePath) changedEntries.push({ filePath });
+            // 【R4 P02】单文件写入也要携带实际写出摘要（writeHash），
+            // 供写后记录 afterHash 与后续冲突检测使用，禁止用不可信的事后摘要归属外部修改。
+            if (filePath) changedEntries.push({
+              filePath,
+              writeHash: result.__artifact.writeHash,
+              readBackHash: result.__artifact.readBackHash,
+              writeVerified: result.__artifact.writeVerified,
+            });
           }
           for (const entry of changedEntries) {
             const filePath = entry.filePath;
@@ -2133,6 +2140,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 error: afterResult.error,
                 message: `文件 ${rel} 已写入但恢复点状态记录失败（${reason}），该文件暂不可保证安全撤销，请人工核验。`,
               });
+            } else if (entry.writeVerified === false && entry.writeHash) {
+              // 【R4 P02】写后立即回读与期望摘要不符：内容可能被外部改动或写入异常，
+              // 归属无法确认 → 标记 recovery_required，禁止宣称可安全撤销。
+              const reason = 'write_verify_failed';
+              markRecoveryRequired(fileSnapshot.sessionDir, rel, reason);
+              emit('snapshot.recovery_required', {
+                taskId: task.id, step, file: rel, reason,
+                writeHash: entry.writeHash, readBackHash: entry.readBackHash,
+                message: `文件 ${rel} 写入后内容核验失败，无法确认归属，暂不可保证安全撤销，请人工核验。`,
+              });
             } else if (afterResult?.externalModified) {
               // 写出后检测到外部修改 D：明确告警（此 D 不属于本次操作，禁止被回滚覆盖）
               emit('snapshot.external_modified', {
@@ -2174,6 +2191,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
 
           let recovered = false;
           let rollbackReason = null;
+          // 【R4 P03】恢复结果集合在所有分支共用（含 no_checkpoint / 无写入分支），
+          // 供写入失败文件的磁盘核对与 recovered 判据统一使用。
+          let restoredSet = new Set();
+          let skippedMap = new Map();
+          let failedMap = new Map();
+          let restoreDetail = null; // 保存 restoreFromCheckpoint 原始返回值供诊断
           try {
             if (!batchCheckpointId) {
               rollbackReason = 'no_checkpoint';
@@ -2189,16 +2212,16 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 const meta = modifiedMeta.get(rel);
                 if (meta?.writeHash) expectedCurrentHashes[rel] = meta.writeHash;
               }
-              const rr = await restoreFromCheckpoint({
+              restoreDetail = await restoreFromCheckpoint({
                 sessionDir: fileSnapshot.sessionDir,
                 workspaceRoot: config.workspace.root,
                 checkpointId: batchCheckpointId,
                 filePaths: orderedRel,
                 expectedCurrentHashes,
               });
-              const restoredSet = new Set((rr.restored || []).map((s) => typeof s === 'string' ? s : s.path));
-              const skippedMap = new Map((rr.skipped || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
-              const failedMap = new Map((rr.failed || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
+              restoredSet = new Set((restoreDetail.restored || []).map((s) => typeof s === 'string' ? s : s.path));
+              skippedMap = new Map((restoreDetail.skipped || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
+              failedMap = new Map((restoreDetail.failed || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
               for (const f of perFile) {
                 if (f.status !== 'pending') continue;
                 const rel = f.relPath;
@@ -2208,29 +2231,61 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 else { f.status = 'unknown'; f.reason = 'no_restore_record'; }
                 emit('batch.rollback_file', { taskId: task.id, step, file: f.path, relPath: rel, status: f.status });
               }
-              const notAttemptedSet = new Set(notAttemptedPaths);
-              for (const p of allNonWrittenPaths) {
-                const st = notAttemptedSet.has(p) ? 'not_attempted' : 'not_modified';
-                perFile.push({ path: p, status: st, reason: notAttemptedSet.has(p) ? 'stopped_after_failure' : 'write_failed_no_change' });
-                emit('batch.rollback_file', { taskId: task.id, step, file: p, status: st });
-              }
               // 【R2 P08】回滚改变了文件内容 → 失效代码智能缓存
               if (restoredSet.size > 0 && config.workspace?.root) {
                 try { invalidateCodeIntelCache(config.workspace); } catch { /* 不影响回滚 */ }
               }
-              // 【R3 P03】recovered=true 仅当"全部实际修改文件"都确认 restored，且无 unknown/conflict/failed。
-              // 空集合（无写入）不算回滚成功，由 rollbackReason 区分。
-              const allConfirmed = orderedRel.length > 0 && orderedRel.every((rel) => restoredSet.has(rel));
-              recovered = allConfirmed && skippedMap.size === 0 && failedMap.size === 0;
-              toolStats.rollbackSuccess += restoredSet.size;
-              if (!recovered) {
-                toolStats.unrestoredChanges += perFile.filter((f) => ['unknown', 'conflict', 'failed'].includes(f.status)).length;
-                emit('batch.rollback_incomplete', {
-                  taskId: task.id, step, checkpointId: batchCheckpointId,
-                  skipped: rr.skipped || [], failed: rr.failed || [],
-                  message: 'batch 部分失败后仍有文件未能确认恢复到 batch 前状态，恢复数据已保留，请人工核验。',
-                });
+            }
+
+            // ── 以下核对/判定为所有分支共用（含 no_checkpoint / 全部写入失败）──
+            // 【R4 P03】写入失败/未尝试的文件，无条件核对真实磁盘状态：
+            // 写入异常可能已部分改变文件（A03），外部进程也可能改动。必须用 checkpoint
+            // 原始 hash 与磁盘当前 hash 核对，只有证据证明未变才可标 not_modified/not_attempted。
+            const notAttemptedSet = new Set(notAttemptedPaths);
+            for (const p of allNonWrittenPaths) {
+              let rel;
+              try { rel = config.workspace.relative(config.workspace.resolve(p)); }
+              catch (e) {
+                perFile.push({ path: p, status: 'unknown', reason: 'path_denied', error: e.message });
+                markRecoveryRequired(fileSnapshot.sessionDir, p, 'path_denied_on_failed_file');
+                emit('batch.rollback_file', { taskId: task.id, step, file: p, status: 'unknown', reason: 'path_denied' });
+                continue;
               }
+              const verify = verifyFileAgainstCheckpoint({
+                sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root,
+                checkpointId: batchCheckpointId, relPath: rel,
+              });
+              const wasAttempted = !notAttemptedSet.has(p);
+              let st, reason;
+              if (verify.state === 'unchanged') {
+                st = wasAttempted ? 'not_modified' : 'not_attempted';
+                reason = wasAttempted ? 'write_failed_verified_unchanged' : 'stopped_after_failure_verified_unchanged';
+              } else if (verify.state === 'modified') {
+                st = 'unknown';
+                reason = wasAttempted ? 'write_failed_disk_changed' : 'not_attempted_disk_changed';
+                markRecoveryRequired(fileSnapshot.sessionDir, rel, reason);
+              } else {
+                st = 'unknown';
+                reason = `verify_${verify.state}`;
+                markRecoveryRequired(fileSnapshot.sessionDir, rel, reason);
+              }
+              perFile.push({ path: p, relPath: rel, status: st, reason, currentHash: verify.currentHash, originalHash: verify.originalHash });
+              emit('batch.rollback_file', { taskId: task.id, step, file: p, relPath: rel, status: st, reason });
+            }
+            // 【R4 P01】recovered 判据：全部实际写入文件均确认 restored，且无 unknown/conflict/failed/pending。
+            // 路径解析失败的文件进 perFile=unknown，会被 noBadState 捕获 → recovered=false。
+            const affectedFiles = perFile.filter((f) => !['not_attempted', 'not_modified'].includes(f.status));
+            const allAffectedRestored = affectedFiles.length > 0 && affectedFiles.every((f) => f.status === 'restored');
+            const noBadState = !perFile.some((f) => ['unknown', 'conflict', 'failed', 'pending'].includes(f.status));
+            recovered = allAffectedRestored && noBadState && skippedMap.size === 0 && failedMap.size === 0;
+            toolStats.rollbackSuccess += restoredSet.size;
+            if (!recovered) {
+              toolStats.unrestoredChanges += perFile.filter((f) => ['unknown', 'conflict', 'failed'].includes(f.status)).length;
+              emit('batch.rollback_incomplete', {
+                taskId: task.id, step, checkpointId: batchCheckpointId,
+                skipped: (restoreDetail?.skipped || []), failed: (restoreDetail?.failed || []),
+                message: 'batch 部分失败后仍有文件未能确认恢复到 batch 前状态，恢复数据已保留，请人工核验。',
+              });
             }
           } catch (e) {
             rollbackReason = 'rollback_exception';
@@ -2246,6 +2301,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           const netChanges = recovered ? [] : perFile
             .filter((f) => ['unknown', 'conflict', 'failed', 'pending'].includes(f.status))
             .map((f) => f.path);
+          // 【R4 P01】taskPriorStatePreserved 不再固定 true：
+          // 只有当本次写入已全部恢复（recovered=true）或根本没有写入（无需恢复）时，
+          // 才能断言"任务此前状态完整保留、仍可从 B 撤销到 A"。
+          // 一旦有 conflict/unknown/failed（当前文件可能含未恢复变化或外部修改），
+          // 必须如实报告 false，禁止无条件宣称任务此前状态得到保留。
+          const noUnresolved = !perFile.some((f) => ['unknown', 'conflict', 'failed', 'pending'].includes(f.status));
+          const taskPriorStatePreserved = (recovered || rollbackReason === 'no_write_to_restore') && noUnresolved;
           finalOperationState = {
             type: 'batch_rollback',
             attemptedWrite: actuallyWritten,        // 事实1：本次确实发生过写入
@@ -2256,8 +2318,11 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
             perFile,
             failedDetails: result.__artifact.failed || [],
             notAttempted: notAttemptedPaths,
-            // 事实3：相对任务初始状态 —— A→B 的成果保留（byDesign），任务仍可从 B 撤销到 A
-            taskPriorStatePreserved: true,
+            // 事实3：任务此前状态是否完整保留（有事实依据才为 true）
+            taskPriorStatePreserved,
+            taskPriorStateNote: taskPriorStatePreserved
+              ? '本次写入已恢复到 batch 前状态或无需恢复，任务此前修改仍可撤销到任务初始状态。'
+              : `存在未恢复/冲突/未知状态，无法确认任务此前状态完整保留，请人工核验（reason=${rollbackReason || 'unresolved'}）。`,
           };
           emit('batch.partial_rollback', {
             taskId: task.id, step, checkpointId: batchCheckpointId,

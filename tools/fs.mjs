@@ -406,9 +406,24 @@ export function writeFile(args, ctx) {
   const contentChanged = !existed
     || (bigFile ? before !== after : prev !== content);
   const rel = ctx.workspace.relative(target);
+  // 【R4 P02】写后立即回读，记录本次实际写出内容的完整 SHA-256。
+  // 该摘要作为"操作归属"依据：写后记录 afterHash 用它，恢复冲突检测用它，
+  // 绝不把事后磁盘上的未知来源内容（外部修改 D）误记为本任务成果 B。
+  let writeHash = null;
+  let readBackHash = null;
+  let writeVerified = false;
+  try {
+    writeHash = sha256Full(Buffer.from(content, 'utf8'));
+    readBackHash = sha256Full(fs.readFileSync(target));
+    writeVerified = readBackHash === writeHash;
+  } catch { /* 回读失败：writeVerified 保持 false，交由上层判 recovery_required */ }
   return {
     content: `已写入 ${rel}\n状态：${existed ? '覆盖' : '新建'}  ${before}B → ${after}B`,
-    __artifact: { path: rel, existed, bytesBefore: before, bytesAfter: after, contentChanged, resultCode: contentChanged ? 'ok' : 'no_change' },
+    __artifact: {
+      path: rel, existed, bytesBefore: before, bytesAfter: after,
+      contentChanged, resultCode: contentChanged ? 'ok' : 'no_change',
+      writeHash, readBackHash, writeVerified,
+    },
   };
 }
 
@@ -517,6 +532,13 @@ export function editFile(args, ctx) {
   ]);
   fs.writeFileSync(target, outBuf);
   const afterBytes = outBuf.length;
+  // 【R4 P02】写后立即回读，记录本次实际写出内容的完整 SHA-256（操作归属依据）。
+  let writeHash = null, readBackHash = null, writeVerified = false;
+  try {
+    writeHash = sha256Full(outBuf);
+    readBackHash = sha256Full(fs.readFileSync(target));
+    writeVerified = readBackHash === writeHash;
+  } catch { /* 回读失败 → 上层判 recovery_required */ }
 
   // 汇总结果
   const summary = editList.length > 1
@@ -532,6 +554,7 @@ export function editFile(args, ctx) {
       replacedCount: totalReplaced,
       resultCode: totalReplaced > 1 ? 'multi' : 'ok',
       matchCount: totalReplaced,
+      writeHash, readBackHash, writeVerified,
       edits: editList.length > 1 ? editResults : undefined,
     },
   };
@@ -658,15 +681,24 @@ export function batchEdit(args, ctx) {
         hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
         Buffer.from(plan.next, 'utf8'),
       ]);
-      // 【R3 P05 F01】测试专用写入故障注入点：仅在命中相对路径时于真实写入调用边界抛 EIO。
-      // 生产路径从不传该字段，零影响。异常发生在写入前，该文件保持原状。
-      if (ctx.__testWriteFailure && ctx.__testWriteFailure.path === r.path) {
-        const err = new Error(`injected ${ctx.__testWriteFailure.code || 'EIO'} on write: ${r.path}`);
-        err.code = ctx.__testWriteFailure.code || 'EIO';
-        err.__injectedWriteFailure = true;
+      // 【R3 P05 F01 / R4 A03】测试专用写入故障注入点（生产路径从不传该字段，零影响）：
+      //   - 默认：在真实写入调用边界抛 EIO，文件保持原状（写入调用之前失败）。
+      //   - afterWriteModify：真实写入完成后把文件改成指定内容，再抛异常，
+      //     模拟"写入过程中失败但磁盘已部分改变"，验证上层不得标 not_modified。
+      const inj = ctx.__testWriteFailure;
+      if (inj && inj.path === r.path && !inj.afterWriteModify) {
+        const err = new Error(`injected ${inj.code || 'EIO'} on write: ${r.path}`);
+        err.code = inj.code || 'EIO'; err.__injectedWriteFailure = true;
         throw err;
       }
       fs.writeFileSync(target, outBuf);
+      if (inj && inj.path === r.path && inj.afterWriteModify) {
+        // 真实写入已发生，注入磁盘后续变化，再抛异常（故障发生在写入完成边界）
+        fs.writeFileSync(target, String(inj.afterWriteModify.content ?? ''), 'utf8');
+        const err = new Error(`injected ${inj.code || 'EIO'} after write: ${r.path}`);
+        err.code = inj.code || 'EIO'; err.__injectedWriteFailure = true;
+        throw err;
+      }
       // 【R3 P04】写后立即回读，记录本次写出内容摘要（恢复冲突检测依据）。
       // 若回读失败或与期望不符，如实标记 writeVerified=false，绝不假定写出即成功。
       const writeHash = sha256Full(outBuf);

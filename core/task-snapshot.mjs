@@ -188,7 +188,29 @@ export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
   if (!manifest) return { recorded: false, reason: 'manifest_missing' };
 
   const abs = path.resolve(workspaceRoot, relPath);
-  if (!fs.existsSync(abs)) return { recorded: false, reason: 'file_not_exist' };
+  if (!fs.existsSync(abs)) {
+    // 【R4 P03】新建文件："原始不存在"必须在写入前持久化记录，
+    // 否则进程在创建完成、写后记录之前异常退出时，无法知道该文件原本不存在，
+    // 也就无法安全撤销（撤销新建文件 = 移入回收站）。
+    // 最小记录：type=create + originalHash=null + createIntent=true + 时间戳。
+    if (!manifest.files[relPath] || !manifest.files[relPath].createIntent) {
+      manifest.files[relPath] = {
+        relPath, type: 'create', createIntent: true,
+        originalHash: null, originalSize: 0,
+        hasBOM: false, eol: 'LF',
+        beforeSnapshotAt: new Date().toISOString(),
+        afterHash: null, afterSize: 0,
+        lastModifiedAt: new Date().toISOString(),
+        deleted: false, trashOperationId: null,
+      };
+      try {
+        atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+      } catch (e) {
+        return { recorded: false, reason: 'create_intent_write_failed', error: `创建意图持久化失败：${e.message}` };
+      }
+    }
+    return { recorded: false, reason: 'file_not_exist', createIntentPersisted: true };
+  }
 
   // 已有记录 → 不覆盖（保留第一次快照）
   if (manifest.files[relPath] && manifest.files[relPath].originalHash) {
@@ -552,6 +574,39 @@ export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, l
 }
 
 /**
+ * 【R4 P03】核对文件当前内容是否仍等于 checkpoint 记录的原始状态（B）。
+ * 【做什么】读取 checkpoint 中该文件写入前的完整 SHA-256，与磁盘当前内容比对。
+ * 【为什么】batch 写入失败的文件不能无条件标 not_modified——写入可能已部分发生。
+ *   只有磁盘当前 hash == checkpoint 原始 hash，才能证明"文件未被本次写入改变"。
+ *   读不到磁盘或读不到 checkpoint 记录 → 状态未知，不得标 not_modified。
+ * @param {object} params
+ * @returns {{unchanged:boolean, state:string, currentHash?:string, originalHash?:string, error?:string}}
+ *   state: unchanged / modified / unknown / no_checkpoint / not_in_checkpoint
+ */
+export function verifyFileAgainstCheckpoint({ sessionDir, workspaceRoot, checkpointId, relPath }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { unchanged: false, state: 'unknown', error: 'manifest_missing' };
+  const cp = (manifest.checkpoints || []).find((c) => c.id === checkpointId);
+  if (!cp) return { unchanged: false, state: 'no_checkpoint' };
+  const entry = cp.files[relPath];
+  if (!entry || !entry.hash) return { unchanged: false, state: 'not_in_checkpoint' };
+
+  const abs = path.resolve(workspaceRoot, relPath);
+  if (!fs.existsSync(abs)) {
+    // checkpoint 记录的是存在的文件，但现在消失 → 状态已变（非未修改）
+    return { unchanged: false, state: 'modified', currentHash: null, originalHash: entry.hash };
+  }
+  let currentHash;
+  try { currentHash = sha256Buffer(fs.readFileSync(abs)); }
+  catch (e) { return { unchanged: false, state: 'unknown', currentHash: null, originalHash: entry.hash, error: e.message }; }
+  return {
+    unchanged: currentHash === entry.hash,
+    state: currentHash === entry.hash ? 'unchanged' : 'modified',
+    currentHash, originalHash: entry.hash,
+  };
+}
+
+/**
  * 从检查点恢复文件（批量编辑部分失败时的回滚）。
  * 【做什么】把指定文件恢复为检查点时刻的内容。
  * @param {object} params
@@ -684,6 +739,20 @@ export async function revertFile({ sessionDir, workspaceRoot, relPath, dataDir }
   // 幂等：已标记为已撤销
   if (rec.reverted) {
     return { ok: true, status: 'already_reverted', message: `文件 ${relPath} 已撤销过，无需重复操作` };
+  }
+
+  // 【R4 P02/P03】恢复状态不完整的文件必须拒绝不安全撤销：
+  // recovery-required.json 标记说明该文件写入后未能可靠记录 afterHash 或归属无法确认，
+  // 此时 manifest.afterHash 不可信，自动覆盖可能破坏用户后续修改。
+  // GUI/CLI 的撤销入口都走本函数，统一在此 Fail-Closed。
+  const rr = getRecoveryRequired(sessionDir);
+  if (rr.incomplete && rr.files && rr.files[relPath]) {
+    const marker = rr.files[relPath];
+    return {
+      ok: false, status: 'recovery_required', conflict: true,
+      reason: marker.reason,
+      message: `文件 ${relPath} 的恢复点状态不完整（${marker.reason || '未知'}），无法安全撤销，请人工核验磁盘真实内容。`,
+    };
   }
 
   // ── 删除恢复 ──
