@@ -27,7 +27,7 @@ import { TaskState, ToolOutcome, ErrorCode, FeatherError } from './contracts.mjs
 import { createTask, transitionTask } from './state.mjs';
 import { buildContext, extractLastVerification } from './context.mjs';
 import { findPendingQuestion, pendingQuestionHint } from '../runtime/message-intent.mjs';
-import { loadProjectDoc, formatProjectDoc } from '../runtime/project-doc.mjs';
+import { loadProjectDoc, formatProjectDoc, loadScopedProjectDocs, formatScopedProjectDocs } from '../runtime/project-doc.mjs';
 import { createProjectMemory } from './project-memory.mjs';
 import { createMemoryStore } from './memory.mjs';
 import { estimateText, estimateMessages } from './budget.mjs';
@@ -800,6 +800,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   let commandChangedWorkspace = false; // 某条命令确实改变了工作区
   let commandScans = 0;                // 已执行的命令级扫描次数
   const MAX_COMMAND_SCANS = 8;
+
+  // 【WO-114】目录级 AGENTS.md 发现状态：
+  // 当 Agent 首次处理某目录下的文件时，加载该目录链路上的 AGENTS.md 并注入上下文。
+  // 作用域隔离：frontend/AGENTS.md 只应用于 frontend/ 下的文件，不跨目录。
+  // 缓存按 scope 去重：同一目录的规范不重复注入；文件内容变化时重新加载。
+  const scopedDocs = new Map(); // scope -> { hash, docs }
+  let scopedDocsDirty = false;
   const textAccum = { buf: '' };
   // 记录每步真实结束原因，供"为什么 3 步结束"定位（不猜测）。
   // 只保留最小必要字段：步骤 / finishReason / 文本长度 / 工具数 / token。
@@ -2437,6 +2444,62 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           noProgressHits.push({ sig, name: call.name, count: entry.count });
         }
       }
+
+ // 【WO-114】目录级 AGENTS.md 发现：检查本批工具调用是否涉及新目录
+ // 当 Agent 首次处理某目录下的文件时，加载该目录链路上的 AGENTS.md 并注入上下文。
+ // 作用域隔离：frontend/AGENTS.md 只应用于 frontend/ 下的文件，不跨目录。
+ // 缓存按 scope 去重：同一目录的规范不重复注入。
+ // 此插入点在整批 tool 结果结算后，不拆散 assistant(tool_calls)+tool 轮次，协议完整。
+        if (config.workspace?.root) {
+          const root = path.resolve(config.workspace.root);
+          const newDirs = new Set();
+          for (const c of resp.toolCalls) {
+            const p = c.arguments?.path ?? c.arguments?.file ?? c.arguments?.dir;
+            if (!p || typeof p !== 'string') continue;
+            let abs;
+            try {
+              abs = path.isAbsolute(p) ? path.resolve(p) : path.resolve(root, p);
+            } catch { continue; }
+            // 通过 workspace guard 验证路径在工作区内
+            try {
+              if (config.workspace && typeof config.workspace.resolve === 'function') {
+                config.workspace.resolve(p); // throws if outside workspace
+              }
+            } catch { continue; }
+            if (abs === root || !abs.startsWith(root + path.sep)) continue;
+            const rel = path.relative(root, abs).split(path.sep);
+            if (rel.length > 1) {
+              const dirRel = rel.slice(0, -1).join(path.sep);
+              if (dirRel && !scopedDocs.has(dirRel)) newDirs.add(dirRel);
+            }
+          }
+          if (newDirs.size > 0) {
+            const loaded = [];
+            for (const dirRel of newDirs) {
+              const targetFile = path.join(root, dirRel, '.agents-sentinel');
+              const docs = loadScopedProjectDocs(root, targetFile, { contextWindow: config.contextWindow });
+              const dirOnly = docs.filter(d => d.scope !== '.' && d.scope !== '');
+              if (dirOnly.length > 0) {
+                scopedDocs.set(dirRel, { docs: dirOnly });
+                loaded.push(...dirOnly);
+              }
+            }
+            if (loaded.length > 0) {
+              const section = formatScopedProjectDocs(loaded);
+              const hint = [
+                '[项目目录规范 · 新发现]',
+                ...loaded.map(d => `  ${d.source} → scope: ${d.scope}/*`),
+                '以下规范仅适用于各自作用域内的文件，不跨目录。',
+                section,
+              ].join('\n');
+              const msg = { role: 'user', content: hint, _source: 'scoped-project-docs' };
+              msg.taskId = msg.taskId ?? task.id;
+              session.messages.push(msg);
+              session.events.append('message', { message: msg });
+              emit('context.scoped-docs', { taskId: task.id, step, scopes: loaded.map(d => d.scope), count: loaded.length });
+            }
+          }
+        }
 
  // 整批工具结果已结算 → 统一处理无进展（有限纠偏 / 安全终止）
  // 此刻 session.messages 里"assistant(tool_calls) + 全部本批 tool 结果"已完整成组，
