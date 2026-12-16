@@ -240,6 +240,123 @@ function sha256Short16(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
 
+/**
+ * 【R2 P04】统一确定性编辑计划生成器（editFile 与 batchEdit 共用的唯一替换核心）。
+ *
+ * 【做什么】原始内容 + edit 列表 → 匹配字符区间 → 锚点消歧 → 重叠检查 → 新内容。
+ * 【为什么存在】此前 editFile 用 String.replace（行内部分替换 + 把 $&/$1/$$ 当替换模式展开），
+ *   batchEdit 用整行 splice（部分匹配时丢失行前缀），两套算法行为不一致且都违反"字面替换"。
+ *   本函数用字符级 offset 区间统一二者，替换文本按字面写入，不做模式解释。
+ * 【如何实现】
+ *   - 用 String.indexOf 在原始文本上扫描每个 find 的**全部**出现（含同一行多次），生成 [start,end) 区间。
+ *   - line_range / context_before / context_after 作为锚点，按匹配所在行过滤。
+ *   - 三态：0 匹配 → not_found；>1 且未 all → ambiguous；selected = all ? 全部 : 第一个。
+ *   - 重叠检查：selected 区间按 start 排序，相邻 start<prev.end 判 overlap。
+ *   - 应用：从后往前 substring 拼接，replace 文本字面写入（$& 等不展开）。
+ * 【与谁关联】editFile、batchEdit 的阶段1（验证）与阶段3（执行）都调用本函数。
+ * 【不可破坏】BOM/EOL 在调用方保留（本函数只处理去 BOM 后的纯文本）；版本保护在调用方。
+ * @param {string} original 已去 BOM 的原始文本
+ * @param {Array} editList 归一化 edit 列表
+ * @param {string} eol 'CRLF' 或 'LF'
+ * @returns {{ok:boolean, next:string, totalReplaced:number, editResults:Array, reason?:string}}
+ */
+function buildEditPlan(original, editList, eol) {
+  // 每个匹配带字符区间与所在行号
+  const lineStarts = [0];
+  for (let i = 0; i < original.length; i++) {
+    if (original[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineOf = (pos) => {
+    // 二分查找 pos 所在行（1-based）
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= pos) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const lines = original.split(eol);
+
+  const editResults = [];
+  const selected = [];
+  let allValid = true;
+
+  for (let ei = 0; ei < editList.length; ei++) {
+    const edit = editList[ei];
+    if (!edit.find) {
+      editResults.push({ index: ei, resultCode: 'invalid', matchCount: 0, reason: 'find 为空' });
+      allValid = false;
+      continue;
+    }
+    // 扫描全部出现位置（含同一行多次）
+    const raw = [];
+    let from = 0;
+    while (true) {
+      const idx = original.indexOf(edit.find, from);
+      if (idx === -1) break;
+      raw.push({ start: idx, end: idx + edit.find.length, line: lineOf(idx) });
+      from = idx + 1; // 允许重叠起点，供后续消歧
+    }
+    // 锚点过滤
+    let candidates = raw;
+    if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
+      const lo = Math.max(1, Number(edit.line_range[0]));
+      const hi = Number(edit.line_range[1]);
+      candidates = candidates.filter((m) => m.line >= lo && m.line <= hi);
+    }
+    if (candidates.length > 1 && (edit.context_before || edit.context_after)) {
+      const filtered = candidates.filter((m) => {
+        if (edit.context_before) {
+          const s = Math.max(0, m.line - 4);
+          const above = lines.slice(s, m.line - 1).join(eol);
+          if (!above.includes(edit.context_before)) return false;
+        }
+        if (edit.context_after) {
+          const below = lines.slice(m.line, Math.min(lines.length, m.line + 3)).join(eol);
+          if (!below.includes(edit.context_after)) return false;
+        }
+        return true;
+      });
+      if (filtered.length > 0) candidates = filtered;
+    }
+    const mc = candidates.length;
+    if (mc === 0) {
+      editResults.push({ index: ei, resultCode: 'not_found', matchCount: 0 });
+      allValid = false;
+      continue;
+    }
+    if (mc > 1 && !edit.all) {
+      editResults.push({ index: ei, resultCode: 'ambiguous', matchCount: mc });
+      allValid = false;
+      continue;
+    }
+    editResults.push({ index: ei, resultCode: edit.all && mc > 1 ? 'replaced_all' : 'ok', matchCount: mc });
+    const targets = edit.all ? candidates : [candidates[0]];
+    for (const t of targets) {
+      selected.push({ start: t.start, end: t.end, replace: edit.replace, editIndex: ei, line: t.line });
+    }
+  }
+
+  if (!allValid) return { ok: false, next: original, totalReplaced: 0, editResults, reason: 'validation_failed' };
+
+  // 重叠检查（字符区间，精确判定）
+  selected.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 1; i < selected.length; i++) {
+    if (selected[i].start < selected[i - 1].end) {
+      editResults.push({ index: -1, resultCode: 'overlap', reason: `edit #${selected[i - 1].editIndex} 与 edit #${selected[i].editIndex} 区间重叠` });
+      return { ok: false, next: original, totalReplaced: 0, editResults, reason: 'overlap' };
+    }
+  }
+
+  // 应用：从后往前拼接，替换文本字面写入（不经 String.replace，避免 $&/$1/$$ 展开）
+  let next = original;
+  for (let i = selected.length - 1; i >= 0; i--) {
+    const s = selected[i];
+    next = next.substring(0, s.start) + s.replace + next.substring(s.end);
+  }
+  return { ok: true, next, totalReplaced: selected.length, editResults };
+}
+
 /** 写入（覆盖或新建） */
 export function writeFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
@@ -329,7 +446,6 @@ export function editFile(args, ctx) {
   const eol = original.includes('\r\n') ? '\r\n' : '\n';
   const rel = ctx.workspace.relative(target);
   const beforeBytes = buf.length;
-  const lines = original.split(eol);
 
   // ── 构建 edit 列表（统一单 edit 和多 edit 两条路径） ──
   let editList;
@@ -354,107 +470,22 @@ export function editFile(args, ctx) {
     }];
   }
 
-  // ── 辅助：在原始 lines 上查找一个 edit 的所有匹配 ──
-  function findMatches(edit, baseLines) {
-    const matches = [];
-    let searchStart = 0, searchEnd = baseLines.length;
-    if (edit.line_range) {
-      searchStart = Math.max(0, Number(edit.line_range[0]) - 1);
-      searchEnd = Math.min(baseLines.length, Number(edit.line_range[1]));
-    }
-    const findLines = edit.find.split(eol);
-    const findLen = findLines.length;
-    if (findLen === 1) {
-      for (let i = searchStart; i < searchEnd; i++) {
-        if (baseLines[i].includes(edit.find)) matches.push({ line: i + 1, startLine: i + 1, endLine: i + 1, partial: true });
-      }
-    } else {
-      for (let i = searchStart; i <= searchEnd - findLen; i++) {
-        let ok = true;
-        for (let j = 0; j < findLen; j++) {
-          if (baseLines[i + j] !== findLines[j]) { ok = false; break; }
-        }
-        if (ok) matches.push({ line: i + 1, startLine: i + 1, endLine: i + findLen });
-      }
-    }
-    // 锚点消歧
-    if (matches.length > 1 && (edit.context_before || edit.context_after)) {
-      const filtered = matches.filter((m) => {
-        if (edit.context_before) {
-          const s = Math.max(0, m.line - 4);
-          const above = baseLines.slice(s, m.line - 1).join(eol);
-          if (!above.includes(edit.context_before)) return false;
-        }
-        if (edit.context_after) {
-          const s = m.line;
-          const below = baseLines.slice(s, Math.min(baseLines.length, m.line + 3)).join(eol);
-          if (!below.includes(edit.context_after)) return false;
-        }
-        return true;
-      });
-      if (filtered.length > 0) return filtered;
-    }
-    return matches;
-  }
+  // ── 统一编辑计划（R2 P04：editFile / batchEdit 共用 buildEditPlan） ──
+  const plan = buildEditPlan(original, editList, eol);
+  const editResults = plan.editResults;
 
-  // ── 阶段 1：验证所有 edit ──
-  const editResults = [];
-  let allValid = true;
-  const allTargetSpans = []; // 用于重叠检查
-
-  for (let ei = 0; ei < editList.length; ei++) {
-    const edit = editList[ei];
-    if (!edit.find) {
-      editResults.push({ index: ei, resultCode: 'invalid', matchCount: 0, reason: 'find 为空' });
-      allValid = false;
-      continue;
-    }
-    const matches = findMatches(edit, lines);
-    const mc = matches.length;
-    if (mc === 0) {
-      editResults.push({ index: ei, resultCode: 'not_found', matchCount: 0 });
-      allValid = false;
-      continue;
-    }
-    if (mc > 1 && !edit.all) {
-      editResults.push({ index: ei, resultCode: 'ambiguous', matchCount: mc });
-      allValid = false;
-      continue;
-    }
-    editResults.push({ index: ei, resultCode: edit.all && mc > 1 ? 'replaced_all' : 'ok', matchCount: mc, targets: matches });
-    // 记录目标区间（1-based 行范围）用于重叠检查
-    const targets = edit.all ? matches : [matches[0]];
-    for (const t of targets) {
-      allTargetSpans.push({ editIndex: ei, startLine: t.startLine, endLine: t.endLine });
-    }
-  }
-
-  // ── 阶段 2：重叠检查 ──
-  // 按 startLine 排序，检查相邻区间是否重叠
-  allTargetSpans.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
-  for (let i = 1; i < allTargetSpans.length; i++) {
-    if (allTargetSpans[i].startLine <= allTargetSpans[i - 1].endLine) {
-      const prev = allTargetSpans[i - 1];
-      const cur = allTargetSpans[i];
-      editResults.push({ index: -1, resultCode: 'overlap', reason: `edit #${prev.editIndex} (L${prev.startLine}-${prev.endLine}) 与 edit #${cur.editIndex} (L${cur.startLine}-${cur.endLine}) 重叠` });
-      allValid = false;
-      break;
-    }
-  }
-
-  // 任一 edit 失败 → 不写入
-  if (!allValid) {
+  if (!plan.ok) {
     const failed = editResults.filter((r) => r.resultCode !== 'ok' && r.resultCode !== 'replaced_all');
     // 单 edit 时保持旧格式兼容性
     if (editList.length === 1) {
       const f = failed[0];
-      if (f.resultCode === 'not_found') {
+      if (f && f.resultCode === 'not_found') {
         return {
           content: `未找到匹配内容，文件未修改：${rel}\nresultCode=not_found（匹配 0 处）`,
           __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'not_found', matchCount: 0 },
         };
       }
-      if (f.resultCode === 'ambiguous') {
+      if (f && f.resultCode === 'ambiguous') {
         return {
           content: `匹配到 ${f.matchCount} 处，拒绝修改（默认仅允许唯一匹配）：${rel}\nresultCode=ambiguous\n提示：可添加 context_before/context_after 或 line_range 消歧，或设 all=true 替换全部。`,
           __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'ambiguous', matchCount: f.matchCount },
@@ -463,84 +494,12 @@ export function editFile(args, ctx) {
     }
     return {
       content: `多位置编辑失败（未写入任何修改）：${rel}\n` + failed.map((f) => `  edit #${f.index}: ${f.resultCode}${f.reason ? ' — ' + f.reason : ''}${f.matchCount !== undefined ? ` (匹配${f.matchCount}处)` : ''}`).join('\n'),
-      __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'rejected', edits: editResults },
+      __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: plan.reason === 'overlap' ? 'rejected' : 'rejected', edits: editResults },
     };
   }
 
-  // ── 阶段 3：执行替换 ──
-  // 【R1 P06】跨行感知替换：
-  // 当 find 或 replace 包含 eol 时，行级 split/join 会丢失 eol 边界语义
-  // （如 'remove this\n' → findLines=['remove this',''] → 多行匹配扩展到下一行
-  //  → replace='' → replaceLines=[''] → splice 插入空行 → 残留空行）。
-  // 修复：跨行 edit 直接在原始文本上做字符串替换（保留 eol 语义），
-  // 单行 edit 仍走行级逻辑（性能 + 锚点消歧）。
-  // totalReplaced 统一计数两种路径的替换次数。
-  let next = original;
-  let totalReplaced = 0;
-
-  // 分类：跨行 vs 单行
-  const crossLineEdits = [];
-  const singleLineEdits = [];
-  for (const edit of editList) {
-    if (edit.find.includes(eol) || edit.replace.includes(eol)) {
-      crossLineEdits.push(edit);
-    } else {
-      singleLineEdits.push(edit);
-    }
-  }
-
-  // 先处理跨行 edit（在原始文本上，从后往前按出现位置）
-  if (crossLineEdits.length > 0) {
-    const positioned = crossLineEdits.map((edit) => {
-      if (edit.all) {
-        const positions = [];
-        let idx = 0;
-        while ((idx = next.indexOf(edit.find, idx)) !== -1) {
-          positions.push(idx);
-          idx += edit.find.length;
-        }
-        return { edit, positions };
-      }
-      const idx = next.indexOf(edit.find);
-      return { edit, positions: idx >= 0 ? [idx] : [] };
-    });
-    positioned.sort((a, b) => b.positions[0] - a.positions[0]);
-    for (const { edit, positions } of positioned) {
-      if (edit.all) {
-        const count = positions.length;
-        next = next.split(edit.find).join(edit.replace);
-        totalReplaced += count;
-      } else if (positions.length > 0) {
-        next = next.substring(0, positions[0]) + edit.replace + next.substring(positions[0] + edit.find.length);
-        totalReplaced += 1;
-      }
-    }
-  }
-
-  // 再处理单行 edit（在已处理跨行的文本上，按行逻辑）
-  if (singleLineEdits.length > 0) {
-    const curLines = next.split(eol);
-    const allReplacements = [];
-    for (const edit of singleLineEdits) {
-      const matches = findMatches(edit, curLines);
-      if (matches.length === 0) continue;
-      const targets = edit.all ? matches : [matches[0]];
-      for (const t of targets) {
-        allReplacements.push({ startLine: t.startLine, endLine: t.endLine, replaceText: edit.replace, partial: t.partial, findText: edit.find });
-      }
-    }
-    allReplacements.sort((a, b) => b.startLine - a.startLine);
-    for (const r of allReplacements) {
-      if (r.partial) {
-        curLines[r.startLine - 1] = curLines[r.startLine - 1].replace(r.findText, r.replaceText);
-      } else {
-        const replaceLines = r.replaceText.split(eol);
-        curLines.splice(r.startLine - 1, r.endLine - r.startLine + 1, ...replaceLines);
-      }
-    }
-    totalReplaced += allReplacements.length;
-    next = curLines.join(eol);
-  }
+  const next = plan.next;
+  const totalReplaced = plan.totalReplaced;
   const outBuf = Buffer.concat([
     hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
     Buffer.from(next, 'utf8'),
@@ -591,7 +550,7 @@ export function batchEdit(args, ctx) {
   const results = [];
   let precheckFailed = false;
 
-  // ── 阶段 1：预检 ──
+  // ── 阶段 1：预检（R2 P04：复用统一 buildEditPlan，与 editFile 同一算法） ──
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     const rel = f.path;
@@ -619,57 +578,25 @@ export function batchEdit(args, ctx) {
       }
     }
 
-    // 验证所有 edit 的匹配
-    const original = buf.toString('utf8');
+    const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+    const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
     const eol = original.includes('\r\n') ? '\r\n' : '\n';
-    const lines = original.split(eol);
-    const edits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
-
-    let editOk = true;
-    const editDetails = [];
-    for (const edit of edits) {
-      if (!edit.find) { editDetails.push({ resultCode: 'invalid' }); editOk = false; continue; }
-      const findLines = edit.find.split(eol);
-      const matches = [];
-      let sStart = 0, sEnd = lines.length;
-      if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
-        sStart = Math.max(0, Number(edit.line_range[0]) - 1);
-        sEnd = Math.min(lines.length, Number(edit.line_range[1]));
-      }
-      if (findLines.length === 1) {
-        for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) matches.push(li + 1);
-      } else {
-        for (let li = sStart; li <= sEnd - findLines.length; li++) {
-          let ok = true;
-          for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
-          if (ok) matches.push(li + 1);
-        }
-      }
-      // 锚点消歧
-      if (matches.length > 1 && (edit.context_before || edit.context_after)) {
-        const filtered = matches.filter((ln) => {
-          if (edit.context_before) {
-            const s = Math.max(0, ln - 4);
-            if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
-          }
-          if (edit.context_after) {
-            const s = ln;
-            if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
-          }
-          return true;
-        });
-        if (filtered.length > 0) matches.length = 0; filtered.forEach((v) => matches.push(v));
-      }
-      const mc = matches.length;
-      if (mc === 0) { editDetails.push({ resultCode: 'not_found', matchCount: 0 }); editOk = false; }
-      else if (mc > 1 && edit.all !== true) { editDetails.push({ resultCode: 'ambiguous', matchCount: mc }); editOk = false; }
-      else editDetails.push({ resultCode: 'ok', matchCount: mc });
-    }
-    if (!editOk) {
-      results.push({ path: rel, status: 'edit_failed', edits: editDetails });
+    const rawEdits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
+    const editList = rawEdits.map((e) => ({
+      find: String(e.find ?? ''),
+      replace: String(e.replace ?? ''),
+      all: e.all === true,
+      context_before: e.context_before,
+      context_after: e.context_after,
+      line_range: Array.isArray(e.line_range) && e.line_range.length === 2 ? e.line_range : null,
+    }));
+    const plan = buildEditPlan(original, editList, eol);
+    if (!plan.ok) {
+      results.push({ path: rel, status: 'edit_failed', edits: plan.editResults, reason: plan.reason });
       precheckFailed = true;
     } else {
-      results.push({ path: rel, status: 'ready', edits: editDetails });
+      // 预检保存归一化 editList 与 BOM/eol 信息，供执行阶段直接复用同一计划
+      results.push({ path: rel, status: 'ready', edits: plan.editResults, _editList: editList, _hasBOM: hasBOM, _eol: eol, _planNext: plan.next });
     }
   }
 
@@ -701,101 +628,16 @@ export function batchEdit(args, ctx) {
     const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
     const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
     const eol = original.includes('\r\n') ? '\r\n' : '\n';
-    const edits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
-
-    // 【R1 P06】跨行感知：find 或 replace 包含 eol 时，用直接字符串操作（与 edit_file 一致），
-    // 否则走行级 splice 逻辑。
-    const crossLineEdits = [];
-    const singleLineEdits = [];
-    for (const edit of edits) {
-      if (edit.find && edit.find.includes(eol)) crossLineEdits.push(edit);
-      else if (edit.replace && edit.replace.includes(eol) && !edit.find.includes(eol)) crossLineEdits.push(edit);
-      else singleLineEdits.push(edit);
-    }
-
-    let nextText = original;
-    let totalReplaced = 0;
-
-    // ── 跨行编辑：直接字符串替换（从后往前定位） ──
-    if (crossLineEdits.length > 0) {
-      const positions = [];
-      for (const edit of crossLineEdits) {
-        let idx = -1;
-        if (edit.all === true) {
-          // all=true：替换所有出现
-          let pos = 0;
-          while ((pos = nextText.indexOf(edit.find, pos)) !== -1) {
-            positions.push({ start: pos, end: pos + edit.find.length, replaceText: edit.replace });
-            pos += edit.find.length;
-          }
-        } else {
-          idx = nextText.indexOf(edit.find);
-          if (idx !== -1) positions.push({ start: idx, end: idx + edit.find.length, replaceText: edit.replace });
-        }
-      }
-      positions.sort((a, b) => b.start - a.start);
-      for (const p of positions) {
-        nextText = nextText.slice(0, p.start) + p.replaceText + nextText.slice(p.end);
-        totalReplaced++;
-      }
-    }
-
-    // ── 单行编辑：行级 splice ──
-    if (singleLineEdits.length > 0) {
-      const lines = nextText.split(eol);
-      const replacements = [];
-      for (const edit of singleLineEdits) {
-        const findLines = edit.find.split(eol);
-        let sStart = 0, sEnd = lines.length;
-        if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
-          sStart = Math.max(0, Number(edit.line_range[0]) - 1);
-          sEnd = Math.min(lines.length, Number(edit.line_range[1]));
-        }
-        const foundLines = [];
-        if (findLines.length === 1) {
-          for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) foundLines.push(li + 1);
-        } else {
-          for (let li = sStart; li <= sEnd - findLines.length; li++) {
-            let ok = true;
-            for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
-            if (ok) foundLines.push(li + 1);
-          }
-        }
-        if (foundLines.length > 1 && (edit.context_before || edit.context_after)) {
-          const filtered = foundLines.filter((ln) => {
-            if (edit.context_before) {
-              const s = Math.max(0, ln - 4);
-              if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
-            }
-            if (edit.context_after) {
-              const s = ln;
-              if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
-            }
-            return true;
-          });
-          if (filtered.length > 0) foundLines.length = 0; filtered.forEach((v) => foundLines.push(v));
-        }
-        const targets = edit.all === true ? foundLines : foundLines.slice(0, 1);
-        for (const t of targets) {
-          replacements.push({ startLine: t, endLine: t + findLines.length - 1, replaceText: edit.replace });
-          totalReplaced++;
-        }
-      }
-      replacements.sort((a, b) => b.startLine - a.startLine);
-      for (const rp of replacements) {
-        const repLines = rp.replaceText.split(eol);
-        lines.splice(rp.startLine - 1, rp.endLine - rp.startLine + 1, ...repLines);
-      }
-      nextText = lines.join(eol);
-    }
-
-    if (totalReplaced === 0) {
-      failed.push({ path: r.path, status: 'no_edit_applied' });
+    // 【R2 P04】基于执行时刻的真实内容重新生成计划（不复用预检的 _planNext，
+    // 因为预检与执行之间文件可能被改；重新规划保证多位置编辑基于同一原始文件）。
+    const plan = buildEditPlan(original, r._editList, eol);
+    if (!plan.ok || plan.totalReplaced === 0) {
+      failed.push({ path: r.path, status: 'no_edit_applied', reason: plan.reason });
       continue;
     }
     const outBuf = Buffer.concat([
       hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
-      Buffer.from(nextText, 'utf8'),
+      Buffer.from(plan.next, 'utf8'),
     ]);
     fs.writeFileSync(target, outBuf);
     modified.push({ path: r.path, bytesBefore: buf.length, bytesAfter: outBuf.length });
