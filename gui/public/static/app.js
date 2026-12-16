@@ -91,7 +91,7 @@ const I18N = {
     kindCancel: '取消',
     kindPause: '暂停',
     tabChat: '对话', openFile: '打开文件', docError: '无法读取文件', docLoading: '加载中…', docReload: '重新加载', docClose: '关闭', closePreview: '收起预览栏',
-    attach: '附件（即将推出）',
+    attach: '添加附件（文件/图片）',
  // ── 设置中心──
     settings: '设置',
     sc: { general: '常规', model: '模型', personal: '个性化', agent: 'Agent 工作', memory: '记忆', security: '安全', data: '数据', about: '关于' },
@@ -218,7 +218,7 @@ const I18N = {
     kindCancel: 'Cancel',
     kindPause: 'Pause',
     tabChat: 'Chat', openFile: 'Open File', docError: 'Cannot read file', docLoading: 'Loading…', docReload: 'Reload', docClose: 'Close', closePreview: 'Collapse preview',
-    attach: 'Attach (coming soon)',
+    attach: 'Attach file / image',
  // ── Settings Center ──
     settings: 'Settings',
     sc: { general: 'General', model: 'Models', personal: 'Personal', agent: 'Agent', memory: 'Memory', security: 'Security', data: 'Data', about: 'About' },
