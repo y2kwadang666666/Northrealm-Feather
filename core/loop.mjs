@@ -38,6 +38,8 @@ import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
 // 【NRF-WO-078 P01】usage 状态常量：严格区分 pending/failed/unavailable/measured，
 // 不再把"请求未发出"的零值伪标为 measured。见 core/usage.mjs 契约。
 import { emptyUsage, UsageStatus } from './usage.mjs';
+// 【NRF-WO-113】任务级文件快照与变更追踪（安全撤销能力）
+import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot } from './task-snapshot.mjs';
 
 /** 内部消息 → OpenAI 协议格式 */
 function toApiMessage(m) {
@@ -732,6 +734,20 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       wsSnapshotStart = snapshotWorkspace(config.workspace?.root ?? config.workspace);
     }
     return wsSnapshotStart;
+  };
+  // 【NRF-WO-113】任务级文件快照：按需初始化（第一个副作用工具执行前）
+  let fileSnapshot = null;
+  const ensureFileSnapshot = () => {
+    if (!fileSnapshot && config.dataDir && config.workspace?.root) {
+      try {
+        fileSnapshot = createTaskSnapshot({
+          dataDir: config.dataDir,
+          sessionId: session.id,
+          workspaceRoot: config.workspace.root,
+        });
+      } catch { /* 快照初始化失败不阻断任务 */ }
+    }
+    return fileSnapshot;
   };
   // 命令级归因状态：整任务快照无法把变化归给某条命令，命令前后各取一次才能归因。
   let sawArtifactChange = false;       // 写入工具已报告 contentChanged（更强的证据，出现后不再扫描）
@@ -1691,6 +1707,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
       transitionTask(task, TaskState.COMPLETED, { events: session.events, reason: "completed" });
       task.result = textAccum.buf || String(resp.content ?? '');
       attachMetrics();
+      // 【NRF-WO-113】关闭文件快照（任务正常完成）
+      if (fileSnapshot) { try { closeTaskSnapshot(fileSnapshot.sessionDir); } catch { /* 不影响 */ } }
       emit("task.completed", { taskId: task.id, result: resp.content });
       emit("task.metrics", { taskId: task.id, ...task.metrics });
       recordTaskMemoryEnd(task, "completed", { session, config });
@@ -1769,7 +1787,21 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         // 只有可能产生副作用的工具才需要"执行前基准快照"。
         // 只读工具（read_file / list_directory / search_files / read_tool_output / read_attachment）
         // 不可能改变工作区，为它们扫描整个源码目录纯属浪费 I/O。
-        if (!READ_ONLY_TOOLS.has(call.name)) ensureWorkspaceSnapshot();
+        if (!READ_ONLY_TOOLS.has(call.name)) {
+          ensureWorkspaceSnapshot();
+          // 【NRF-WO-113】文件快照：写/编辑/删除工具执行前保存原始内容
+          const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'batch_edit', 'delete_file']);
+          if (WRITE_TOOLS.has(call.name) && config.dataDir && config.workspace?.root) {
+            ensureFileSnapshot();
+            const args = call.arguments || {};
+            if (args.path && typeof args.path === 'string') {
+              try {
+                const rel = config.workspace.relative(config.workspace.resolve(args.path));
+                await recordFileBefore({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+              } catch { /* 快照记录失败不阻断工具执行 */ }
+            }
+          }
+        }
 
         // 终端命令的产物归因：任务级快照只能说明"工作区变过"，不能说明是这条命令改的。
         // 对命令单独取前后快照，只有该命令确实改变了工作区，才算它产出了工程产物。
@@ -1826,6 +1858,34 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           });
         }
         if (result.__artifact?.contentChanged === true) sawArtifactChange = true;
+
+        // 【NRF-WO-113】记录文件修改后状态（写/编辑工具成功后）
+        if (result.__artifact?.contentChanged === true && fileSnapshot && config.workspace?.root) {
+          const args = call.arguments || {};
+          const filePath = args.path || result.__artifact.path;
+          if (filePath && typeof filePath === 'string') {
+            try {
+              const rel = filePath.startsWith(config.workspace.root)
+                ? path.relative(config.workspace.root, filePath)
+                : (config.workspace.relative ? config.workspace.relative(config.workspace.resolve(filePath)) : filePath);
+              if (result.__artifact.deleted) {
+                // 删除：记录 trashOperationId（从 delete_file 的 __artifact 中获取）
+                await recordFileDelete({
+                  sessionDir: fileSnapshot.sessionDir,
+                  workspaceRoot: config.workspace.root,
+                  relPath: rel,
+                  trashOperationId: result.__artifact.trashOperationId || null,
+                });
+              } else if (result.__artifact.existed === false) {
+                // 新建文件
+                await recordFileCreate({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+              } else {
+                // 修改现有文件
+                await recordFileAfter({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+              }
+            } catch { /* 快照记录失败不阻断 */ }
+          }
+        }
 
         if (result.outcome === ToolOutcome.FAILED) toolStats.failures += 1;
         if (result.outcome === ToolOutcome.OUTCOME_UNKNOWN) toolStats.unknown += 1;

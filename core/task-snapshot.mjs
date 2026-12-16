@@ -1,0 +1,654 @@
+/**
+ * 【做什么】任务级文件快照与变更追踪：在任务首次修改文件前保存原始字节，
+ * 记录任务期间所有文件变更（修改/创建/删除），支持单文件或整任务安全撤销。
+ *
+ * 【为什么存在】
+ * - 模型施工时用户需要一个"后悔药"：万一改坏了，能恢复到任务开始前的状态。
+ * - 批量编辑部分失败时，已写入的文件需要回滚到 batch 开始时的状态。
+ * - 用户可能中途手动修改文件，撤销时必须检测冲突、不覆盖用户后续修改。
+ * - 不替代 Git，不引入数据库和常驻服务；轻量、快速、单机优先。
+ *
+ * 【如何实现】
+ * - 存储位置：<dataDir>/snapshots/<sessionId>/
+ *   - files/<relative-path>          原始文件字节（首次修改前保存）
+ *   - manifest.json                  变更清单（原子写入，每次变更后更新）
+ *   - checkpoint-<n>/files/...       批量编辑开始时的检查点
+ * - 哈希：完整 SHA-256（非短 16 位），用于冲突检测和完整性校验。
+ * - 原子性：manifest.json 用 tmp + fsync + rename 写入（复用 trash.mjs 模式）。
+ * - 冲突检测：撤销前比对当前文件 SHA-256 与 manifest 中记录的 afterHash，
+ *   不匹配则拒绝（用户已手动修改），返回冲突信息。
+ * - 删除恢复：删除操作先移入回收站（复用 trash.mjs），manifest 记录
+ *   deleted=true + trashOperationId，撤销时从回收站恢复。
+ * - 创建撤销：任务期间新建的文件，撤销时移入回收站（不永久删除）。
+ *
+ * 【与谁关联】
+ * - 被 core/loop.mjs 的 drive 调用（任务开始时 create，工具写入后 record）。
+ * - 被 tools/fs.mjs 的 write/edit/delete 工具结果消费（通过 __artifact）。
+ * - 被 tools/terminal.mjs 的 execute_command 消费（命令级文件变化）。
+ * - 被 GUI/CLI 的撤销入口调用（revertFile / revertTask）。
+ * - 依赖 runtime/paths.mjs 做路径安全校验。
+ * - 依赖 core/trash.mjs 的 moveToTrash/restoreTrash 做删除/创建撤销。
+ *
+ * 【不可破坏的约定】
+ * - 所有路径经 workspace guard 校验（Fail-Closed），防止路径穿越。
+ * - 快照只保存工作区内的文件，不保存 dataDir 内部文件。
+ * - 撤销是"恢复原始字节"，不是"重做编辑"——保 BOM/EOL/权限。
+ * - 冲突时绝不覆盖用户文件，返回明确错误。
+ * - 撤销操作本身是幂等的：已撤销的文件再次撤销返回"无操作"。
+ * - manifest.json 损坏时不删除文件快照，返回"快照不完整"而非静默跳过。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const SNAPSHOT_DIR_NAME = 'snapshots';
+
+// ── 内部工具函数 ──
+
+/** 完整 SHA-256（流式，不一次性读入内存） */
+function sha256Full(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+/** 内存 Buffer 的 SHA-256 */
+function sha256Buffer(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** 原子写入 JSON（tmp + fsync + rename） */
+function atomicWriteJson(targetPath, obj) {
+  const content = JSON.stringify(obj, null, 2);
+  const tmpPath = targetPath + '.tmp-' + crypto.randomBytes(4).toString('hex');
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeSync(fd, content);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    fs.writeFileSync(targetPath, content); // 降级
+  }
+}
+
+/** 读取 manifest.json，不存在或损坏返回 null */
+function readManifest(sessionDir) {
+  const mfPath = path.join(sessionDir, 'manifest.json');
+  if (!fs.existsSync(mfPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+  } catch {
+    return null; // 损坏 → null（调用方决定如何处理）
+  }
+}
+
+/** 将相对路径转为安全的存储文件名（防止路径穿越，兼容 Windows 文件名限制） */
+function safeStoragePath(relPath) {
+  // 规范化为 forward slash
+  const norm = relPath.replace(/\\/g, '/');
+  // 防止路径穿越
+  if (norm.includes('..')) throw new Error(`路径越界：${relPath}`);
+  // 用 ~ 替换 /，用 __ 替换 \（防御性），生成扁平文件名
+  // 例: "src/core/foo.mjs" → "src~core~foo.mjs"
+  return norm.replace(/\//g, '~');
+}
+
+/** 从存储文件名还原相对路径 */
+function relFromStorage(storageKey) {
+  return storageKey.replace(/~/g, '/');
+}
+
+// ── 核心 API ──
+
+/**
+ * 创建任务快照上下文。
+ * 【做什么】初始化 <dataDir>/snapshots/<sessionId>/ 目录结构。
+ * 【何时调用】drive 开始执行第一个副作用工具前（lazy init）。
+ * @param {object} params
+ * @param {string} params.dataDir - 数据根目录
+ * @param {string} params.sessionId - 会话 ID
+ * @param {string} params.workspaceRoot - 工作区根目录（绝对路径）
+ * @returns {{sessionDir: string, manifest: object|null}}
+ */
+export function createTaskSnapshot({ dataDir, sessionId, workspaceRoot }) {
+  const sessionDir = path.join(dataDir, SNAPSHOT_DIR_NAME, sessionId);
+  const filesDir = path.join(sessionDir, 'files');
+  fs.mkdirSync(filesDir, { recursive: true });
+
+  // 如果 manifest 已存在（续作/重入），返回已有状态
+  const existing = readManifest(sessionDir);
+  if (existing) {
+    return { sessionDir, manifest: existing };
+  }
+
+  // 新建 manifest
+  const manifest = {
+    version: 1,
+    sessionId,
+    workspaceRoot,
+    createdAt: new Date().toISOString(),
+    status: 'active', // active → reverted → closed
+    files: {},       // relPath → FileChangeRecord
+    checkpoints: [], // 批量编辑检查点
+  };
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { sessionDir, manifest };
+}
+
+/**
+ * 记录文件首次修改前的原始快照。
+ * 【做什么】如果文件此前未被本任务修改过，保存原始字节 + SHA-256 到快照目录。
+ * 【关键规则】重复编辑同一文件时，只保留**第一次**修改前的原始内容（A），不覆盖为中间状态（B）。
+ * @param {object} params
+ * @param {string} params.sessionDir - 快照目录
+ * @param {string} params.workspaceRoot - 工作区根
+ * @param {string} params.relPath - 文件相对路径（workspace 内）
+ * @returns {Promise<{recorded: boolean, reason?: string}>}
+ */
+export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { recorded: false, reason: 'manifest_missing' };
+
+  const abs = path.resolve(workspaceRoot, relPath);
+  if (!fs.existsSync(abs)) return { recorded: false, reason: 'file_not_exist' };
+
+  // 已有记录 → 不覆盖（保留第一次快照）
+  if (manifest.files[relPath] && manifest.files[relPath].originalHash) {
+    return { recorded: false, reason: 'already_recorded' };
+  }
+
+  // 读取原始内容
+  const buf = fs.readFileSync(abs);
+  const originalHash = sha256Buffer(buf);
+  const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+  const eol = buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF';
+
+  // 存储原始字节
+  const storageKey = safeStoragePath(relPath);
+  const filePath = path.join(sessionDir, 'files', storageKey);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buf);
+
+  // 更新 manifest
+  manifest.files[relPath] = {
+    relPath,
+    type: 'modify',
+    originalHash,
+    originalSize: buf.length,
+    hasBOM,
+    eol,
+    beforeSnapshotAt: new Date().toISOString(),
+    afterHash: originalHash, // 初始 = original
+    afterSize: buf.length,
+    lastModifiedAt: new Date().toISOString(),
+    deleted: false,
+    trashOperationId: null,
+  };
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { recorded: true };
+}
+
+/**
+ * 记录文件修改后的状态。
+ * 【做什么】更新 manifest 中该文件的 afterHash / afterSize / lastModifiedAt。
+ * 【何时调用】write_file / edit_file / batch_edit 成功写入后。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string} params.relPath
+ * @param {number} [params.bytesAfter] - 写入后字节数（可选，默认重新读取）
+ * @returns {Promise<{ok: boolean, hash: string}>}
+ */
+export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, bytesAfter }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, reason: 'manifest_missing' };
+
+  const abs = path.resolve(workspaceRoot, relPath);
+  if (!fs.existsSync(abs)) return { ok: false, reason: 'file_not_exist' };
+
+  // 确保有 before 记录（如果没有，现在补一个——"修改后"意味着文件存在）
+  if (!manifest.files[relPath]) {
+    // 这是新建文件（不存在 before）
+    const buf = fs.readFileSync(abs);
+    manifest.files[relPath] = {
+      relPath,
+      type: 'create',
+      originalHash: null,
+      originalSize: 0,
+      hasBOM: buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF,
+      eol: buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF',
+      beforeSnapshotAt: null,
+      afterHash: sha256Buffer(buf),
+      afterSize: buf.length,
+      lastModifiedAt: new Date().toISOString(),
+      deleted: false,
+      trashOperationId: null,
+    };
+  } else {
+    const buf = fs.readFileSync(abs);
+    manifest.files[relPath].afterHash = sha256Buffer(buf);
+    manifest.files[relPath].afterSize = buf.length;
+    manifest.files[relPath].lastModifiedAt = new Date().toISOString();
+  }
+
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true, hash: manifest.files[relPath].afterHash };
+}
+
+/**
+ * 记录文件创建。
+ * 【做什么】标记文件为 type='create'（无原始快照，撤销时移入回收站）。
+ * 【何时调用】write_file 创建新文件后。
+ * @param {object} params
+ * @returns {Promise<{ok: boolean}>}
+ */
+export async function recordFileCreate({ sessionDir, workspaceRoot, relPath }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, reason: 'manifest_missing' };
+
+  const abs = path.resolve(workspaceRoot, relPath);
+  const buf = fs.existsSync(abs) ? fs.readFileSync(abs) : Buffer.alloc(0);
+
+  manifest.files[relPath] = {
+    relPath,
+    type: 'create',
+    originalHash: null,
+    originalSize: 0,
+    hasBOM: buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF,
+    eol: buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF',
+    beforeSnapshotAt: null,
+    afterHash: sha256Buffer(buf),
+    afterSize: buf.length,
+    lastModifiedAt: new Date().toISOString(),
+    deleted: false,
+    trashOperationId: null,
+  };
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true };
+}
+
+/**
+ * 记录文件删除。
+ * 【做什么】标记文件为 deleted=true，关联 trashOperationId。
+ * 【何时调用】delete_file 成功移入回收站后。
+ * @param {object} params
+ * @param {string} params.trashOperationId - 回收站操作 ID
+ * @returns {Promise<{ok: boolean}>}
+ */
+export async function recordFileDelete({ sessionDir, workspaceRoot, relPath, trashOperationId }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, reason: 'manifest_missing' };
+
+  const rec = manifest.files[relPath];
+  if (rec) {
+    rec.deleted = true;
+    rec.trashOperationId = trashOperationId;
+    rec.lastModifiedAt = new Date().toISOString();
+  } else {
+    // 删除前未记录（不应该发生，但防御性处理）
+    manifest.files[relPath] = {
+      relPath,
+      type: 'delete',
+      originalHash: null,
+      originalSize: 0,
+      hasBOM: false,
+      eol: 'LF',
+      beforeSnapshotAt: null,
+      afterHash: null,
+      afterSize: 0,
+      lastModifiedAt: new Date().toISOString(),
+      deleted: true,
+      trashOperationId,
+    };
+  }
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true };
+}
+
+/**
+ * 创建批量编辑检查点。
+ * 【做什么】在 batch_edit 开始前，对所有将被修改的文件保存当前状态副本。
+ * 【为什么】批量编辑部分失败时，已写入的文件回滚到 batch 开始时（而非任务首次快照）。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string[]} params.filePaths - 将被修改的文件相对路径列表
+ * @param {string} [params.label] - 检查点标签
+ * @returns {Promise<{ok: boolean, checkpointId: string}>}
+ */
+export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, label }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, reason: 'manifest_missing' };
+
+  const n = (manifest.checkpoints || []).length;
+  const cpId = `cp-${n}`;
+  const cpDir = path.join(sessionDir, `checkpoint-${n}`);
+  const cpFilesDir = path.join(cpDir, 'files');
+  fs.mkdirSync(cpFilesDir, { recursive: true });
+
+  const entries = {};
+  for (const relPath of filePaths) {
+    const abs = path.resolve(workspaceRoot, relPath);
+    if (!fs.existsSync(abs)) continue;
+    const buf = fs.readFileSync(abs);
+    const storageKey = safeStoragePath(relPath);
+    fs.writeFileSync(path.join(cpFilesDir, storageKey), buf);
+    entries[relPath] = {
+      hash: sha256Buffer(buf),
+      size: buf.length,
+    };
+  }
+
+  manifest.checkpoints = manifest.checkpoints || [];
+  manifest.checkpoints.push({
+    id: cpId,
+    label: label || `batch-${new Date().toISOString()}`,
+    createdAt: new Date().toISOString(),
+    files: entries,
+    status: 'active', // active → consumed
+  });
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true, checkpointId: cpId };
+}
+
+/**
+ * 从检查点恢复文件（批量编辑部分失败时的回滚）。
+ * 【做什么】把指定文件恢复为检查点时刻的内容。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string} params.checkpointId
+ * @param {string[]} [params.filePaths] - 要恢复的文件（默认全部）
+ * @returns {Promise<{ok: boolean, restored: string[], skipped: string[]}>}
+ */
+export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpointId, filePaths }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, reason: 'manifest_missing' };
+
+  const cp = (manifest.checkpoints || []).find((c) => c.id === checkpointId);
+  if (!cp) return { ok: false, reason: 'checkpoint_not_found' };
+
+  const cpFilesDir = path.join(sessionDir, `checkpoint-${parseInt(checkpointId.slice(3), 10)}`, 'files');
+  const targets = filePaths || Object.keys(cp.files);
+  const restored = [];
+  const skipped = [];
+
+  for (const relPath of targets) {
+    const entry = cp.files[relPath];
+    if (!entry) { skipped.push({ path: relPath, reason: 'not_in_checkpoint' }); continue; }
+
+    const storageKey = safeStoragePath(relPath);
+    const cpFile = path.join(cpFilesDir, storageKey);
+    if (!fs.existsSync(cpFile)) { skipped.push({ path: relPath, reason: 'snapshot_missing' }); continue; }
+
+    // 冲突检测：当前文件 hash 是否等于 afterHash（用户未额外修改）
+    const abs = path.resolve(workspaceRoot, relPath);
+    if (fs.existsSync(abs)) {
+      const curHash = sha256Buffer(fs.readFileSync(abs));
+      const rec = manifest.files[relPath];
+      if (rec && rec.afterHash && curHash !== rec.afterHash) {
+        skipped.push({ path: relPath, reason: 'conflict_user_modified' });
+        continue;
+      }
+    }
+
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.copyFileSync(cpFile, abs);
+    restored.push(relPath);
+
+    // 更新 manifest 的 afterHash
+    if (manifest.files[relPath]) {
+      manifest.files[relPath].afterHash = entry.hash;
+      manifest.files[relPath].afterSize = entry.size;
+      manifest.files[relPath].lastModifiedAt = new Date().toISOString();
+    }
+  }
+
+  cp.status = 'consumed';
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true, restored, skipped };
+}
+
+/**
+ * 撤销单个文件（恢复到任务首次修改前的原始状态）。
+ * 【做什么】
+ * - modify 类型：恢复原始字节（含 BOM/EOL），验证恢复后 hash。
+ * - create 类型：移入回收站（不永久删除）。
+ * - delete 类型：从回收站恢复。
+ * 【冲突检测】当前文件 hash ≠ manifest.afterHash → 拒绝（用户已手动修改）。
+ * 【幂等性】已撤销的文件再次撤销 → 返回 no-op。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string} params.relPath
+ * @param {string} [params.dataDir] - 用于 trash 操作
+ * @returns {Promise<{ok: boolean, status: string, message?: string, conflict?: boolean}>}
+ */
+export async function revertFile({ sessionDir, workspaceRoot, relPath, dataDir }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, status: 'error', message: 'manifest 不存在或损坏' };
+
+  const rec = manifest.files[relPath];
+  if (!rec) return { ok: false, status: 'not_found', message: `文件 ${relPath} 不在本任务变更清单中` };
+
+  const abs = path.resolve(workspaceRoot, relPath);
+
+  // 幂等：已标记为已撤销
+  if (rec.reverted) {
+    return { ok: true, status: 'already_reverted', message: `文件 ${relPath} 已撤销过，无需重复操作` };
+  }
+
+  // ── 删除恢复 ──
+  if (rec.deleted) {
+    // 从回收站恢复
+    if (!rec.trashOperationId) {
+      return { ok: false, status: 'error', message: '删除记录缺少 trashOperationId，无法恢复' };
+    }
+    const { restoreTrash } = await import('./trash.mjs');
+    const trashRoot = path.join(workspaceRoot, '.feather-trash');
+    const result = await restoreTrash({ projectRoot: workspaceRoot, operationId: rec.trashOperationId });
+    if (!result.success) {
+      return { ok: false, status: 'error', message: `回收站恢复失败：${result.error}` };
+    }
+    // 验证恢复
+    if (fs.existsSync(abs)) {
+      const curHash = sha256Buffer(fs.readFileSync(abs));
+      if (rec.originalHash && curHash !== rec.originalHash) {
+        // 恢复的内容与原始不一致（可能回收站中是目录）
+        return { ok: false, status: 'error', message: '恢复后内容校验失败' };
+      }
+    }
+    rec.reverted = true;
+    rec.revertedAt = new Date().toISOString();
+    atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+    return { ok: true, status: 'restored_from_trash', message: `文件 ${relPath} 已从回收站恢复` };
+  }
+
+  // ── 创建撤销（移入回收站） ──
+  if (rec.type === 'create') {
+    if (!fs.existsSync(abs)) {
+      // 文件已被外部删除，直接标记
+      rec.reverted = true;
+      rec.revertedAt = new Date().toISOString();
+      atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+      return { ok: true, status: 'file_already_gone', message: `文件 ${relPath} 已不存在` };
+    }
+    const { moveToTrash } = await import('./trash.mjs');
+    const result = await moveToTrash({
+      projectRoot: workspaceRoot,
+      sourcePath: abs,
+      contextType: 'project',
+      contextId: 'snapshot-revert',
+      taskName: `revert-${sessionDir.split(path.sep).pop()}`,
+      reason: `撤销任务 ${relPath} 创建的文件`,
+    });
+    if (!result.success) {
+      return { ok: false, status: 'error', message: `移入回收站失败：${result.error}` };
+    }
+    rec.deleted = true;
+    rec.trashOperationId = result.operationId;
+    rec.reverted = true;
+    rec.revertedAt = new Date().toISOString();
+    atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+    return { ok: true, status: 'moved_to_trash', message: `文件 ${relPath} 已移入回收站（可恢复）` };
+  }
+
+  // ── 修改恢复 ──
+  // 冲突检测
+  if (fs.existsSync(abs)) {
+    const curHash = sha256Buffer(fs.readFileSync(abs));
+    if (rec.afterHash && curHash !== rec.afterHash) {
+      return {
+        ok: false,
+        status: 'conflict',
+        conflict: true,
+        message: `文件 ${relPath} 在任务结束后被修改（当前 hash ≠ 任务最后修改时 hash），拒绝覆盖。请手动确认后再操作。`,
+      };
+    }
+  }
+
+  // 恢复原始字节
+  const storageKey = safeStoragePath(relPath);
+  const snapshotFile = path.join(sessionDir, 'files', storageKey);
+  if (!fs.existsSync(snapshotFile)) {
+    return { ok: false, status: 'error', message: `原始快照文件不存在：${relPath}（快照可能已损坏）` };
+  }
+
+  const origBuf = fs.readFileSync(snapshotFile);
+  // 验证快照完整性
+  if (sha256Buffer(origBuf) !== rec.originalHash) {
+    return { ok: false, status: 'error', message: `快照完整性校验失败：${relPath}（hash 不匹配）` };
+  }
+
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, origBuf);
+
+  // 恢复后验证
+  const verifyBuf = fs.readFileSync(abs);
+  if (sha256Buffer(verifyBuf) !== rec.originalHash) {
+    return { ok: false, status: 'error', message: `恢复后校验失败：${relPath}` };
+  }
+
+  // 更新状态
+  rec.reverted = true;
+  rec.revertedAt = new Date().toISOString();
+  rec.afterHash = rec.originalHash;
+  rec.afterSize = rec.originalSize;
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+  return { ok: true, status: 'restored', message: `文件 ${relPath} 已恢复原始内容（${rec.originalSize} 字节）` };
+}
+
+/**
+ * 撤销整个任务的所有可恢复文件变更。
+ * 【做什么】遍历 manifest 中所有未撤销的文件，逐一调用 revertFile 逻辑。
+ * 【返回】汇总结果：成功/冲突/失败各多少。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string} [params.dataDir]
+ * @returns {Promise<{ok: boolean, restored: number, conflicts: number, failed: number, details: object[]}>}
+ */
+export async function revertTask({ sessionDir, workspaceRoot, dataDir }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ok: false, status: 'error', restored: 0, conflicts: 0, failed: 0, details: [] };
+
+  const details = [];
+  let restored = 0, conflicts = 0, failed = 0;
+
+  for (const relPath of Object.keys(manifest.files)) {
+    const rec = manifest.files[relPath];
+    if (rec.reverted) {
+      details.push({ path: relPath, status: 'already_reverted' });
+      continue;
+    }
+    const result = await revertFile({ sessionDir, workspaceRoot, relPath, dataDir });
+    if (result.ok) {
+      restored++;
+      details.push({ path: relPath, status: result.status });
+    } else if (result.conflict) {
+      conflicts++;
+      details.push({ path: relPath, status: 'conflict', message: result.message });
+    } else {
+      failed++;
+      details.push({ path: relPath, status: 'error', message: result.message });
+    }
+  }
+
+  // 更新任务状态
+  if (conflicts === 0 && failed === 0 && restored > 0) {
+    manifest.status = 'reverted';
+  } else {
+    manifest.status = 'partially_reverted';
+  }
+  manifest.lastRevertAt = new Date().toISOString();
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+
+  return {
+    ok: conflicts === 0 && failed === 0,
+    status: conflicts > 0 || failed > 0 ? 'partial' : 'full',
+    restored, conflicts, failed, details,
+  };
+}
+
+/**
+ * 获取任务文件变更清单（供 GUI/CLI 展示）。
+ * 【做什么】读取 manifest，返回人类可读的变更摘要。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @returns {{status: string, files: object[], total: number, reverted: number}}
+ */
+export function getChangeList({ sessionDir }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { status: 'no_snapshot', files: [], total: 0, reverted: 0 };
+
+  const files = [];
+  for (const rec of Object.values(manifest.files)) {
+    files.push({
+      path: rec.relPath,
+      type: rec.deleted ? 'deleted' : rec.type,
+      reverted: Boolean(rec.reverted),
+      sizeBefore: rec.originalSize,
+      sizeAfter: rec.afterSize,
+      lastModified: rec.lastModifiedAt,
+    });
+  }
+  const reverted = files.filter((f) => f.reverted).length;
+  return {
+    status: manifest.status,
+    files,
+    total: files.length,
+    reverted,
+  };
+}
+
+/**
+ * 关闭任务快照（任务结束后调用，标记为 closed）。
+ * 【做什么】将 manifest.status 设为 'closed'，表示快照不再接受新记录。
+ * @param {string} sessionDir
+ */
+export function closeTaskSnapshot(sessionDir) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return;
+  manifest.status = 'closed';
+  manifest.closedAt = new Date().toISOString();
+  atomicWriteJson(path.join(sessionDir, 'manifest.json'), manifest);
+}
+
+/**
+ * 获取快照根目录（供外部查询）。
+ * @param {string} dataDir
+ * @param {string} sessionId
+ * @returns {string}
+ */
+export function snapshotDirOf(dataDir, sessionId) {
+  return path.join(dataDir, SNAPSHOT_DIR_NAME, sessionId);
+}

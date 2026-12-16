@@ -848,6 +848,46 @@ async function main() {
     cmdLog(cfg, id, args.tail ? Number(args.tail) : undefined, t);
   } else if (cmd === 'doctor') {
     await cmdDoctor(cfg, t);
+  } else if (cmd === 'revert') {
+    // 【NRF-WO-113】文件撤销命令：feather revert <sessionId> [--file <relPath>] [--all]
+    const { getChangeList, revertFile, revertTask } = await import('../core/task-snapshot.mjs');
+    const sessionId = args._[1];
+    if (!sessionId) { console.error('Usage: feather revert <sessionId> [--file <relPath>] [--all]'); process.exit(2); }
+    const { home } = { home: cfg.home };
+    const { homePaths } = await import('../runtime/appRoot.mjs');
+    const hp = homePaths(home);
+    const dataDir = cfg.dataDir || hp.dataDir;
+    const sessionDir = path.join(dataDir, 'snapshots', sessionId);
+    const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(sessionDir, 'manifest.json'), 'utf8')); } catch { return null; } })();
+    if (!manifest) { console.error(`No snapshot found for session ${sessionId}`); process.exit(1); }
+    const wsRoot = manifest.workspaceRoot;
+    if (args.file) {
+      const result = await revertFile({ sessionDir, workspaceRoot: wsRoot, relPath: args.file, dataDir });
+      if (result.ok) console.log(`✓ ${result.message}`);
+      else { console.error(`✗ ${result.message}${result.conflict ? ' (CONFLICT)' : ''}`); process.exit(1); }
+    } else {
+      const result = await revertTask({ sessionDir, workspaceRoot: wsRoot, dataDir });
+      console.log(`Revert: ${result.restored} restored, ${result.conflicts} conflicts, ${result.failed} failed`);
+      for (const d of result.details) console.log(`  ${d.path}: ${d.status}${d.message ? ' — ' + d.message : ''}`);
+      if (result.conflicts > 0 || result.failed > 0) process.exit(1);
+    }
+  } else if (cmd === 'changes') {
+    // 【NRF-WO-113】查看任务文件变更清单：feather changes <sessionId>
+    const { getChangeList } = await import('../core/task-snapshot.mjs');
+    const sessionId = args._[1];
+    if (!sessionId) { console.error('Usage: feather changes <sessionId>'); process.exit(2); }
+    const { home } = { home: cfg.home };
+    const { homePaths } = await import('../runtime/appRoot.mjs');
+    const hp = homePaths(home);
+    const dataDir = cfg.dataDir || hp.dataDir;
+    const sessionDir = path.join(dataDir, 'snapshots', sessionId);
+    const list = getChangeList({ sessionDir });
+    if (list.status === 'no_snapshot') { console.log(`No file changes recorded for session ${sessionId}`); return; }
+    console.log(`Session ${sessionId} — ${list.total} file(s) changed (${list.reverted} reverted):`);
+    for (const f of list.files) {
+      const mark = f.reverted ? '↩' : (f.type === 'deleted' ? '✗' : f.type === 'create' ? '+' : 'M');
+      console.log(`  ${mark} ${f.path}  (${f.type}${f.reverted ? ', reverted' : ''})`);
+    }
   } else if (cmd === 'plan') {
     // 【NRF-WO-066 P03】本地优先自适应规划：只读，不强制要求模型，不产生任何模型调用。
     // 用法：feather plan "<goal>" [--risk low|med|high] [--difficulty easy|hard]

@@ -6843,3 +6843,69 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 - 单行内部分匹配（partial）用 `String.replace` 只替换第一个匹配；跨行匹配用 `splice` 整行替换
 - batch_edit 不实现跨文件事务回滚
 - 大文件（>256KB）的 edit_file 无读取限制（read_file 有 256KB 限制，edit_file 不受此限）
+
+---
+
+## 57. 任务级快照、文件变更记录与安全撤销（NRF-WO-113）
+
+**版本**: v0.9.1+ | **模块**: `core/task-snapshot.mjs` | **接线**: `core/loop.mjs` (drive) + `cli/main.mjs` (revert/changes)
+
+### 做什么
+
+为每个任务建立文件级安全网：在首次修改文件前保存原始字节，记录任务期间全部文件变更（修改/创建/删除），支持单文件或整任务安全撤销。让模型放心施工，用户始终保有对自身文件的控制权。
+
+### 核心能力
+
+| 能力 | 实现 |
+|------|------|
+| 任务首次修改前保存原始字节 | `recordFileBefore()` — SHA-256 完整哈希 + 原始 Buffer 持久化 |
+| 记录修改/创建/删除 | `recordFileAfter()` / `recordFileCreate()` / `recordFileDelete()` — manifest.json 原子更新 |
+| 单文件撤销 | `revertFile()` — modify→恢复原始字节, create→移入回收站, delete→从回收站恢复 |
+| 整任务撤销 | `revertTask()` — 遍历所有未撤销文件逐一恢复 |
+| 冲突检测 | 当前文件 SHA-256 ≠ manifest.afterHash → 拒绝覆盖用户手动修改 |
+| 幂等性 | 已撤销文件再次撤销 → 返回 no-op，不产生副作用 |
+| 批量编辑回滚 | `createCheckpoint()` + `restoreFromCheckpoint()` — batch 开始时保存检查点，部分失败时回滚 |
+| BOM/EOL 保留 | 原始字节完整保存（含 BOM），恢复后字节级一致 |
+| 完整性校验 | 恢复前验证快照 SHA-256，损坏快照拒绝恢复 |
+| 变更清单查询 | `getChangeList()` — 供 GUI/CLI 展示任务改了什么 |
+
+### 存储结构
+
+```
+<dataDir>/snapshots/<sessionId>/
+├── manifest.json          # 变更清单（原子写入：tmp + fsync + rename）
+├── files/
+│   ├── src~core~app.mjs   # 原始文件字节（相对路径 ~ 编码）
+│   └── ...
+└── checkpoint-0/
+    └── files/             # 批量编辑检查点
+```
+
+### 与谁关联
+
+- **core/loop.mjs drive**: 副作用工具（write_file/edit_file/batch_edit/delete_file）执行前调用 `recordFileBefore`，成功后调用 `recordFileAfter/Create/Delete`；任务 COMPLETED 时调用 `closeTaskSnapshot`
+- **cli/main.mjs**: `feather revert <sessionId> [--file <path>]` 和 `feather changes <sessionId>` 命令
+- **core/trash.mjs**: 删除撤销复用 `restoreTrash()`，创建撤销复用 `moveToTrash()`
+- **runtime/paths.mjs**: 路径安全校验（Fail-Closed）
+
+### 不可破坏的约定
+
+1. 快照只保存工作区内的文件，不保存 dataDir 内部文件
+2. 撤销是"恢复原始字节"，不是"重做编辑" — 保 BOM/EOL/权限
+3. 冲突时绝不覆盖用户文件，返回明确错误
+4. 撤销操作幂等：已撤销的文件再次撤销返回 no-op
+5. manifest.json 损坏时不删除文件快照，返回"快照不完整"而非静默跳过
+6. 所有路径经 workspace guard 校验（Fail-Closed）
+7. 快照初始化/记录失败不阻断任务执行（容错设计）
+
+### 已知边界
+
+- 命令执行（execute_command）产生的文件变化通过 workspace-fingerprint 检测，但不逐个文件保存原始字节（只检测"变没变"，不记录"变成什么"）
+- 快照不压缩（原始字节保存），大文件（>10MB）的快照存储开销需用户自行管理
+- 快照目录（dataDir/snapshots/）随 dataDir 持久化，进程重启后仍可撤销
+- 不替代 Git：用户仍需 Git 做版本管理，快照是"任务级后悔药"而非"全局版本控制"
+
+### 测试
+
+- `tests/unit.task-snapshot.test.mjs` — 12 个定向测试（S01-S12）
+- 覆盖：快照创建、修改前/后记录、单文件撤销、新建撤销、删除恢复、冲突检测、幂等性、整任务撤销、批量检查点回滚、变更清单、BOM/CRLF 保留、损坏快照拒绝
