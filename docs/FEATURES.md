@@ -6840,8 +6840,9 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 
 ### 已知边界
 
-- 跨行 find/replace 用直接字符串操作（indexOf 定位 + substring 替换），单行 find 用行级 splice（P06 修复）
-- batch_edit 跨行 find 同样用直接字符串操作（R1 修复，与 edit_file 一致）
+- 【R2 P04】editFile 与 batchEdit 共用唯一确定性编辑核心 `buildEditPlan()`：字符级区间匹配 → 锚点消歧 → 重叠检查 → 字面替换（`$&`/`$1`/`$$` 按字面写入，不展开）
+- 同一行多次出现 find 会分别计数（>1 且非 all → ambiguous 拒绝），不再只替第一个
+- 部分匹配保留行前缀/后缀（不再整行替换）
 - 大文件（>256KB）的 edit_file 无读取限制（read_file 有 256KB 限制，edit_file 不受此限）
 
 ---
@@ -6864,12 +6865,12 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 | 整任务撤销 | `revertTask()` — 遍历所有未撤销文件逐一恢复 |
 | 冲突检测 | 当前文件 SHA-256 ≠ manifest.afterHash → 拒绝覆盖用户手动修改 |
 | 幂等性 | 已撤销文件再次撤销 → 返回 no-op，不产生副作用 |
-| 批量编辑回滚 | `createCheckpoint()` + `restoreFromCheckpoint()` — batch 开始时保存检查点，部分失败时回滚 |
+| 批量编辑回滚 | `createCheckpoint()` + `restoreFromCheckpoint()` — **R2 已真实接线 loop**：batch 写入前建 checkpoint（保存 batch 前状态 B），部分失败时用 checkpoint 恢复到 B（非任务首次快照 A） |
 | BOM/EOL 保留 | 原始字节完整保存（含 BOM），恢复后字节级一致 |
-| 完整性校验 | 恢复前验证快照 SHA-256，损坏快照拒绝恢复 |
+| 完整性校验 | 恢复前验证快照 SHA-256，写后字节级回读校验，损坏快照拒绝恢复 |
 | 变更清单查询 | `getChangeList()` — 供 GUI/CLI 展示任务改了什么 |
 | **R1 任务身份隔离** | 目录结构 `<sessionId>/<taskId>/`，三重身份（sessionId + taskId + workspaceRoot），同会话多任务独立 |
-| **R1 快照失败保护** | 写前失败 → 结构化错误阻止写入；写后记录失败 → 保留备份 + 标记 incomplete |
+| **R2 快照失败保护** | 写前任何恢复点未知（含 checkpoint 失败/路径拒绝/manifest 写失败）→ Fail-Closed 阻止写入；写后记录失败 → 保留备份 + `recovery-required.json` 标记 + `snapshot.recovery_required` 事件，禁止宣称可安全撤销 |
 | **R1 batch_edit 多文件** | loop 从 `__artifact.modified[]` 提取路径，逐文件 recordBefore/After |
 | **R1 快照生命周期** | 所有终态出口（completed/failed/cancelled/timeout/step_budget 等）调用 `closeTaskSnapshot(endReason)` |
 | **R1 code-intel 缓存失效** | `invalidateCodeIntelCache(workspace)` — 每次 contentChanged 后清除索引缓存 |
@@ -6918,10 +6919,54 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 - 快照不压缩（原始字节保存），大文件（>10MB）的快照存储开销需用户自行管理
 - 快照目录（dataDir/snapshots/）随 dataDir 持久化，进程重启后仍可撤销
 - 不替代 Git：用户仍需 Git 做版本管理，快照是"任务级后悔药"而非"全局版本控制"
-- batch_edit 跨行 find 用直接字符串替换，单行 find 用行级 splice（与 edit_file P06 一致）
+- 不宣称多文件写入具备跨文件 ACID 事务：batch 部分失败用 checkpoint 逐文件恢复到 batch 前状态，回滚冲突/失败时保留 checkpoint 并明确告警
+- GUI 运行中撤销拒绝只检查本进程 sessions Map；另一 CLI 进程的活动任务无法可靠识别，跨进程并发保护不作承诺
+- 命令执行的异步子进程在 registry 超时/取消后可能仍短暂运行（复用 terminal killTree 取消），任务返回终态不绝对等于所有子进程退出
 
 ### 测试
 
 - `tests/unit.task-snapshot.test.mjs` — 12 个定向测试（S01-S12）
-- `tests/unit.acceptance-r01-r15.test.mjs` — 20 个验收测试（R01-R15，P09 真实生产路径）
-- 覆盖：快照创建、修改前/后记录、单文件撤销、新建撤销、删除恢复、冲突检测、幂等性、整任务撤销、批量检查点回滚、变更清单、BOM/CRLF 保留、损坏快照拒绝、**R1 任务身份隔离、快照失败保护、batch 多文件、生命周期、code-intel 缓存失效、GUI/CLI 路径、精确编辑边界**
+- `tests/unit.acceptance-r01-r15.test.mjs` — 20 个验收测试（R01-R15，A/B/C 级为主）
+- `tests/acceptance.p07-cli-revert.test.mjs` — 4 个真实 CLI 进程测试（E 级）
+- `tests/acceptance.p09-loop-rollback.test.mjs` — D 级真实 Loop：A→B→C→batch 失败恢复到 B
+- `tests/acceptance.p10-failclosed.test.mjs` — D 级真实 Loop：Fail-Closed 阻止写入 + 兼容模式标注
+- `.workbuddy/wo113r2/p07-gui.mjs` — GUI 真实浏览器（G 级）8/8 + 截图
+- `.workbuddy/wo113r2/p10-real-model.mjs` — 真实 Ollama qwen3.5:4b 施工+变更展示+撤销 6/6
+- 覆盖：快照创建、修改前/后记录、单文件撤销、新建撤销、删除恢复、冲突检测、幂等性、整任务撤销、批量检查点回滚、变更清单、BOM/CRLF 保留、损坏快照拒绝、**任务身份隔离、快照失败保护、batch 多文件、生命周期、code-intel 缓存失效、GUI/CLI 路径、精确编辑边界**
+
+---
+
+## 58. NRF-WO-113-R2 生产安全专项审计与修复（2026-12-16）
+
+**性质**：独立源码审计 + 关键安全缺陷修复 + 生产路径验收，不重新开发 WO-112/WO-113。
+
+### 审计发现的真实缺陷（以源码 + 运行证据为准）
+
+| 编号 | 缺陷 | 证据 |
+|---|---|---|
+| D01 | `createCheckpoint`/`restoreFromCheckpoint` 在 loop.mjs 只 import 未调用；batch_partial 用 `revertFile` 恢复到任务首次快照 A | Grep 确认仅 import 行出现；运行验证恢复到 A |
+| D02 | `ensureFileSnapshot` 吞初始化异常，fileSnapshot=null 时写入无保护继续 | 源码 753-766 行 catch 静默 |
+| D03 | recordFileBefore 部分失败原因未统一阻断；recordFileAfter/Create/Delete 异常静默 | 源码 BLOCKING 判断不全 + catch 静默 |
+| D04 | editFile 单行用 `String.replace`（`$&` 展开模式 + 同行多匹配只替一个）；batchEdit 用整行 splice（丢前缀） | 对照实验：$&→worldXYZ；同行 3 匹配只替 1；batch 丢 `export const ` |
+| D05 | 快照文件名 `~` 编码碰撞：`a/b.txt` 与 `a~b.txt` 同映射 | 实验两文件写同一快照文件，后者覆盖前者 |
+| D06 | loop 用 `filePath.startsWith(config.workspace.root)` 字符串前缀匹配绕过 workspace guard | 源码 1943/1975 行 |
+| D07 | GUI `GET /changes` 被通配 GET 路由抢先匹配，端点不可达（session not found） | 真实浏览器验收首次 FAIL，修正路由顺序后 8/8 PASS |
+| D08 | toolStats.writes 执行前计数无细分；closeSnapshotOnExit 吞异常 | 源码审计 |
+
+### 修复（复用现有结构，无大型重构）
+
+- **task-snapshot.mjs**：createCheckpoint 增加写后字节校验 + taskId/operationId/完整 SHA-256 元数据 + 完整性失败不注册；restoreFromCheckpoint 增加逐文件 restored/skipped/failed + 写后回读校验 + beforeHash 不动；safeStoragePath 用 `~0` 转义字面 `~`（旧路径编码不变，兼容读取）；新增 `markRecoveryRequired`/`getRecoveryRequired`
+- **loop.mjs**：batch 写入前建 checkpoint（失败 Fail-Closed）；batch_partial 用 checkpoint 恢复到 B + 逐文件状态事件（recovered/rollback_incomplete）；写入前所有恢复点未知情况统一 Fail-Closed（含 checkpoint/路径拒绝/manifest 失败）；无 dataDir 兼容模式发 `snapshot.disabled` 如实标注；写后记录失败标记 recovery_required；统一写入工具集合为模块级常量；toolStats 增加 8 个细分字段；closeSnapshotOnExit 异常可诊断
+- **fs.mjs**：抽取 `buildEditPlan()` 统一确定性编辑计划（字符区间 + 锚点消歧 + 重叠检查 + 字面替换），editFile 与 batchEdit 共用，消除两套算法差异
+- **gui/server.mjs**：修正 GET 通配路由排除 `/changes`；revert 成功后失效 code-intel 缓存
+
+### 关键真实验收结论
+
+- D 级真实 Loop：A→B→C→batch 失败 → 恢复到 B（非 A 非 C），recovered=true
+- D 级 Fail-Closed：恢复点无法建立 → 原始字节不变 + SNAPSHOT_BLOCKED；无 dataDir → 允许写入 + snapshot.disabled
+- E 级真实 CLI 进程 4/4；G 级真实浏览器 8/8（含截图检查）；真实 Ollama qwen3.5:4b 6/6
+- 74 项定向测试全通过；历史 2 个全量失败（p5-fault-matrix、p9-window-pressure）按工作令不扩大整改
+
+### 测试层级说明（为何 R1 的 20/20 未发现上述缺陷）
+
+R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/R15 均为 A/B/C 级（独立核心函数、工具 handler、registry），从未进入真实 Agent Loop（D 级）、真实 CLI 进程（E 级）、真实 GUI HTTP 路由（F 级）、真实浏览器（G 级）。因此 loop.mjs 的 batch 回滚误用、Fail-Closed 缺口、GUI 路由拦截均无法被这些测试观测到。本轮补充 D/E/G 级测试覆盖真实生产路径。
