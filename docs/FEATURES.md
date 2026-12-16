@@ -6636,3 +6636,70 @@ impactAnalysis 五项能力进行真实仓库审计，发现并修复 4 项真�
   gotoDefinition exact→unique_candidate、impactAnalysis 新增 upstreamDeps 分离方向
 - `tools/code-intel.mjs`（+24/-4）：goto 标签更新、依赖图/影响面格式化适配新字段
 - `tests/unit.code-intel-advanced.test.mjs`（+4/-3）：A01 断言更新
+
+---
+
+## §3.35 NRF-WO-111-R2：import 绑定精确性修复（多行 import + alias + 绑定感知调用关系）
+
+### 问题（R1 审计发现）
+1. **多行 import 未完整解析**：`import { A, B, C } from '...'` 跨多行时，旧逐行正则只捕获
+   含 `from '...'` 的那一行，花括号内的符号名全部丢失。
+2. **import alias 未解析**：`import { A as B } from '...'` 的 importedName/localName 区分
+   完全缺失，导致跨文件符号关系缺乏精确绑定。
+3. **调用关系用文件级 import 代替函数级绑定**：callRelationships 的 confirmed 判据是
+   "目标文件导出了同名符号"——文件 import 了目标文件 ≠ 调用了目标函数。
+
+### 修复内容
+
+#### P01：多行 import + alias 绑定解析
+- 新增 `parseImportStatement(codeLines, i, rel)`：从 import 起始行累积后续行直到语句完整，
+  解析出每条绑定的 `{ source, importedName, localName, importKind, line, column, file }`。
+  支持：named（含 alias）、default、namespace（`* as`）、side-effect、多行花括号。
+- 新增 `parseImportEndLine(codeLines, i)`：找到多行 import 的结束行，parseFile 主循环
+  跳过已消费行避免重复处理。
+- `parseFile` 返回的 `imports` 数组从 `{ source, line, kind }` 升级为完整绑定记录。
+
+#### P02：符号绑定纠偏
+- **gotoDefinition**：新增 `confirmed` 状态——当本文件 import 绑定的 localName === 查询符号名
+  且目标文件确实导出了 importedName 时，返回 `confirmed`（deterministic=true）。
+  无绑定证据时保持 `unique_candidate`/`multi`（deterministic=false）。
+- **findReferences**：引用角色从 3 种扩展到 5 种：
+  `declaration` / `import_binding` / `direct_call` / `property_access` / `reference`。
+  import 行中的符号名标记为 `import_binding`（不是 declaration——它不是声明）。
+- **callRelationships**：confirmed 判据从"目标文件导出同名符号"改为
+  "调用点的 localName 与 import 绑定的 localName 匹配，且 importedName 对应目标导出"。
+  文件 import 了目标文件但调用的是不同函数 → 不再标 confirmed。
+- **resolveCallTarget**：import 绑定解析要求 `localName === 调用名`（不是 importedName），
+  然后验证目标文件导出了 importedName。
+
+#### P03：依赖图与影响面
+- `buildDependencyGraph`：边携带绑定信息（importedName/localName/importKind），
+  同一 source 的多条绑定去重为一条边。
+- `impactAnalysis`：新增覆盖缺口传播——目标文件有未解析 import 时，
+  显式报告 `coverage_gap` 而非静默忽略。
+
+#### P04：缓存一致性
+- import 绑定与符号索引共享同一 `parseFile` 结果（同一 contentHash 版本），
+  不存在"符号索引更新了但绑定是旧的"的分裂。force=false 1s 跳过机制不变。
+
+### 新增测试
+- `tests/unit.code-intel-binding.test.mjs`（10 项）：
+  B01 多行 import 真实仓库 / B02 alias 绑定 / B03 绑定感知 goto confirmed /
+  B04 import 文件 ≠ 调用函数（核心纠偏）/ B04b alias 调用 / B05 findReferences 5 角色 /
+  B06 依赖图绑定感知 / B06b 覆盖缺口传播 / B07 缓存一致性 / B08 真实仓库 gui/server.mjs /
+  B09 真实仓库 alias / B10 命名空间导入
+
+### 修改文件
+- `runtime/code-index.mjs`（+180/-30）：parseImportStatement + parseImportEndLine +
+  parseFile import 段重写 + gotoDefinition confirmed + findReferences 5 角色 +
+  callRelationships 绑定感知 + resolveCallTarget localName 匹配 +
+  buildDependencyGraph 绑定去重 + impactAnalysis 覆盖缺口
+- `tools/code-intel.mjs`（+10/-5）：goto_definition 输出新增 confirmed 状态标签、
+  find_references 输出适配 5 角色
+- `tests/unit.code-intel-binding.test.mjs`（新增，~280 行）
+
+### 已知边界
+- 多行 import 的结束检测基于"含分号或引号闭合"启发式，极端格式（如尾部注释含分号）
+  可能误判——但标准 ESM 格式不受影响。
+- 动态 import()、export * from、TS 类型导入不在本模块范围。
+- confirmed 仅表示"静态绑定证据完整"，不等同于运行时调用确认（无执行、无类型推断）。
