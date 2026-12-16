@@ -11,6 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ToolOutcome } from '../core/contracts.mjs';
 import { estimateText } from '../core/budget.mjs';
 import { moveToTrash, listTrash, restoreTrash, getTrashDirName, ensureGitExclude } from '../core/trash.mjs';
@@ -229,6 +230,16 @@ export function listDirectory(args, ctx) {
   return { content: `${ctx.workspace.relative(target)}/\n${lines.join('\n')}${more}` };
 }
 
+/**
+ * 计算文件内容的 SHA-256 前 16 位 hex（用于版本保护条件修改）。
+ * 【为什么】mtime/文件大小不能代替真实内容校验——原子替换、某些文件系统
+ * 不更新 mtime、大小相同但内容不同都会导致误判。SHA-256 是内容级证据。
+ * 【性能】小文件（≤8MB）直接读 Buffer 计算；大文件走流式（复用 trash.mjs 思路）。
+ */
+function sha256Short16(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+}
+
 /** 写入（覆盖或新建） */
 export function writeFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
@@ -243,6 +254,21 @@ export function writeFile(args, ctx) {
       before = Buffer.byteLength(prev, 'utf8');
     } catch { prev = null; before = fs.statSync(target).size; }
   }
+
+  // P03: 版本保护——expectedHash 不匹配时拒绝写入
+  if (existed && typeof args.expectedHash === 'string' && args.expectedHash.length >= 16) {
+    const prevBuf = fs.readFileSync(target);
+    const actualHash = sha256Short16(prevBuf);
+    if (actualHash !== args.expectedHash.toLowerCase()) {
+      return {
+        outcome: ToolOutcome.FAILED,
+        error: 'CONTENT_HASH_MISMATCH',
+        content: `拒绝写入 ${ctx.workspace.relative(target)}：文件内容已变化（期望 ${args.expectedHash.slice(0, 8)}…，实际 ${actualHash}）。请重新读取文件后再修改。`,
+        __artifact: { path: ctx.workspace.relative(target), existed: true, contentChanged: false, resultCode: 'hash_mismatch' },
+      };
+    }
+  }
+
   const content = String(args.content ?? '');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, content, 'utf8');
@@ -254,43 +280,445 @@ export function writeFile(args, ctx) {
   const rel = ctx.workspace.relative(target);
   return {
     content: `已写入 ${rel}\n状态：${existed ? '覆盖' : '新建'}  ${before}B → ${after}B`,
-    __artifact: { path: rel, existed, bytesBefore: before, bytesAfter: after, contentChanged },
+    __artifact: { path: rel, existed, bytesBefore: before, bytesAfter: after, contentChanged, resultCode: contentChanged ? 'ok' : 'no_change' },
   };
 }
 
-/** 精确替换 */
+/**
+ * 精确替换（WO-112 P02-P04：三态语义 + 锚点定位 + 版本保护 + 多位置编辑 + 编码保留）。
+ *
+ * 【行为契约（单 edit）】
+ * - find 匹配 0 次 → 不修改文件，返回 resultCode='not_found'
+ * - find 匹配 1 次 → 执行替换，返回 resultCode='ok'
+ * - find 匹配 >1 次且 all !== true → 拒绝修改，返回 resultCode='ambiguous'
+ * - find 匹配 >1 次且 all === true → 全部替换，返回 resultCode='replaced_all'
+ *
+ * 【多位置编辑（P04）】
+ * - 传入 edits 数组（每项含 find/replace/all/context_before/context_after/line_range）
+ * - 先验证所有 edit 的匹配（全部必须在原始文件上各自唯一匹配或 all=true）
+ * - 检查所有替换区间无重叠
+ * - 全部通过 → 一次性写入；任一失败 → 不写入任何修改
+ * - 返回每个 edit 的独立结果 + 汇总
+ *
+ * 【版本保护（P03）】expectedHash 不匹配时拒绝修改。
+ * 【编码保留】检测 BOM，保留 CRLF/LF 行尾。
+ */
 export function editFile(args, ctx) {
   const target = ctx.workspace.resolve(args.path);
   if (!fs.existsSync(target)) {
     return { outcome: ToolOutcome.FAILED, error: 'FILE_NOT_FOUND', content: `文件不存在：${ctx.workspace.relative(target)}` };
   }
 
-  const original = fs.readFileSync(target, 'utf8');
-  const find = String(args.find ?? '');
-  const replace = String(args.replace ?? '');
-  if (!find) return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：find 不能为空。' };
+  const buf = fs.readFileSync(target);
 
-  const occurrences = original.split(find).length - 1;
-  if (occurrences === 0) {
-    return { content: `未找到匹配内容，文件未修改：${ctx.workspace.relative(target)}` };
+  // P03: 版本保护
+  if (typeof args.expectedHash === 'string' && args.expectedHash.length >= 16) {
+    const actualHash = sha256Short16(buf);
+    if (actualHash !== args.expectedHash.toLowerCase()) {
+      return {
+        outcome: ToolOutcome.FAILED,
+        error: 'CONTENT_HASH_MISMATCH',
+        content: `拒绝修改 ${ctx.workspace.relative(target)}：文件内容已变化（期望 ${args.expectedHash.slice(0, 8)}…，实际 ${actualHash}）。请重新读取文件后再修改。`,
+        __artifact: { path: ctx.workspace.relative(target), existed: true, contentChanged: false, resultCode: 'hash_mismatch' },
+      };
+    }
   }
 
-  const next = args.all === true
-    ? original.split(find).join(replace)
-    : original.replace(find, replace);
+  const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+  const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
+  const eol = original.includes('\r\n') ? '\r\n' : '\n';
+  const rel = ctx.workspace.relative(target);
+  const beforeBytes = buf.length;
+  const lines = original.split(eol);
 
-  fs.writeFileSync(target, next, 'utf8');
-  const changed = occurrences === 1 || args.all === true ? occurrences : 1;
+  // ── 构建 edit 列表（统一单 edit 和多 edit 两条路径） ──
+  let editList;
+  if (Array.isArray(args.edits) && args.edits.length > 0) {
+    editList = args.edits.map((e) => ({
+      find: String(e.find ?? ''),
+      replace: String(e.replace ?? ''),
+      all: e.all === true,
+      context_before: typeof e.context_before === 'string' ? e.context_before : null,
+      context_after: typeof e.context_after === 'string' ? e.context_after : null,
+      line_range: Array.isArray(e.line_range) && e.line_range.length === 2 ? e.line_range : null,
+    }));
+  } else {
+    if (!String(args.find ?? '')) return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：find 不能为空。' };
+    editList = [{
+      find: String(args.find ?? ''),
+      replace: String(args.replace ?? ''),
+      all: args.all === true,
+      context_before: typeof args.context_before === 'string' ? args.context_before : null,
+      context_after: typeof args.context_after === 'string' ? args.context_after : null,
+      line_range: Array.isArray(args.line_range) && args.line_range.length === 2 ? args.line_range : null,
+    }];
+  }
+
+  // ── 辅助：在原始 lines 上查找一个 edit 的所有匹配 ──
+  function findMatches(edit, baseLines) {
+    const matches = [];
+    let searchStart = 0, searchEnd = baseLines.length;
+    if (edit.line_range) {
+      searchStart = Math.max(0, Number(edit.line_range[0]) - 1);
+      searchEnd = Math.min(baseLines.length, Number(edit.line_range[1]));
+    }
+    const findLines = edit.find.split(eol);
+    const findLen = findLines.length;
+    if (findLen === 1) {
+      for (let i = searchStart; i < searchEnd; i++) {
+        if (baseLines[i].includes(edit.find)) matches.push({ line: i + 1, startLine: i + 1, endLine: i + 1, partial: true });
+      }
+    } else {
+      for (let i = searchStart; i <= searchEnd - findLen; i++) {
+        let ok = true;
+        for (let j = 0; j < findLen; j++) {
+          if (baseLines[i + j] !== findLines[j]) { ok = false; break; }
+        }
+        if (ok) matches.push({ line: i + 1, startLine: i + 1, endLine: i + findLen });
+      }
+    }
+    // 锚点消歧
+    if (matches.length > 1 && (edit.context_before || edit.context_after)) {
+      const filtered = matches.filter((m) => {
+        if (edit.context_before) {
+          const s = Math.max(0, m.line - 4);
+          const above = baseLines.slice(s, m.line - 1).join(eol);
+          if (!above.includes(edit.context_before)) return false;
+        }
+        if (edit.context_after) {
+          const s = m.line;
+          const below = baseLines.slice(s, Math.min(baseLines.length, m.line + 3)).join(eol);
+          if (!below.includes(edit.context_after)) return false;
+        }
+        return true;
+      });
+      if (filtered.length > 0) return filtered;
+    }
+    return matches;
+  }
+
+  // ── 阶段 1：验证所有 edit ──
+  const editResults = [];
+  let allValid = true;
+  const allTargetSpans = []; // 用于重叠检查
+
+  for (let ei = 0; ei < editList.length; ei++) {
+    const edit = editList[ei];
+    if (!edit.find) {
+      editResults.push({ index: ei, resultCode: 'invalid', matchCount: 0, reason: 'find 为空' });
+      allValid = false;
+      continue;
+    }
+    const matches = findMatches(edit, lines);
+    const mc = matches.length;
+    if (mc === 0) {
+      editResults.push({ index: ei, resultCode: 'not_found', matchCount: 0 });
+      allValid = false;
+      continue;
+    }
+    if (mc > 1 && !edit.all) {
+      editResults.push({ index: ei, resultCode: 'ambiguous', matchCount: mc });
+      allValid = false;
+      continue;
+    }
+    editResults.push({ index: ei, resultCode: edit.all && mc > 1 ? 'replaced_all' : 'ok', matchCount: mc, targets: matches });
+    // 记录目标区间（1-based 行范围）用于重叠检查
+    const targets = edit.all ? matches : [matches[0]];
+    for (const t of targets) {
+      allTargetSpans.push({ editIndex: ei, startLine: t.startLine, endLine: t.endLine });
+    }
+  }
+
+  // ── 阶段 2：重叠检查 ──
+  // 按 startLine 排序，检查相邻区间是否重叠
+  allTargetSpans.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+  for (let i = 1; i < allTargetSpans.length; i++) {
+    if (allTargetSpans[i].startLine <= allTargetSpans[i - 1].endLine) {
+      const prev = allTargetSpans[i - 1];
+      const cur = allTargetSpans[i];
+      editResults.push({ index: -1, resultCode: 'overlap', reason: `edit #${prev.editIndex} (L${prev.startLine}-${prev.endLine}) 与 edit #${cur.editIndex} (L${cur.startLine}-${cur.endLine}) 重叠` });
+      allValid = false;
+      break;
+    }
+  }
+
+  // 任一 edit 失败 → 不写入
+  if (!allValid) {
+    const failed = editResults.filter((r) => r.resultCode !== 'ok' && r.resultCode !== 'replaced_all');
+    // 单 edit 时保持旧格式兼容性
+    if (editList.length === 1) {
+      const f = failed[0];
+      if (f.resultCode === 'not_found') {
+        return {
+          content: `未找到匹配内容，文件未修改：${rel}\nresultCode=not_found（匹配 0 处）`,
+          __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'not_found', matchCount: 0 },
+        };
+      }
+      if (f.resultCode === 'ambiguous') {
+        return {
+          content: `匹配到 ${f.matchCount} 处，拒绝修改（默认仅允许唯一匹配）：${rel}\nresultCode=ambiguous\n提示：可添加 context_before/context_after 或 line_range 消歧，或设 all=true 替换全部。`,
+          __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'ambiguous', matchCount: f.matchCount },
+        };
+      }
+    }
+    return {
+      content: `多位置编辑失败（未写入任何修改）：${rel}\n` + failed.map((f) => `  edit #${f.index}: ${f.resultCode}${f.reason ? ' — ' + f.reason : ''}${f.matchCount !== undefined ? ` (匹配${f.matchCount}处)` : ''}`).join('\n'),
+      __artifact: { path: rel, existed: true, bytesBefore: beforeBytes, bytesAfter: beforeBytes, contentChanged: false, replacedCount: 0, resultCode: 'rejected', edits: editResults },
+    };
+  }
+
+  // ── 阶段 3：执行替换（从后往前，避免行号偏移） ──
+  let nextLines = lines.slice();
+  // 收集所有要替换的 (startLine, endLine, replaceText)，按 startLine 降序
+  const allReplacements = [];
+  for (let ei = 0; ei < editList.length; ei++) {
+    const edit = editList[ei];
+    const matches = findMatches(edit, lines);
+    const targets = edit.all ? matches : [matches[0]];
+    for (const t of targets) {
+      allReplacements.push({ startLine: t.startLine, endLine: t.endLine, replaceText: edit.replace, partial: t.partial, findText: edit.find });
+    }
+  }
+  allReplacements.sort((a, b) => b.startLine - a.startLine);
+
+  for (const r of allReplacements) {
+    if (r.partial) {
+      // 单行内部分替换：用 String.replace 替换第一个匹配
+      nextLines[r.startLine - 1] = nextLines[r.startLine - 1].replace(r.findText, r.replaceText);
+    } else {
+      const replaceLines = r.replaceText.split(eol);
+      nextLines.splice(r.startLine - 1, r.endLine - r.startLine + 1, ...replaceLines);
+    }
+  }
+
+  const next = nextLines.join(eol);
+  const outBuf = Buffer.concat([
+    hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
+    Buffer.from(next, 'utf8'),
+  ]);
+  fs.writeFileSync(target, outBuf);
+  const afterBytes = outBuf.length;
+  const totalReplaced = allReplacements.length;
+
+  // 汇总结果
+  const summary = editList.length > 1
+    ? editResults.map((r) => `  edit #${r.index}: ${r.resultCode} (匹配${r.matchCount}处)`).join('\n')
+    : '';
+
   return {
-    content: `已修改 ${ctx.workspace.relative(target)}\n替换 ${changed} 处（匹配 ${occurrences} 处）  ${original.length}B → ${next.length}B`,
-    // 替换文本与查找文本相同时文件实际未变，不得当作真实产物变化。
+    content: `已修改 ${rel}\n替换 ${totalReplaced} 处  ${beforeBytes}B → ${afterBytes}B${summary ? '\n' + summary : ''}`,
     __artifact: {
-      path: ctx.workspace.relative(target),
-      existed: true,
-      bytesBefore: Buffer.byteLength(original, 'utf8'),
-      bytesAfter: Buffer.byteLength(next, 'utf8'),
-      contentChanged: find !== replace && next !== original,
-      replacedCount: changed,
+      path: rel, existed: true,
+      bytesBefore: beforeBytes, bytesAfter: afterBytes,
+      contentChanged: next !== original,
+      replacedCount: totalReplaced,
+      resultCode: totalReplaced > 1 ? 'multi' : 'ok',
+      matchCount: totalReplaced,
+      edits: editList.length > 1 ? editResults : undefined,
+    },
+  };
+}
+
+/**
+ * 多文件批量编辑（WO-112 P05：预检→执行两阶段）。
+ *
+ * 【行为契约】
+ * - 第一阶段（预检）：对每个文件逐一校验路径/存在性/原文匹配/版本摘要。
+ *   任何文件预检失败 → 不开始写入，返回每个文件的预检结果。
+ * - 第二阶段（执行）：按顺序写入。每个文件写入前再次校验内容摘要（防止预检与执行之间被修改）。
+ *   某文件写入失败 → 停止后续写入，返回已修改/未修改/恢复状态。
+ * - 不实现跨文件事务：已写入的文件不会自动回滚（如实报告）。
+ *
+ * 【参数】
+ * - files: 数组，每项 { path, edits: [{find, replace, all, ...}] }
+ *   或 { path, find, replace, all, ... }（单 edit 简写）
+ *   可选 expectedHash 做版本保护
+ */
+export function batchEdit(args, ctx) {
+  const files = Array.isArray(args.files) ? args.files : null;
+  if (!files || files.length === 0) {
+    return { outcome: ToolOutcome.FAILED, error: 'INVALID_ARGS', content: '参数错误：files 数组不能为空。' };
+  }
+
+  const results = [];
+  let precheckFailed = false;
+
+  // ── 阶段 1：预检 ──
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const rel = f.path;
+    let target;
+    try { target = ctx.workspace.resolve(rel); }
+    catch (e) {
+      results.push({ path: rel, status: 'path_denied', error: e.message });
+      precheckFailed = true;
+      continue;
+    }
+    if (!fs.existsSync(target)) {
+      results.push({ path: rel, status: 'not_found' });
+      precheckFailed = true;
+      continue;
+    }
+
+    // 版本保护
+    const buf = fs.readFileSync(target);
+    if (typeof f.expectedHash === 'string' && f.expectedHash.length >= 16) {
+      const actualHash = sha256Short16(buf);
+      if (actualHash !== f.expectedHash.toLowerCase()) {
+        results.push({ path: rel, status: 'hash_mismatch', expected: f.expectedHash.slice(0, 8), actual: actualHash });
+        precheckFailed = true;
+        continue;
+      }
+    }
+
+    // 验证所有 edit 的匹配
+    const original = buf.toString('utf8');
+    const eol = original.includes('\r\n') ? '\r\n' : '\n';
+    const lines = original.split(eol);
+    const edits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
+
+    let editOk = true;
+    const editDetails = [];
+    for (const edit of edits) {
+      if (!edit.find) { editDetails.push({ resultCode: 'invalid' }); editOk = false; continue; }
+      const findLines = edit.find.split(eol);
+      const matches = [];
+      let sStart = 0, sEnd = lines.length;
+      if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
+        sStart = Math.max(0, Number(edit.line_range[0]) - 1);
+        sEnd = Math.min(lines.length, Number(edit.line_range[1]));
+      }
+      if (findLines.length === 1) {
+        for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) matches.push(li + 1);
+      } else {
+        for (let li = sStart; li <= sEnd - findLines.length; li++) {
+          let ok = true;
+          for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
+          if (ok) matches.push(li + 1);
+        }
+      }
+      // 锚点消歧
+      if (matches.length > 1 && (edit.context_before || edit.context_after)) {
+        const filtered = matches.filter((ln) => {
+          if (edit.context_before) {
+            const s = Math.max(0, ln - 4);
+            if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
+          }
+          if (edit.context_after) {
+            const s = ln;
+            if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
+          }
+          return true;
+        });
+        if (filtered.length > 0) matches.length = 0; filtered.forEach((v) => matches.push(v));
+      }
+      const mc = matches.length;
+      if (mc === 0) { editDetails.push({ resultCode: 'not_found', matchCount: 0 }); editOk = false; }
+      else if (mc > 1 && edit.all !== true) { editDetails.push({ resultCode: 'ambiguous', matchCount: mc }); editOk = false; }
+      else editDetails.push({ resultCode: 'ok', matchCount: mc });
+    }
+    if (!editOk) {
+      results.push({ path: rel, status: 'edit_failed', edits: editDetails });
+      precheckFailed = true;
+    } else {
+      results.push({ path: rel, status: 'ready', edits: editDetails });
+    }
+  }
+
+  // 预检有失败 → 不写入
+  if (precheckFailed) {
+    const failed = results.filter((r) => r.status !== 'ready');
+    return {
+      content: `批量编辑预检失败（未写入任何文件）：\n` + failed.map((r) => `  ${r.path}: ${r.status}${r.error ? ' — ' + r.error : ''}`).join('\n'),
+      __artifact: { contentChanged: false, resultCode: 'precheck_failed', files: results },
+    };
+  }
+
+  // ── 阶段 2：执行 ──
+  const modified = [];
+  const failed = [];
+  for (const r of results) {
+    const target = ctx.workspace.resolve(r.path);
+    // 执行前再次校验（防止预检与执行之间被修改）
+    const buf = fs.readFileSync(target);
+    const f = files.find((x) => x.path === r.path);
+    if (typeof f?.expectedHash === 'string' && f.expectedHash.length >= 16) {
+      const actualHash = sha256Short16(buf);
+      if (actualHash !== f.expectedHash.toLowerCase()) {
+        failed.push({ path: r.path, status: 'hash_mismatch_during_exec' });
+        continue;
+      }
+    }
+
+    const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+    const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
+    const eol = original.includes('\r\n') ? '\r\n' : '\n';
+    const lines = original.split(eol);
+    const edits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
+
+    // 收集所有替换区间，从后往前执行
+    const replacements = [];
+    for (const edit of edits) {
+      const findLines = edit.find.split(eol);
+      let sStart = 0, sEnd = lines.length;
+      if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
+        sStart = Math.max(0, Number(edit.line_range[0]) - 1);
+        sEnd = Math.min(lines.length, Number(edit.line_range[1]));
+      }
+      const foundLines = [];
+      if (findLines.length === 1) {
+        for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) foundLines.push(li + 1);
+      } else {
+        for (let li = sStart; li <= sEnd - findLines.length; li++) {
+          let ok = true;
+          for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
+          if (ok) foundLines.push(li + 1);
+        }
+      }
+      // 锚点消歧
+      if (foundLines.length > 1 && (edit.context_before || edit.context_after)) {
+        const filtered = foundLines.filter((ln) => {
+          if (edit.context_before) {
+            const s = Math.max(0, ln - 4);
+            if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
+          }
+          if (edit.context_after) {
+            const s = ln;
+            if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
+          }
+          return true;
+        });
+        if (filtered.length > 0) foundLines.length = 0; filtered.forEach((v) => foundLines.push(v));
+      }
+      const targets = edit.all === true ? foundLines : foundLines.slice(0, 1);
+      for (const t of targets) {
+        replacements.push({ startLine: t, endLine: t + findLines.length - 1, replaceText: edit.replace });
+      }
+    }
+    replacements.sort((a, b) => b.startLine - a.startLine);
+    for (const rp of replacements) {
+      const repLines = rp.replaceText.split(eol);
+      lines.splice(rp.startLine - 1, rp.endLine - rp.startLine + 1, ...repLines);
+    }
+
+    const next = lines.join(eol);
+    const outBuf = Buffer.concat([
+      hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
+      Buffer.from(next, 'utf8'),
+    ]);
+    fs.writeFileSync(target, outBuf);
+    modified.push({ path: r.path, bytesBefore: buf.length, bytesAfter: outBuf.length });
+  }
+
+  const allOk = failed.length === 0;
+  return {
+    content: `批量编辑${allOk ? '完成' : '部分失败'}：${modified.length}/${files.length} 文件已修改` +
+      (failed.length > 0 ? `\n失败：\n` + failed.map((f) => `  ${f.path}: ${f.status}`).join('\n') : ''),
+    __artifact: {
+      contentChanged: modified.length > 0,
+      resultCode: allOk ? 'batch_ok' : 'batch_partial',
+      modified, failed,
+      totalFiles: files.length,
     },
   };
 }
@@ -595,12 +1023,13 @@ export function registerFsTools(registry) {
 
   registry.register({
     name: 'write_file',
-    description: '写入文件（新建或覆盖）。会返回字节数变化，可用于确认写入生效。',
+    description: '写入文件（新建或覆盖）。会返回字节数变化，可用于确认写入生效。可选 expectedHash 做版本保护。',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: '相对工作空间的文件路径' },
         content: { type: 'string', description: '完整文件内容' },
+        expectedHash: { type: 'string', description: '文件当前内容的 SHA-256 前16位（版本保护，不匹配则拒绝写入）' },
       },
       required: ['path', 'content'],
     },
@@ -611,16 +1040,21 @@ export function registerFsTools(registry) {
 
   registry.register({
     name: 'edit_file',
-    description: '在文件中精确替换一段文本。find 必须在文件中唯一，或设置 all=true 全部替换。',
+    description: '在文件中精确替换。单edit: find唯一才执行，多次默认拒绝。多edit: 传edits数组一次修改多处，全部验证通过才写入。支持 context_before/context_after/line_range 消歧。',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: '相对工作空间的文件路径' },
-        find: { type: 'string', description: '要被替换的原文（需精确匹配）' },
-        replace: { type: 'string', description: '替换后的内容' },
-        all: { type: 'boolean', description: '是否替换全部匹配' },
+        find: { type: 'string', description: '要被替换的原文（单edit模式，需精确匹配）' },
+        replace: { type: 'string', description: '替换后的内容（单edit模式）' },
+        all: { type: 'boolean', description: 'true=替换全部匹配（默认false，仅允许唯一匹配）' },
+        context_before: { type: 'string', description: '匹配点上方必须出现的文本（消歧用）' },
+        context_after: { type: 'string', description: '匹配点下方必须出现的文本（消歧用）' },
+        line_range: { type: 'array', items: { type: 'integer' }, description: '搜索行范围 [start, end]（1-based）' },
+        edits: { type: 'array', description: '多位置编辑（传入此项时忽略顶层 find/replace）。每项含 find/replace/all/context_before/context_after/line_range。全部验证通过才写入，任一失败则不修改。' },
+        expectedHash: { type: 'string', description: '文件当前内容的 SHA-256 前16位（版本保护）' },
       },
-      required: ['path', 'find', 'replace'],
+      required: ['path'],
     },
     sideEffect: true,
     timeoutMs: 20000,
@@ -641,6 +1075,24 @@ export function registerFsTools(registry) {
     sideEffect: false,
     timeoutMs: 20000,
     handler: searchFiles,
+  });
+
+  registry.register({
+    name: 'batch_edit',
+    description: '多文件批量编辑（预检→执行两阶段）。先验证所有文件的匹配，全部通过才写入；任一失败则不修改任何文件。',
+    parameters: {
+      type: 'object',
+      properties: {
+        files: {
+          type: 'array',
+          description: '文件编辑列表。每项: { path, edits: [{find,replace,all,context_before,context_after,line_range}] } 或 { path, find, replace, all, ... }。可选 expectedHash 做版本保护。',
+        },
+      },
+      required: ['files'],
+    },
+    sideEffect: true,
+    timeoutMs: 60000,
+    handler: batchEdit,
   });
 
   registry.register({

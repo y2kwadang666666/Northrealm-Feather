@@ -22,7 +22,7 @@ cli/main.mjs                      Entry point: run / chat / resume / sessions / 
    │      ├── core/task.mjs       Task delegation (delegate_task; subtask context isolation)
    │      ├── models/gateway.mjs  Model gateway (SSE streaming + incremental tool calls + error classification + bounded retry)
    │      ├── tools/registry.mjs  Tool execution (schema validation / timeout / cancel / output budget / artifact archiving)
-   │      │      ├── tools/fs.mjs      list / read / write / edit / search / read_output
+   │      │      ├── tools/fs.mjs      list / read / write / edit (tristate + anchors + hash + multi) / batch_edit / search / read_output
    │      │      └── tools/terminal.mjs execute_command (cancellable, kills the process tree, gated by policy)
    │      └── storage/session.mjs Session persistence (meta + events.jsonl + artifacts) + findTask
    │             └── core/events.mjs       Append-only JSONL event store

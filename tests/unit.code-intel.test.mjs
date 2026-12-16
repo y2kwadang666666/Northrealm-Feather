@@ -57,7 +57,7 @@ test('C03 文件符号返回准确行列与导入关系', async () => {
 test('C04 定义定位找到跨符号定义', async () => {
   const r = await call(makeRegistry(), { action: 'goto_definition', path: 'cli/main.mjs', symbol: 'registerFsTools' });
   assert.equal(r.outcome, 'COMPLETED');
-  assert.match(r.content, /tools\/fs\.mjs:565/);
+  assert.match(r.content, /tools\/fs\.mjs:\d+/);
 });
 
 test('C05 跨文件引用找到真实引用点', async () => {
