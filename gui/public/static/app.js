@@ -1310,6 +1310,105 @@ async function refreshStatusPanel() {
     const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}/status`);
     if (!r.ok) return;
     renderStatusPanel(await r.json());
+    // 【R1 P08】刷新文件变更面板
+    refreshChangePanel();
+  } catch { /* 网络抖动不打断 UI */ }
+}
+
+/**
+ * 【R1 P08】文件变更面板：显示当前会话的任务文件变更列表 + 撤销按钮。
+ * 在 status 面板刷新时同步更新。
+ */
+async function refreshChangePanel() {
+  if (!currentSessionId) return;
+  const panel = $('#change-panel');
+  if (!panel) return;
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}/changes`);
+    if (!r.ok) { panel.innerHTML = ''; return; }
+    const data = await r.json();
+    if (data.status === 'no_snapshot') {
+      panel.innerHTML = `<div class="change-empty">${lang === 'zh' ? '暂无文件变更' : 'No file changes'}</div>`;
+      return;
+    }
+    if (data.status === 'multiple_tasks') {
+      let html = '<div class="change-list">';
+      for (const t of data.tasks) {
+        html += `<div class="change-task">
+          <div class="change-task-header"><span class="change-task-id">${esc(t.taskId)}</span>
+            <span class="change-task-count">${t.total} files (${t.reverted} reverted)</span></div>
+          <div class="change-files">`;
+        for (const f of t.files) {
+          const mark = f.reverted ? '↩' : (f.type === 'deleted' ? '✗' : f.type === 'create' ? '+' : 'M');
+          const cls = f.reverted ? 'change-reverted' : (f.type === 'deleted' ? 'change-deleted' : f.type === 'create' ? 'change-created' : 'change-modified');
+          html += `<div class="change-file ${cls}">
+            <span class="change-mark">${mark}</span>
+            <span class="change-path">${esc(f.path)}</span>
+            ${!f.reverted ? `<button class="change-revert-btn" data-task="${esc(t.taskId)}" data-file="${esc(f.path)}">${lang === 'zh' ? '撤销' : 'Revert'}</button>` : ''}
+          </div>`;
+        }
+        html += `</div>
+          <button class="change-revert-all-btn" data-task="${esc(t.taskId)}">${lang === 'zh' ? '撤销全部' : 'Revert All'}</button>
+        </div>`;
+      }
+      html += '</div>';
+      panel.innerHTML = html;
+    } else {
+      let html = '<div class="change-list"><div class="change-files">';
+      for (const f of data.files) {
+        const mark = f.reverted ? '↩' : (f.type === 'deleted' ? '✗' : f.type === 'create' ? '+' : 'M');
+        const cls = f.reverted ? 'change-reverted' : (f.type === 'deleted' ? 'change-deleted' : f.type === 'create' ? 'change-created' : 'change-modified');
+        html += `<div class="change-file ${cls}">
+          <span class="change-mark">${mark}</span>
+          <span class="change-path">${esc(f.path)}</span>
+          ${!f.reverted ? `<button class="change-revert-btn" data-file="${esc(f.path)}">${lang === 'zh' ? '撤销' : 'Revert'}</button>` : ''}
+        </div>`;
+      }
+      html += `</div><button class="change-revert-all-btn">${lang === 'zh' ? '撤销全部' : 'Revert All'}</button></div>`;
+      panel.innerHTML = html;
+    }
+    // 绑定撤销按钮
+    panel.querySelectorAll('.change-revert-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const taskId = btn.dataset.task;
+        const file = btn.dataset.file;
+        if (!confirm(lang === 'zh' ? `确认撤销 ${file}？` : `Confirm revert ${file}?`)) return;
+        try {
+          const body = { file };
+          if (taskId) body.taskId = taskId;
+          const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}/revert`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          const result = await r.json();
+          if (r.ok) {
+            addSystemMessage(lang === 'zh' ? `✓ ${result.message || '已撤销'}` : `✓ ${result.message || 'Reverted'}`);
+          } else {
+            addSystemMessage(`✗ ${result.message || result.error || 'Revert failed'}`);
+          }
+          refreshChangePanel();
+        } catch (e) { addSystemMessage('✗ ' + e.message); }
+      });
+    });
+    panel.querySelectorAll('.change-revert-all-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const taskId = btn.dataset.task;
+        if (!confirm(lang === 'zh' ? '确认撤销所有文件变更？' : 'Confirm revert all file changes?')) return;
+        try {
+          const body = {};
+          if (taskId) body.taskId = taskId;
+          const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}/revert`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          const result = await r.json();
+          if (r.ok) {
+            addSystemMessage(`${lang === 'zh' ? '✓ 已撤销' : '✓ Reverted'}: ${result.restored} ${lang === 'zh' ? '恢复' : 'restored'}, ${result.conflicts} conflicts, ${result.failed} failed`);
+          } else {
+            addSystemMessage(`✗ ${result.error || 'Revert failed'}`);
+          }
+          refreshChangePanel();
+        } catch (e) { addSystemMessage('✗ ' + e.message); }
+      });
+    });
   } catch { /* 网络抖动不打断 UI */ }
 }
 

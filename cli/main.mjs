@@ -849,17 +849,36 @@ async function main() {
   } else if (cmd === 'doctor') {
     await cmdDoctor(cfg, t);
   } else if (cmd === 'revert') {
-    // 【NRF-WO-113】文件撤销命令：feather revert <sessionId> [--file <relPath>] [--all]
-    const { getChangeList, revertFile, revertTask } = await import('../core/task-snapshot.mjs');
+    // 【R1 P01】文件撤销命令：feather revert <sessionId> [taskId] [--file <relPath>]
+    // R1 起支持第二个位置参数 taskId 指定同一会话内的特定任务
+    const { snapshotDirOf, listTaskSnapshots, revertFile, revertTask } = await import('../core/task-snapshot.mjs');
     const sessionId = args._[1];
-    if (!sessionId) { console.error('Usage: feather revert <sessionId> [--file <relPath>] [--all]'); process.exit(2); }
+    if (!sessionId) { console.error('Usage: feather revert <sessionId> [taskId] [--file <relPath>]'); process.exit(2); }
     const { home } = { home: cfg.home };
     const { homePaths } = await import('../runtime/appRoot.mjs');
     const hp = homePaths(home);
     const dataDir = cfg.dataDir || hp.dataDir;
-    const sessionDir = path.join(dataDir, 'snapshots', sessionId);
-    const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(sessionDir, 'manifest.json'), 'utf8')); } catch { return null; } })();
-    if (!manifest) { console.error(`No snapshot found for session ${sessionId}`); process.exit(1); }
+    // R1: 第二个位置参数可选为 taskId
+    const taskId = args._[2] || null;
+    let sessionDir, manifest;
+    if (taskId) {
+      // 显式指定 taskId
+      sessionDir = snapshotDirOf(dataDir, sessionId, taskId);
+      manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(sessionDir, 'manifest.json'), 'utf8')); } catch { return null; } })();
+      if (!manifest) { console.error(`No snapshot found for session ${sessionId}, task ${taskId}`); process.exit(1); }
+    } else {
+      // 未指定 taskId：若只有 1 个任务快照则直接用；多个则提示用户选择
+      const tasks = listTaskSnapshots(dataDir, sessionId);
+      if (tasks.length === 0) { console.error(`No snapshot found for session ${sessionId}`); process.exit(1); }
+      if (tasks.length > 1) {
+        console.error(`Session ${sessionId} has ${tasks.length} task snapshots: ${tasks.join(', ')}`);
+        console.error('Usage: feather revert <sessionId> <taskId> [--file <relPath>]');
+        process.exit(1);
+      }
+      sessionDir = snapshotDirOf(dataDir, sessionId, tasks[0]);
+      manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(sessionDir, 'manifest.json'), 'utf8')); } catch { return null; } })();
+      if (!manifest) { console.error(`No snapshot found for session ${sessionId}`); process.exit(1); }
+    }
     const wsRoot = manifest.workspaceRoot;
     if (args.file) {
       const result = await revertFile({ sessionDir, workspaceRoot: wsRoot, relPath: args.file, dataDir });
@@ -872,18 +891,36 @@ async function main() {
       if (result.conflicts > 0 || result.failed > 0) process.exit(1);
     }
   } else if (cmd === 'changes') {
-    // 【NRF-WO-113】查看任务文件变更清单：feather changes <sessionId>
-    const { getChangeList } = await import('../core/task-snapshot.mjs');
+    // 【R1 P01】查看任务文件变更清单：feather changes <sessionId> [taskId]
+    const { getChangeList, snapshotDirOf, listTaskSnapshots } = await import('../core/task-snapshot.mjs');
     const sessionId = args._[1];
-    if (!sessionId) { console.error('Usage: feather changes <sessionId>'); process.exit(2); }
+    if (!sessionId) { console.error('Usage: feather changes <sessionId> [taskId]'); process.exit(2); }
     const { home } = { home: cfg.home };
     const { homePaths } = await import('../runtime/appRoot.mjs');
     const hp = homePaths(home);
     const dataDir = cfg.dataDir || hp.dataDir;
-    const sessionDir = path.join(dataDir, 'snapshots', sessionId);
+    const taskId = args._[2] || null;
+    let sessionDir;
+    if (taskId) {
+      sessionDir = snapshotDirOf(dataDir, sessionId, taskId);
+    } else {
+      const tasks = listTaskSnapshots(dataDir, sessionId);
+      if (tasks.length === 0) { console.log(`No file changes recorded for session ${sessionId}`); return; }
+      if (tasks.length > 1) {
+        console.log(`Session ${sessionId} has ${tasks.length} task snapshots:`);
+        for (const t of tasks) {
+          const d = snapshotDirOf(dataDir, sessionId, t);
+          const l = getChangeList({ sessionDir: d });
+          console.log(`  ${t}: ${l.total} file(s) (${l.reverted} reverted) [${l.status}]`);
+        }
+        console.log('Use: feather changes <sessionId> <taskId>');
+        return;
+      }
+      sessionDir = snapshotDirOf(dataDir, sessionId, tasks[0]);
+    }
     const list = getChangeList({ sessionDir });
-    if (list.status === 'no_snapshot') { console.log(`No file changes recorded for session ${sessionId}`); return; }
-    console.log(`Session ${sessionId} — ${list.total} file(s) changed (${list.reverted} reverted):`);
+    if (list.status === 'no_snapshot') { console.log(`No file changes recorded`); return; }
+    console.log(`${list.total} file(s) changed (${list.reverted} reverted) [${list.status}]:`);
     for (const f of list.files) {
       const mark = f.reverted ? '↩' : (f.type === 'deleted' ? '✗' : f.type === 'create' ? '+' : 'M');
       console.log(`  ${mark} ${f.path}  (${f.type}${f.reverted ? ', reverted' : ''})`);

@@ -1465,6 +1465,29 @@ body.preview-maximized #preview-panel .doc-content { padding: 18px 28px 48px; }
 }
 .panel-updated { font-size: 10px; color: var(--text-3); }
 
+/* 【R1 P08】文件变更面板 */
+#change-panel { margin-top: 10px; }
+.change-empty { font-size: 11px; color: var(--text-3); padding: 8px 0; }
+.change-list { display: flex; flex-direction: column; gap: 8px; }
+.change-task { background: var(--glass-card); border-radius: 8px; padding: 10px 12px; }
+.change-task-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.change-task-id { font-size: 10px; font-weight: 600; color: var(--text-2); }
+.change-task-count { font-size: 10px; color: var(--text-3); }
+.change-files { display: flex; flex-direction: column; gap: 4px; }
+.change-file { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 5px; font-size: 11px; background: var(--bg-2); }
+.change-mark { width: 14px; text-align: center; font-weight: 700; flex-shrink: 0; }
+.change-modified .change-mark { color: #f0a020; }
+.change-created .change-mark { color: #4caf50; }
+.change-deleted .change-mark { color: #f44336; }
+.change-reverted .change-mark { color: var(--text-3); }
+.change-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+.change-revert-btn, .change-revert-all-btn {
+  font-size: 10px; padding: 2px 8px; border: 1px solid var(--border);
+  border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; flex-shrink: 0;
+}
+.change-revert-btn:hover, .change-revert-all-btn:hover { background: var(--bg-3); color: var(--text-1); }
+.change-revert-all-btn { margin-top: 8px; align-self: flex-start; }
+
 .panel-scroll { flex: 1; overflow-y: auto; padding: 0 14px 18px; }
 
 .status-card {

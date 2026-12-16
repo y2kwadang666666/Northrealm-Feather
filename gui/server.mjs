@@ -1288,6 +1288,78 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+ // 【R1 P08】文件变更查询：GET /api/sessions/:id/changes [?taskId=xxx]
+    if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/changes') && req.method === 'GET') {
+      const id = pathname.split('/')[3];
+      const url = new URL(req.url, 'http://localhost');
+      const taskId = url.searchParams.get('taskId') || null;
+      try {
+        const { getChangeList, snapshotDirOf, listTaskSnapshots } = await import('../core/task-snapshot.mjs');
+        const dataDir = HP.dataDir;
+        let result;
+        if (taskId) {
+          const sessionDir = snapshotDirOf(dataDir, id, taskId);
+          result = getChangeList({ sessionDir });
+        } else {
+          // 无 taskId：列出所有任务快照
+          const tasks = listTaskSnapshots(dataDir, id);
+          if (tasks.length === 0) {
+            json(res, 200, { status: 'no_snapshot', files: [], total: 0, reverted: 0, tasks: [] });
+            return;
+          }
+          const allTasks = tasks.map((t) => {
+            const d = snapshotDirOf(dataDir, id, t);
+            return { taskId: t, ...getChangeList({ sessionDir: d }) };
+          });
+          json(res, 200, { status: 'multiple_tasks', tasks: allTasks });
+          return;
+        }
+        json(res, 200, result);
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
+ // 【R1 P08】文件撤销：POST /api/sessions/:id/revert
+    if (pathname.startsWith('/api/sessions/') && pathname.endsWith('/revert') && req.method === 'POST') {
+      const id = pathname.split('/')[3];
+      const body = await readBody(req);
+      const { taskId, file } = body;
+      try {
+        const { revertFile, revertTask, snapshotDirOf, listTaskSnapshots } = await import('../core/task-snapshot.mjs');
+        const dataDir = HP.dataDir;
+        let sessionDir;
+        if (taskId) {
+          sessionDir = snapshotDirOf(dataDir, id, taskId);
+        } else {
+          const tasks = listTaskSnapshots(dataDir, id);
+          if (tasks.length === 0) { json(res, 404, { error: 'no snapshot' }); return; }
+          if (tasks.length > 1) { json(res, 400, { error: 'multiple_tasks', tasks }); return; }
+          sessionDir = snapshotDirOf(dataDir, id, tasks[0]);
+        }
+        const manifest = (() => { try { return JSON.parse(fs.readFileSync(path.join(sessionDir, 'manifest.json'), 'utf8')); } catch { return null; } })();
+        if (!manifest) { json(res, 404, { error: 'no snapshot found' }); return; }
+        // 任务正在运行时拒绝撤销（防止覆盖正在进行的修改）
+        const activeSession = sessions.get(id);
+        if (activeSession?.lastTask && ['RUNNING', 'WAITING'].includes(activeSession.lastTask.state)) {
+          json(res, 409, { error: 'task_in_progress', state: activeSession.lastTask.state });
+          return;
+        }
+        const wsRoot = manifest.workspaceRoot;
+        if (file) {
+          const result = await revertFile({ sessionDir, workspaceRoot: wsRoot, relPath: file, dataDir });
+          json(res, result.ok ? 200 : 409, result);
+        } else {
+          const result = await revertTask({ sessionDir, workspaceRoot: wsRoot, dataDir });
+          json(res, result.ok ? 200 : 409, result);
+        }
+      } catch (e) {
+        json(res, 500, { error: e.message });
+      }
+      return;
+    }
+
  // API: 删除会话
     if (pathname.startsWith('/api/sessions/') && req.method === 'DELETE') {
       const id = pathname.split('/').pop();
