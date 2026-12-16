@@ -27,6 +27,9 @@ import { registerTerminalTools } from '../tools/terminal.mjs';
 // 【为什么】CLI 与 GUI 必须共享同一创作能力，纯文本模型也能靠 render_preview 的文本证据交付 SVG/HTML 作品。
 // 【关联】与 gui/server.mjs createRegistry 的注册集合保持一致。
 import { registerRenderTools } from '../tools/render.mjs';
+// code_intel：统一代码智能查询（符号/定义/引用/导入/诊断），让 CLI 的 Agent 也能少读源码多查结构。
+// 静态词法索引为主，无语言服务器时如实降级，不侵入用户配置。
+import { registerCodeIntelTools } from '../tools/code-intel.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { registerBlueprintCheckTools } from '../tools/blueprint-check.mjs';
 import { createHttpGetTool } from '../tools/http.mjs';
@@ -190,6 +193,7 @@ async function bootstrap(cfg) {
   registerTerminalTools(registry);
   // 创作闭环：CLI 模型同样可渲染 SVG/HTML/动态项目并读取结构化文本结果。
   registerRenderTools(registry);
+  registerCodeIntelTools(registry); // 代码智能：以符号查询替代反复 read_file
   // 第四阶段：轻量 HTTP 访问（Node 内置 http/https/net/tls，零依赖）
   // 代理配置独立于模型调用：模型走本地 baseURL 直连，http_get 可通过 proxy 字段翻墙
   registry.register(createHttpGetTool({ configObj: cfg }));

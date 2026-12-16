@@ -43,6 +43,9 @@ import { registerTerminalTools } from '../tools/terminal.mjs';
 // 【为什么】双 Agent 的 Developer 需要能渲染并核验视觉作品；Reviewer 走只读白名单，不能获得该工具。
 // 【关联】buildRegistry(whiteSet=null) 给 Developer 返回 full；reviewMode 时不会注册，保持 Fail-Closed。
 import { registerRenderTools } from '../tools/render.mjs';
+// code_intel：只读代码智能查询。Developer 全量可用；Reviewer 加入只读白名单（它不写文件、不执行任意命令，
+// 只是查询符号/引用/诊断，与 read_file/search_files 同类，能提升审核效率且无副作用）。
+import { registerCodeIntelTools } from '../tools/code-intel.mjs';
 import { registerReviewTools, hashWorkspaceSources } from '../tools/review.mjs';
 import { workspaceFingerprint } from '../runtime/workspace-fingerprint.mjs';
 
@@ -483,6 +486,9 @@ export async function runDualAgent({
     registerDocumentCreateTools(full);
     //  Developer 全量工具集可渲染作品；Reviewer 不注册，避免只读角色产生 PNG 副作用。
     if (!reviewMode) registerRenderTools(full);
+    // code_intel 只读无副作用：Developer 与 Reviewer 都需要。注册到 full 后由下方白名单过滤，
+    // Reviewer 是否能用取决于 revWhiteSet 是否包含 code_intel（见下方，已加入）。
+    registerCodeIntelTools(full);
     if (!whiteSet) return full;   // null → 全量（Developer 需要 write/edit/execute）
     const out = createToolRegistry({ maxOutputChars, artifactDir });
     for (const def of full.list()) {
@@ -562,10 +568,11 @@ export async function runDualAgent({
  // 【R1 权限收口】不再给 Reviewer 注册通用 execute_command（实测 shell 重定向可改源码）。
  // 改用受限的 verify_syntax / run_test（参数化、不经 shell、源码哈希可审计），
  // 由 buildRegistry(reviewMode=true) 在 out 上额外注册。
- const revWhiteSet = new Set([
-   ...(revToolList ?? []),
-   'read_file', 'list_directory', 'search_files',
- ]);
+const revWhiteSet = new Set([
+  ...(revToolList ?? []),
+  'read_file', 'list_directory', 'search_files',
+  'code_intel', // 只读代码智能查询：提升 Reviewer 跨文件核验效率，无写入/无命令执行副作用
+]);
  const revReg = buildRegistry(revWhiteSet, {
    maxOutputChars: revConfig.maxOutputChars ?? 8000,
    artifactDir: revSess.artifactDir,

@@ -40,6 +40,8 @@ import { registerDocumentCreateTools } from '../tools/document-create.mjs';
 import { registerTerminalTools } from '../tools/terminal.mjs';
 import { registerMemoryTools } from '../tools/memory.mjs';
 import { registerRenderTools } from '../tools/render.mjs';
+// code_intel：GUI 普通对话与 Arena 的双 Developer 都注册，代码理解能力在所有执行入口一致可用。
+import { registerCodeIntelTools } from '../tools/code-intel.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
 import { planTaskAssignment, decideReviewRisk, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
@@ -160,6 +162,7 @@ function createRegistry() {
   // 与 CLI 使用同一 DATA_DIR + WORKSPACE，保证两套入口记忆行为一致（同一数据根）。
   registerMemoryTools(registry, { dataDir: DATA_DIR, workspace: createWorkspaceGuard(WORKSPACE) });
   registerRenderTools(registry);
+  registerCodeIntelTools(registry); // GUI 普通对话代码智能查询
   return registry;
 }
 
@@ -178,6 +181,7 @@ function createArenaRegistry(ws) {
   registerDocumentCreateTools(registry, createWorkspaceGuard(ws));
   registerTerminalTools(registry, createWorkspaceGuard(ws));
   registerRenderTools(registry);
+  registerCodeIntelTools(registry); // Arena 独立工作区代码智能查询（按 ws 隔离）
   return registry;
 }
 
