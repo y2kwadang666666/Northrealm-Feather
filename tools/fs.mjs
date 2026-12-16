@@ -467,38 +467,86 @@ export function editFile(args, ctx) {
     };
   }
 
-  // ── 阶段 3：执行替换（从后往前，避免行号偏移） ──
-  let nextLines = lines.slice();
-  // 收集所有要替换的 (startLine, endLine, replaceText)，按 startLine 降序
-  const allReplacements = [];
-  for (let ei = 0; ei < editList.length; ei++) {
-    const edit = editList[ei];
-    const matches = findMatches(edit, lines);
-    const targets = edit.all ? matches : [matches[0]];
-    for (const t of targets) {
-      allReplacements.push({ startLine: t.startLine, endLine: t.endLine, replaceText: edit.replace, partial: t.partial, findText: edit.find });
-    }
-  }
-  allReplacements.sort((a, b) => b.startLine - a.startLine);
+  // ── 阶段 3：执行替换 ──
+  // 【R1 P06】跨行感知替换：
+  // 当 find 或 replace 包含 eol 时，行级 split/join 会丢失 eol 边界语义
+  // （如 'remove this\n' → findLines=['remove this',''] → 多行匹配扩展到下一行
+  //  → replace='' → replaceLines=[''] → splice 插入空行 → 残留空行）。
+  // 修复：跨行 edit 直接在原始文本上做字符串替换（保留 eol 语义），
+  // 单行 edit 仍走行级逻辑（性能 + 锚点消歧）。
+  // totalReplaced 统一计数两种路径的替换次数。
+  let next = original;
+  let totalReplaced = 0;
 
-  for (const r of allReplacements) {
-    if (r.partial) {
-      // 单行内部分替换：用 String.replace 替换第一个匹配
-      nextLines[r.startLine - 1] = nextLines[r.startLine - 1].replace(r.findText, r.replaceText);
+  // 分类：跨行 vs 单行
+  const crossLineEdits = [];
+  const singleLineEdits = [];
+  for (const edit of editList) {
+    if (edit.find.includes(eol) || edit.replace.includes(eol)) {
+      crossLineEdits.push(edit);
     } else {
-      const replaceLines = r.replaceText.split(eol);
-      nextLines.splice(r.startLine - 1, r.endLine - r.startLine + 1, ...replaceLines);
+      singleLineEdits.push(edit);
     }
   }
 
-  const next = nextLines.join(eol);
+  // 先处理跨行 edit（在原始文本上，从后往前按出现位置）
+  if (crossLineEdits.length > 0) {
+    const positioned = crossLineEdits.map((edit) => {
+      if (edit.all) {
+        const positions = [];
+        let idx = 0;
+        while ((idx = next.indexOf(edit.find, idx)) !== -1) {
+          positions.push(idx);
+          idx += edit.find.length;
+        }
+        return { edit, positions };
+      }
+      const idx = next.indexOf(edit.find);
+      return { edit, positions: idx >= 0 ? [idx] : [] };
+    });
+    positioned.sort((a, b) => b.positions[0] - a.positions[0]);
+    for (const { edit, positions } of positioned) {
+      if (edit.all) {
+        const count = positions.length;
+        next = next.split(edit.find).join(edit.replace);
+        totalReplaced += count;
+      } else if (positions.length > 0) {
+        next = next.substring(0, positions[0]) + edit.replace + next.substring(positions[0] + edit.find.length);
+        totalReplaced += 1;
+      }
+    }
+  }
+
+  // 再处理单行 edit（在已处理跨行的文本上，按行逻辑）
+  if (singleLineEdits.length > 0) {
+    const curLines = next.split(eol);
+    const allReplacements = [];
+    for (const edit of singleLineEdits) {
+      const matches = findMatches(edit, curLines);
+      if (matches.length === 0) continue;
+      const targets = edit.all ? matches : [matches[0]];
+      for (const t of targets) {
+        allReplacements.push({ startLine: t.startLine, endLine: t.endLine, replaceText: edit.replace, partial: t.partial, findText: edit.find });
+      }
+    }
+    allReplacements.sort((a, b) => b.startLine - a.startLine);
+    for (const r of allReplacements) {
+      if (r.partial) {
+        curLines[r.startLine - 1] = curLines[r.startLine - 1].replace(r.findText, r.replaceText);
+      } else {
+        const replaceLines = r.replaceText.split(eol);
+        curLines.splice(r.startLine - 1, r.endLine - r.startLine + 1, ...replaceLines);
+      }
+    }
+    totalReplaced += allReplacements.length;
+    next = curLines.join(eol);
+  }
   const outBuf = Buffer.concat([
     hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
     Buffer.from(next, 'utf8'),
   ]);
   fs.writeFileSync(target, outBuf);
   const afterBytes = outBuf.length;
-  const totalReplaced = allReplacements.length;
 
   // 汇总结果
   const summary = editList.length > 1
@@ -653,58 +701,101 @@ export function batchEdit(args, ctx) {
     const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
     const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
     const eol = original.includes('\r\n') ? '\r\n' : '\n';
-    const lines = original.split(eol);
     const edits = Array.isArray(f.edits) ? f.edits : [{ find: f.find, replace: f.replace, all: f.all, context_before: f.context_before, context_after: f.context_after, line_range: f.line_range }];
 
-    // 收集所有替换区间，从后往前执行
-    const replacements = [];
+    // 【R1 P06】跨行感知：find 或 replace 包含 eol 时，用直接字符串操作（与 edit_file 一致），
+    // 否则走行级 splice 逻辑。
+    const crossLineEdits = [];
+    const singleLineEdits = [];
     for (const edit of edits) {
-      const findLines = edit.find.split(eol);
-      let sStart = 0, sEnd = lines.length;
-      if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
-        sStart = Math.max(0, Number(edit.line_range[0]) - 1);
-        sEnd = Math.min(lines.length, Number(edit.line_range[1]));
-      }
-      const foundLines = [];
-      if (findLines.length === 1) {
-        for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) foundLines.push(li + 1);
-      } else {
-        for (let li = sStart; li <= sEnd - findLines.length; li++) {
-          let ok = true;
-          for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
-          if (ok) foundLines.push(li + 1);
-        }
-      }
-      // 锚点消歧
-      if (foundLines.length > 1 && (edit.context_before || edit.context_after)) {
-        const filtered = foundLines.filter((ln) => {
-          if (edit.context_before) {
-            const s = Math.max(0, ln - 4);
-            if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
-          }
-          if (edit.context_after) {
-            const s = ln;
-            if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
-          }
-          return true;
-        });
-        if (filtered.length > 0) foundLines.length = 0; filtered.forEach((v) => foundLines.push(v));
-      }
-      const targets = edit.all === true ? foundLines : foundLines.slice(0, 1);
-      for (const t of targets) {
-        replacements.push({ startLine: t, endLine: t + findLines.length - 1, replaceText: edit.replace });
-      }
-    }
-    replacements.sort((a, b) => b.startLine - a.startLine);
-    for (const rp of replacements) {
-      const repLines = rp.replaceText.split(eol);
-      lines.splice(rp.startLine - 1, rp.endLine - rp.startLine + 1, ...repLines);
+      if (edit.find && edit.find.includes(eol)) crossLineEdits.push(edit);
+      else if (edit.replace && edit.replace.includes(eol) && !edit.find.includes(eol)) crossLineEdits.push(edit);
+      else singleLineEdits.push(edit);
     }
 
-    const next = lines.join(eol);
+    let nextText = original;
+    let totalReplaced = 0;
+
+    // ── 跨行编辑：直接字符串替换（从后往前定位） ──
+    if (crossLineEdits.length > 0) {
+      const positions = [];
+      for (const edit of crossLineEdits) {
+        let idx = -1;
+        if (edit.all === true) {
+          // all=true：替换所有出现
+          let pos = 0;
+          while ((pos = nextText.indexOf(edit.find, pos)) !== -1) {
+            positions.push({ start: pos, end: pos + edit.find.length, replaceText: edit.replace });
+            pos += edit.find.length;
+          }
+        } else {
+          idx = nextText.indexOf(edit.find);
+          if (idx !== -1) positions.push({ start: idx, end: idx + edit.find.length, replaceText: edit.replace });
+        }
+      }
+      positions.sort((a, b) => b.start - a.start);
+      for (const p of positions) {
+        nextText = nextText.slice(0, p.start) + p.replaceText + nextText.slice(p.end);
+        totalReplaced++;
+      }
+    }
+
+    // ── 单行编辑：行级 splice ──
+    if (singleLineEdits.length > 0) {
+      const lines = nextText.split(eol);
+      const replacements = [];
+      for (const edit of singleLineEdits) {
+        const findLines = edit.find.split(eol);
+        let sStart = 0, sEnd = lines.length;
+        if (Array.isArray(edit.line_range) && edit.line_range.length === 2) {
+          sStart = Math.max(0, Number(edit.line_range[0]) - 1);
+          sEnd = Math.min(lines.length, Number(edit.line_range[1]));
+        }
+        const foundLines = [];
+        if (findLines.length === 1) {
+          for (let li = sStart; li < sEnd; li++) if (lines[li].includes(edit.find)) foundLines.push(li + 1);
+        } else {
+          for (let li = sStart; li <= sEnd - findLines.length; li++) {
+            let ok = true;
+            for (let j = 0; j < findLines.length; j++) if (lines[li + j] !== findLines[j]) { ok = false; break; }
+            if (ok) foundLines.push(li + 1);
+          }
+        }
+        if (foundLines.length > 1 && (edit.context_before || edit.context_after)) {
+          const filtered = foundLines.filter((ln) => {
+            if (edit.context_before) {
+              const s = Math.max(0, ln - 4);
+              if (!lines.slice(s, ln - 1).join(eol).includes(edit.context_before)) return false;
+            }
+            if (edit.context_after) {
+              const s = ln;
+              if (!lines.slice(s, Math.min(lines.length, ln + 3)).join(eol).includes(edit.context_after)) return false;
+            }
+            return true;
+          });
+          if (filtered.length > 0) foundLines.length = 0; filtered.forEach((v) => foundLines.push(v));
+        }
+        const targets = edit.all === true ? foundLines : foundLines.slice(0, 1);
+        for (const t of targets) {
+          replacements.push({ startLine: t, endLine: t + findLines.length - 1, replaceText: edit.replace });
+          totalReplaced++;
+        }
+      }
+      replacements.sort((a, b) => b.startLine - a.startLine);
+      for (const rp of replacements) {
+        const repLines = rp.replaceText.split(eol);
+        lines.splice(rp.startLine - 1, rp.endLine - rp.startLine + 1, ...repLines);
+      }
+      nextText = lines.join(eol);
+    }
+
+    if (totalReplaced === 0) {
+      failed.push({ path: r.path, status: 'no_edit_applied' });
+      continue;
+    }
     const outBuf = Buffer.concat([
       hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
-      Buffer.from(next, 'utf8'),
+      Buffer.from(nextText, 'utf8'),
     ]);
     fs.writeFileSync(target, outBuf);
     modified.push({ path: r.path, bytesBefore: buf.length, bytesAfter: outBuf.length });

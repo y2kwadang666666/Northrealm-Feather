@@ -110,13 +110,15 @@ test('A08 跨行 find 精确匹配', async () => {
   assert.equal(readFileSync('a08.txt'), 'function foo() {\n  return 99;\n}\nfunction bar() {\n  return 2;\n}');
 });
 
-test('A09 替换为空（删除行内容）', async () => {
-  writeFileContent('a09.txt', 'keep this\nremove me\nkeep that');
-  const r = await call({ path: 'a09.txt', find: 'remove me', replace: 'GONE' });
+test('A09 跨行替换（多行 find 合并行）', async () => {
+  writeFileContent('a09.txt', 'line1\nline2\nline3');
+  // find 跨两行（line1\nline2），replace 合并为一行
+  const r = await call({ path: 'a09.txt', find: 'line1\nline2', replace: 'merged' });
   assert.equal(r.outcome, 'COMPLETED');
   const result = readFileSync('a09.txt');
-  assert.ok(!result.includes('remove me'));
-  assert.ok(result.includes('GONE'));
+  assert.ok(result.includes('merged'), 'should have merged content');
+  assert.ok(result.includes('line3'), 'line3 should be preserved');
+  assert.ok(!result.includes('line1\nline2'), 'original two lines should be replaced');
 });
 
 test('A10 空 replace 删除行', async () => {

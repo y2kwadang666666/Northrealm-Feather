@@ -23,6 +23,19 @@ import { createLspClient, detectLspConfig } from '../runtime/lsp-client.mjs';
 /** 每个 workspace 一个索引器 + 一个（可选）LSP 客户端，天然隔离 */
 const byWorkspace = new Map();
 
+/**
+ * 【R1 P07】缓存失效入口：文件写入/编辑/删除后调用，清除该 workspace 的代码索引缓存。
+ * 【为什么】code-index.mjs 按 mtimeMs+size 增量缓存；但某些文件系统/原子写入
+ * 可能不更新 mtime，导致编辑后查询仍返回旧索引。显式 invalidate 确保
+ * "编辑→查询→撤销→查询"路径不返回陈旧结果。
+ * @param {object} workspace - workspace guard 对象（提供 .root 或 .rootReal）
+ */
+export function invalidateCodeIntelCache(workspace) {
+  const key = workspace?.rootReal || workspace?.root || 'default';
+  const ctx = byWorkspace.get(key);
+  if (ctx?.indexer?.invalidate) ctx.indexer.invalidate();
+}
+
 function contextFor(workspace) {
   const key = workspace?.rootReal || workspace?.root || 'default';
   let ctx = byWorkspace.get(key);
