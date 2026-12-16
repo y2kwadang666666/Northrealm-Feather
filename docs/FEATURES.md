@@ -6962,11 +6962,54 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 
 ### 关键真实验收结论
 
-- D 级真实 Loop：A→B→C→batch 失败 → 恢复到 B（非 A 非 C），recovered=true
+- D 级真实 Loop（**失败信号注入**：真实写入成功后把 resultCode 改为 batch_partial）：A→B→C→batch 失败 → 恢复到 B（非 A 非 C），recovered=true
 - D 级 Fail-Closed：恢复点无法建立 → 原始字节不变 + SNAPSHOT_BLOCKED；无 dataDir → 允许写入 + snapshot.disabled
 - E 级真实 CLI 进程 4/4；G 级真实浏览器 8/8（含截图检查）；真实 Ollama qwen3.5:4b 6/6
 - 74 项定向测试全通过；历史 2 个全量失败（p5-fault-matrix、p9-window-pressure）按工作令不扩大整改
+- 说明：R2 的 batch 恢复测试属于"注入工具失败结果"，并非真实写入中途异常；真实写入异常验收见 §59（R3 F01）
 
 ### 测试层级说明（为何 R1 的 20/20 未发现上述缺陷）
 
 R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/R15 均为 A/B/C 级（独立核心函数、工具 handler、registry），从未进入真实 Agent Loop（D 级）、真实 CLI 进程（E 级）、真实 GUI HTTP 路由（F 级）、真实浏览器（G 级）。因此 loop.mjs 的 batch 回滚误用、Fail-Closed 缺口、GUI 路由拦截均无法被这些测试观测到。本轮补充 D/E/G 级测试覆盖真实生产路径。
+
+---
+
+## 59. NRF-WO-113-R3 文件施工结果一致性、真实故障恢复与收口（2026-12-16）
+
+**性质**：定向缺陷修复 + 真实生产路径验证 + WO-112/WO-113 文件施工专项收口。保护 R2 全部成果，不重建模块。
+
+### 本轮修复的五个核心问题
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| P01 | Fail-Closed 依赖 BLOCKING_REASONS 错误黑名单，未知状态可能漏判 | 新增 `verifyRecoveryReady()` 正向准入：逐文件验证原始备份存在且 hash 匹配、manifest 身份一致、状态完整；任一无法确认即拒绝。`already_recorded` 必须验证备份仍有效，`file_not_exist` 与真实状态一致；未知返回一律拒绝。兼容模式（无 dataDir）仍如实标注不可撤销 |
+| P02 | batch 回滚后仍用原始 result/__artifact 统计与回传，模型/GUI 可能误判 | 新增 `finalOperationState`：区分①执行期发生过写入②操作结束净变化③相对任务初始最终结果。tool.result 增 `finalState`、tool message 增 `_finalState`、统计与 artifactById 消费该状态——回滚成功不算新增产物，但 A→B 成果保留 |
+| P03 | recovered 以 restoreTargets 长度判断，路径解析失败的文件可能漏计 | recovered 改为基于"全部实际写入文件"逐文件核对：restored/conflict/failed/unknown/缺记录/校验失败均不得报全部成功；空集合不算回滚成功，由 reason 区分无需恢复 |
+| P04 | batch 写 C 后外部改成 D，recordFileAfter 事后重读把 D 记为 afterHash，恢复会覆盖用户 D | fs 写入时记录完整 `writeHash`（本次写出的 C）；recordFileAfter 用 writeHash 作 afterHash（不事后重读覆盖），restoreFromCheckpoint 用 `expectedCurrentHashes` 验证当前仍等于 C 才恢复，否则判 conflict 保护 D。回退兼容旧调用 |
+| P05 | R2 的失败是"写入成功后篡改 resultCode"，未验证真实写入中途异常 | 在 fs.batchEdit 真实写入调用边界支持受控 EIO 注入（仅测试传 `__testWriteFailure`，生产零影响）；写入异常在 fs 内转成结构化 batch_partial（保留已写入文件供回滚），不再冒泡丢失 __artifact。新增 F01-F04 真实验收 |
+
+### 真实验收证据（与 R2 注入方式严格区分）
+
+- **F01（注入真实写入异常，非篡改结果）**：三文件 file1 真实写 C1 成功、file2 真实 EIO 失败、file3 失败后未执行 → file1 恢复 B1、file2 保持 B2、file3 保持 B3；perFile 精确标记 restored/not_modified/not_attempted；checkpoint 与原始快照保留
+- **F02（外部修改保护）**：写入后恢复前外部改成 D1 → D1 不被覆盖，recovered=false，status=conflict，basis=write_artifact_hash（证明用写入摘要而非事后重读判断）
+- **F03（未知快照失败）**：Fail-Closed，原始 SHA-256 不变 + SNAPSHOT_BLOCKED
+- **F04（结果一致性）**：disk=B（A→B 成果保留），attemptedWrite=true、netChanges=[]、taskPriorStatePreserved=true
+- 定向测试：78/78（task-snapshot/edit-capability/code-intel/R01-R15/CLI/D级/Fail-Closed/F01-F04）、完成判定 30/30、GUI 浏览器 8/8
+- 保留 R2 真实 qwen3.5:4b 6/6 证据（本轮未改模型工具契约，不重复）
+
+### 测试类型精确定义
+
+- **真实工具操作**：registry.execute 调用真实 fs handler 完成真实磁盘读写
+- **脚本模型驱动真实 Loop**：startMockModel 提供确定性模型响应，runTask 走完整真实循环
+- **注入工具失败结果**（R2 D 级）：真实写入成功后改 resultCode，验证恢复接线
+- **注入真实写入异常**（R3 F01）：在真实 fs.writeFileSync 边界抛 EIO，验证真实失败链路
+- **真实本地模型施工**（R2）：Ollama qwen3.5:4b 完成修改+撤销
+- **真实浏览器交互**（R2/R3）：Chrome CDP 点击撤销+截图
+
+### 产品能力边界（收口）
+
+- 不覆盖任意 Shell 命令产生的文件恢复（只做 workspace fingerprint 检测）
+- 不实现完整跨文件 ACID 事务（batch 用 checkpoint 逐文件恢复，冲突/失败保留证据）
+- 不建设独立版本控制平台或常驻文件监控
+- 不承诺彻底消除任意外部进程造成的文件系统竞争；F02 保护"写入后恢复前"窗口，无大型锁系统
+- 无 dataDir 兼容运行模式可写入但明确标注不可撤销
