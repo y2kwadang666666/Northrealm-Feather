@@ -7022,3 +7022,38 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - **创建意图持久化**：recordFileBefore 对不存在文件在写入前写 createIntent=true 的 manifest 记录（原始不存在状态可靠记录），避免创建后写记录前异常退出丢失恢复依据。
 - **测试注入隔离审计结论 PASS**：CLI buildRunConfig 与 GUI mkCfg 均为逐字段白名单构造，`{...cfg}` 展开的产品字段不含用户配置；config.__testWriteFailure 唯一读取点在 loop，普通产品入口无法触发（A05 实证）。保留既有注入机制，不建新框架。
 - **阶段 A 验收**：A01-A05 全通过；F01-F04 保留；定向回归 59/59。
+
+---
+
+## 60. NRF-WO-111-R3 代码智能独立质量审计（NRF-WO-121 阶段 B，2026-12-16）
+
+**性质**：独立质量审计 + 定向缺陷修复，保留 WO-110/111 全部已有成果，不新增查询接口、不建大型平台。
+
+### 审计发现的真实缺陷与修复
+
+| 编号 | 缺陷 | 修复 |
+|---|---|---|
+| CI-01（核心） | 符号绑定作用域遮蔽：函数参数同名调用被报 confirmed（如 `execute(createServer)` 参数内的 `createServer()` 被当成 import 绑定调用） | parseFile 提取函数参数存 `funcParams`、调用点记 `enclosingFunc`；callRelationships confirmed 判定前检查遮蔽，命中则降级 `type=shadowed, confirmed=false, evidence=shadowed_by_parameter`。gotoDefinition 是文件级符号查询、findReferences 的 direct_call 是形态分类，均不冒充绑定确认，保持原语义 |
+| CI-02 | 多行 import 结束判断用 stripCommentsAndStrings 后的行，引号被替换为空格 → 结束判断永不成立，吞掉后续所有声明 | parseImportStatement 累积结束判断改用 rawLines（保留字符串），无分号语句/多行 import 正确解析，行号单调 |
+
+### 复核保持的能力（未发现需修复的真实缺陷）
+
+- stripCommentsAndStrings 注释/字符串/模板串屏蔽；符号提取只索引顶层 + 类方法；循环位置单调前进、EOF 正常退出（此前死循环已修复且未复发）。
+- import alias/default/namespace、依赖图（多行 import + alias 边）、external/unresolved 分类、影响面方向（改被依赖者影响依赖者，反之不成立）均正确。
+- 索引缓存：contentHash + mtime+size 三道失效；文件操作后 invalidateCodeIntelCache 接线（loop/GUI/CLI）有效——同尺寸 + mtime 不变的内容修改，经 invalidate 后立即反映新符号。外部任意进程不经 invalidate 的实时检测是已知边界，不引入常驻监听。
+- LSP：无 FEATHER_LSP_COMMAND、PATH/全局/node_modules 均无语言服务器 → **NOT_TESTED / unavailable**；客户端骨架（Content-Length 帧、initialize、request 竞速、killTree、工作区隔离）保留；node --check 是真实语法级诊断，非类型/语义分析；LSP 不可用不阻断普通工程 Agent。
+
+### 真实仓库联合验收（P12）
+
+- 链路上真实仓库（`core/loop.mjs`/`core/task.mjs`/`tools/fs.mjs`）验证：符号查询 runTask 5 命中 → goto_definition confirmed@core/loop.mjs:2658 → find_references 50 条（4 种角色）→ 依赖图 731 边 → 影响面 core/loop 影响 50 文件（confirmed）。
+- 真实本地模型 qwen3.5:4b（Ollama OpenAI 端点）在隔离副本完成 `code_intel → read_file → edit_file` 精确修改，task=COMPLETED，4 请求 / 14,348 tokens（measured），未整文件重写其它模块，产品撤销后完整 SHA-256 回到原始（4/4 PASS）。
+
+### 性能与复杂度（真实仓库）
+
+- 253 文件 / 2,699 符号；冷索引 473ms；热查询 1ms；依赖图 731 边 / 591ms；影响面 664ms；外部依赖 1,053 / 未解析 85；堆 15MB。
+- 未建常驻索引服务 / 向量库 / 完整编译器 / 语义图谱 / 文件监控平台；准确性优先于 confirmed 数量。
+
+### 测试证据
+
+- 新增 `tests/unit.code-intel-r3-audit.test.mjs` 7 项（S01-S07）全通过；代码智能既有 39/39；阶段 B 定向回归 51/51。
+- 能力边界：动态 import / eval / 运行时注入 / 回调隐式调用 / 变量遮蔽（非参数）不解析；影响面是静态推断，非完整运行时安全保证；不以完整 JavaScript 语义分析为收口条件。
