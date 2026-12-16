@@ -6840,15 +6840,15 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 
 ### 已知边界
 
-- 单行内部分匹配（partial）用 `String.replace` 只替换第一个匹配；跨行匹配用 `splice` 整行替换
-- batch_edit 不实现跨文件事务回滚
+- 跨行 find/replace 用直接字符串操作（indexOf 定位 + substring 替换），单行 find 用行级 splice（P06 修复）
+- batch_edit 跨行 find 同样用直接字符串操作（R1 修复，与 edit_file 一致）
 - 大文件（>256KB）的 edit_file 无读取限制（read_file 有 256KB 限制，edit_file 不受此限）
 
 ---
 
 ## 57. 任务级快照、文件变更记录与安全撤销（NRF-WO-113）
 
-**版本**: v0.9.1+ | **模块**: `core/task-snapshot.mjs` | **接线**: `core/loop.mjs` (drive) + `cli/main.mjs` (revert/changes)
+**版本**: v0.9.1+ | **模块**: `core/task-snapshot.mjs` | **接线**: `core/loop.mjs` (drive) + `cli/main.mjs` (revert/changes) + `gui/server.mjs` (changes/revert API)
 
 ### 做什么
 
@@ -6858,7 +6858,7 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 
 | 能力 | 实现 |
 |------|------|
-| 任务首次修改前保存原始字节 | `recordFileBefore()` — SHA-256 完整哈希 + 原始 Buffer 持久化 |
+| 任务首次修改前保存原始字节 | `recordFileBefore()` — SHA-256 完整哈希 + 原始 Buffer 持久化 + 写后验证 |
 | 记录修改/创建/删除 | `recordFileAfter()` / `recordFileCreate()` / `recordFileDelete()` — manifest.json 原子更新 |
 | 单文件撤销 | `revertFile()` — modify→恢复原始字节, create→移入回收站, delete→从回收站恢复 |
 | 整任务撤销 | `revertTask()` — 遍历所有未撤销文件逐一恢复 |
@@ -6868,12 +6868,19 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 | BOM/EOL 保留 | 原始字节完整保存（含 BOM），恢复后字节级一致 |
 | 完整性校验 | 恢复前验证快照 SHA-256，损坏快照拒绝恢复 |
 | 变更清单查询 | `getChangeList()` — 供 GUI/CLI 展示任务改了什么 |
+| **R1 任务身份隔离** | 目录结构 `<sessionId>/<taskId>/`，三重身份（sessionId + taskId + workspaceRoot），同会话多任务独立 |
+| **R1 快照失败保护** | 写前失败 → 结构化错误阻止写入；写后记录失败 → 保留备份 + 标记 incomplete |
+| **R1 batch_edit 多文件** | loop 从 `__artifact.modified[]` 提取路径，逐文件 recordBefore/After |
+| **R1 快照生命周期** | 所有终态出口（completed/failed/cancelled/timeout/step_budget 等）调用 `closeTaskSnapshot(endReason)` |
+| **R1 code-intel 缓存失效** | `invalidateCodeIntelCache(workspace)` — 每次 contentChanged 后清除索引缓存 |
+| **R1 GUI 变更与撤销** | `GET /api/sessions/:id/changes` + `POST /api/sessions/:id/revert`，运行中任务 409 拒绝 |
+| **R1 CLI taskId** | `feather revert <sessionId> [taskId] [--file <path>]` + `feather changes <sessionId> [taskId]` |
 
-### 存储结构
+### 存储结构（R1 升级）
 
 ```
-<dataDir>/snapshots/<sessionId>/
-├── manifest.json          # 变更清单（原子写入：tmp + fsync + rename）
+<dataDir>/snapshots/<sessionId>/<taskId>/    # R1 起含 taskId 子目录
+├── manifest.json          # 变更清单（v2：含 taskId 字段）
 ├── files/
 │   ├── src~core~app.mjs   # 原始文件字节（相对路径 ~ 编码）
 │   └── ...
@@ -6881,12 +6888,17 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
     └── files/             # 批量编辑检查点
 ```
 
+向后兼容：旧版 `<sessionId>/`（无 taskId 子目录）仍可读，`listTaskSnapshots()` 自动识别。
+
 ### 与谁关联
 
-- **core/loop.mjs drive**: 副作用工具（write_file/edit_file/batch_edit/delete_file）执行前调用 `recordFileBefore`，成功后调用 `recordFileAfter/Create/Delete`；任务 COMPLETED 时调用 `closeTaskSnapshot`
-- **cli/main.mjs**: `feather revert <sessionId> [--file <path>]` 和 `feather changes <sessionId>` 命令
+- **core/loop.mjs drive**: 副作用工具执行前 `recordFileBefore`（失败则阻止写入）；成功后 `recordFileAfter/Create/Delete`；batch_edit 从 `__artifact.modified[]` 逐文件记录；contentChanged 后 `invalidateCodeIntelCache`；所有终态出口 `closeTaskSnapshot(endReason)`
+- **cli/main.mjs**: `feather revert <sessionId> [taskId] [--file <path>]` + `feather changes <sessionId> [taskId]`
+- **gui/server.mjs**: `GET /api/sessions/:id/changes[?taskId=]` + `POST /api/sessions/:id/revert`（运行中 409 拒绝）
+- **gui/public/static/app.js**: 变更面板（文件列表 + 单文件/整任务撤销按钮）
 - **core/trash.mjs**: 删除撤销复用 `restoreTrash()`，创建撤销复用 `moveToTrash()`
 - **runtime/paths.mjs**: 路径安全校验（Fail-Closed）
+- **tools/code-intel.mjs**: `invalidateCodeIntelCache(workspace)` 清除索引缓存
 
 ### 不可破坏的约定
 
@@ -6896,16 +6908,20 @@ R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致�
 4. 撤销操作幂等：已撤销的文件再次撤销返回 no-op
 5. manifest.json 损坏时不删除文件快照，返回"快照不完整"而非静默跳过
 6. 所有路径经 workspace guard 校验（Fail-Closed）
-7. 快照初始化/记录失败不阻断任务执行（容错设计）
+7. 写前快照失败 → 阻止该文件写入（Fail-Closed）；写后记录失败 → 保留备份 + 标记 incomplete
+8. WAITING/PAUSED 是中间态，不关闭快照；failed/cancelled 是终态，关闭但保留恢复数据
+9. batch_edit 计入 Harness 写入统计（toolStats.writes / successfulWriteIds / noWriteThisTurn）
 
 ### 已知边界
 
-- 命令执行（execute_command）产生的文件变化通过 workspace-fingerprint 检测，但不逐个文件保存原始字节（只检测"变没变"，不记录"变成什么"）
+- 命令执行（execute_command）产生的文件变化通过 workspace-fingerprint 检测，但不逐个文件保存原始字节
 - 快照不压缩（原始字节保存），大文件（>10MB）的快照存储开销需用户自行管理
 - 快照目录（dataDir/snapshots/）随 dataDir 持久化，进程重启后仍可撤销
 - 不替代 Git：用户仍需 Git 做版本管理，快照是"任务级后悔药"而非"全局版本控制"
+- batch_edit 跨行 find 用直接字符串替换，单行 find 用行级 splice（与 edit_file P06 一致）
 
 ### 测试
 
 - `tests/unit.task-snapshot.test.mjs` — 12 个定向测试（S01-S12）
-- 覆盖：快照创建、修改前/后记录、单文件撤销、新建撤销、删除恢复、冲突检测、幂等性、整任务撤销、批量检查点回滚、变更清单、BOM/CRLF 保留、损坏快照拒绝
+- `tests/unit.acceptance-r01-r15.test.mjs` — 20 个验收测试（R01-R15，P09 真实生产路径）
+- 覆盖：快照创建、修改前/后记录、单文件撤销、新建撤销、删除恢复、冲突检测、幂等性、整任务撤销、批量检查点回滚、变更清单、BOM/CRLF 保留、损坏快照拒绝、**R1 任务身份隔离、快照失败保护、batch 多文件、生命周期、code-intel 缓存失效、GUI/CLI 路径、精确编辑边界**
