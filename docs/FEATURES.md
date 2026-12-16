@@ -6499,3 +6499,79 @@ find_references（跨文件引用）、imports（导入关系）、diagnostics�
   - 全量回归：1081 tests / 1077 pass / 2 fail / 1 skip / 1 todo；2 fail 经基线 c7c5a37 复跑确认为既有失败
     （p5-fault-matrix、p9-window-pressure），本轮未引入；api-protocol-boundary 单独复跑 11/11 PASS（全量时偶发时序）。
   - `git diff --check` 通过；无新增依赖；未改用户配置/会话/工作区；未推送。
+
+---
+
+## 54. 跨文件依赖、调用关系与影响面分析（NRF-WO-111）
+
+### 54.1 功能定义
+在 WO-110 静态符号索引基础上，扩展三项工程能力：
+- **dependency_graph**：跨文件 ESM 依赖图（边、节点、循环依赖、外部包），DFS 环检测。
+- **call_hierarchy**：函数调用关系（谁调用了它、它调用了谁），区分 confirmed/candidate/unresolved。
+- **impact_analysis**：影响面分析（修改某文件/符号后哪些文件受影响），区分 confirmed/static/unresolved。
+
+核心目标：让 Agent 在修改代码前理解修改对象与整个项目的关系，减少无效代码阅读。
+本轮仅支持 JavaScript/ESM，不追求一次覆盖所有语言。
+
+### 54.2 WO-110 质量审计修正（P01）
+在扩展前对 WO-110 实现进行重新审计并修正：
+- **goto_definition**：原来只返回候选列表 + `deterministic:false`，无法区分四种状态。
+  修正为返回 `status: 'exact'|'multi'|'not_found'|'unresolved'`，精确定位时 `deterministic:true`。
+  越界路径返回 `unresolved` 而非静默失败。
+- **find_references**：原来用原始行扫描（注释/字符串中的文本命中会被计入）。
+  修正为用 `stripCommentsAndStrings` 屏蔽后扫描，区分 `declaration`/`call`/`reference` 三种角色。
+- **缓存失效**：原来只靠 mtime+size。增加 `contentHash`（SHA-256 前 16 位）作为第三道失效依据，
+  覆盖"大小不变但内容变"的边界情况（如某些文件系统不更新 mtime 的原子替换）。
+- **单行函数调用提取**：原来只在 depth>0 提取调用，单行函数体 `function f() { return g(); }` 的调用被遗漏。
+  修正为对顶层单行函数也提取函数体内的调用。
+- **extractCalls 排除逻辑**：原来 `return` 在排除列表中导致 `return foo()` 被误排除。
+  修正为只排除 `function`（声明）和 `new`（构造器），`return foo()` 是合法调用。
+
+### 54.3 涉及模块与实现原理
+- `runtime/code-index.mjs`（扩展，~450 行）
+  - **parseFile**：新增 `calls` 字段（函数体内调用点）和 `contentHash`（SHA-256 前 16 位）。
+    `extractCalls()` 提取 `identifier()`、`this.identifier()`、`obj.identifier()` 形态，
+    排除 FLOW_KEYWORDS、`function` 声明、`new` 构造器。单行函数体单独处理。
+  - **buildDependencyGraph()**：遍历已缓存文件的 imports，用 `resolveImportFile` 映射相对路径到工作区内文件，
+    构建邻接表。外部包（非 `./` 或 `../` 开头）记为 `externalDeps`。DFS + 颜色标记检测有向环。
+  - **callRelationships(symbol)**：先找符号定义，再在全局 calls 中找调用者（区分 confirmed/candidate），
+    再从定义文件的 calls 中找 callee（通过 import 映射跨文件解析目标）。
+  - **impactAnalysis({file|symbol, depth, limit})**：文件模式从依赖图找直接/间接依赖者；
+    符号模式从 findReferences + callRelationships 找引用者和调用者。
+    多层追踪用 BFS 限制 depth。结果标注 confidence: confirmed/static。
+- `tools/code-intel.mjs`（扩展，~320 行）
+  - 新增 3 个 action：`dependency_graph`、`call_hierarchy`、`impact_analysis`。
+  - `goto_definition` handler 改用 `status` 字段输出中文状态标签。
+  - 新增 `normDepth()`、`formatDependencyGraph()`、`formatCallHierarchy()`、`formatImpact()` 格式化函数。
+  - 工具 schema 新增 `depth` 参数（默认 2，最大 10）。
+
+### 54.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`runtime/code-index.mjs`（parseFile 增加 calls+contentHash；新增 3 个方法；
+  gotoDefinition/findReferences 重写）、`tools/code-intel.mjs`（新增 3 action + 格式化函数 + schema 更新）。
+- 新增接口：action 枚举从 7 项扩到 10 项；新增 `depth` 参数。
+  已有 action 的参数契约不变（`goto_definition` 返回结构增加 `status` 字段，向后兼容）。
+- 修复的 Bug：单行函数调用提取遗漏、`return foo()` 误排除、find_references 注释/字符串误命中。
+- 风险预警 / 能力边界（明确列出，不得混入完成报告）：
+  - 依赖图只索引静态 import（`import ... from '...'` 和 `export ... from '...'`），
+    动态 `import()` 和运行时动态路径不纳入。当前仓库动态 import 用于 lazy loading（model-config、gateway 等），
+    这些边缺失不影响核心依赖分析，但完整依赖图需 LSP 支持。
+  - 调用关系是静态词法分析：不解析动态属性调用 `obj[this.key]()`、`eval`、运行时注入、
+    回调函数中的隐式调用。`unresolved` 列表明确标注无法解析的调用。
+  - 影响面分析不是绝对安全保证：只基于静态依赖图和调用关系推断，
+    不覆盖运行时行为、副作用、异步回调等。结果标注 `confidence` 和 `accuracy:static`。
+  - 循环依赖检测用 DFS 颜色标记，只报告最小环；复杂多环场景可能遗漏。
+- 测试证据：
+  - 新增 `tests/unit.code-intel-advanced.test.mjs` 15 项：
+    A01-A03 P01 审计修正验证（goto 四状态、注释屏蔽、contentHash）；
+    A04-A06 依赖图（真实边、节点数、循环检测）；
+    A07-A09 调用关系（真实调用者、不存在的符号、confirmed/candidate 区分）；
+    A10-A12 影响面（按文件、按符号、缺参错误）；
+    A13-A15 边界（路径隔离、越界 Fail-Closed、缓存刷新同步）。
+  - 原有 16 项 code-intel 测试全部保持通过（16/16）。
+  - 全量回归：1096 tests / 1092 pass / 2 fail / 1 skip / 1 todo；
+    2 fail 为既有失败（p5-fault-matrix、p9-window-pressure），本轮未引入。
+  - 性能基准：首次索引 422ms（241 文件）、增量 0ms（缓存命中）、依赖图 688ms（668 边）、
+    调用关系 152ms、影响面 592ms、10 次重复查询 6582ms。
+  - 真实仓库验证：cli/main.mjs → 7 个直接依赖、tools/render.mjs 影响 9 个文件（全部 confirmed）、
+    createStaticServer 3 个调用者（全部 confirmed）、registerRenderTools 8 个受影响文件。
+  - `git diff --check` 通过；无新增依赖；未改用户配置/会话/工作区；未推送。
