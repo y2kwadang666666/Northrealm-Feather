@@ -556,7 +556,11 @@ body.resizing *::after { transition: none !important; }
 }
 #sidebar.drawer-open > * { opacity: 1; pointer-events: auto; }
 
-.session-title {
+/* [WO-114] 限定到 #chat-header：侧栏会话列表的 .session-title（line 419, 12.5px）
+   不应被此处的 15.5px 覆盖。两个选择器都未使用 !important，CSS cascade 让
+   后定义覆盖前定义，导致侧栏标题异常偏大。限定选择器后，侧栏保持 12.5px，
+   聊天头部标题保持 15.5px。 */
+#chat-header .session-title {
   font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: -0.012em;
