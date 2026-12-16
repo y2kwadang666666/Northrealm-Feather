@@ -253,6 +253,88 @@ export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
 }
 
 /**
+ * 【R3 P01】恢复点正向准入校验（Fail-Closed 的最终判据）。
+ *
+ * 【做什么】在受保护文件写入前，逐文件确认"恢复点确实有效"，而不是枚举哪些错误要阻断。
+ * 【为什么】R2 用 BLOCKING_REASONS 错误黑名单，未知失败状态可能漏判；正向准入要求
+ *   只有能明确证明"可恢复"时才放行，任何无法确认的状态一律拒绝（无授权即拒绝）。
+ * 【准入条件（全部满足才 ready）】
+ *   1. manifest 存在且身份一致（sessionId / taskId / workspaceRoot）。
+ *   2. 目标文件当前存在：manifest.files[rel] 必须有 originalHash，且原始备份文件
+ *      存在、读回 SHA-256 与 originalHash 完全一致（字节级有效）。
+ *      注：already_recorded 仅表示"曾记录"，必须再验证备份仍有效，不凭路径存在放行。
+ *   3. 目标文件当前不存在：视为新建（create），其"原始不存在"状态由记录本身证明，
+ *      ready=true；若 manifest 中已有 originalHash 但文件却消失，说明状态异常 → 拒绝。
+ *   4. 路径必须能安全规范化（无 .. 越界）。
+ * 【与谁关联】core/loop.mjs 写入前调用，替代 BLOCKING_REASONS 判断。
+ * @param {object} params
+ * @param {string} params.sessionDir
+ * @param {string} params.workspaceRoot
+ * @param {string[]} params.relPaths - 本次将修改的文件相对路径
+ * @param {object} params.identity - { sessionId, taskId, workspaceRoot } 期望身份
+ * @returns {{ready:boolean, reason?:string, files:Array<{relPath:string,ready:boolean,reason:string}>}}
+ */
+export function verifyRecoveryReady({ sessionDir, workspaceRoot, relPaths, identity }) {
+  const manifest = readManifest(sessionDir);
+  if (!manifest) return { ready: false, reason: 'manifest_missing', files: [] };
+
+  // 条件 1：身份一致（Fail-Closed：身份字段缺失或不一致一律拒绝）
+  if (identity) {
+    if (identity.sessionId && manifest.sessionId !== identity.sessionId) {
+      return { ready: false, reason: 'identity_session_mismatch', files: [] };
+    }
+    if (identity.taskId && manifest.taskId && manifest.taskId !== identity.taskId) {
+      return { ready: false, reason: 'identity_task_mismatch', files: [] };
+    }
+    if (identity.workspaceRoot && manifest.workspaceRoot && manifest.workspaceRoot !== identity.workspaceRoot) {
+      return { ready: false, reason: 'identity_workspace_mismatch', files: [] };
+    }
+  }
+
+  const files = [];
+  let allReady = true;
+  for (const relPath of relPaths || []) {
+    // 条件 4：路径规范化安全
+    let storageKey;
+    try { storageKey = safeStoragePath(relPath); }
+    catch (e) { files.push({ relPath, ready: false, reason: 'path_unsafe', error: e.message }); allReady = false; continue; }
+
+    const abs = path.resolve(workspaceRoot, relPath);
+    const rec = manifest.files[relPath];
+    const exists = fs.existsSync(abs);
+
+    if (exists) {
+      // 条件 2：文件存在 → 必须有有效原始备份
+      if (!rec || !rec.originalHash) {
+        files.push({ relPath, ready: false, reason: 'no_original_record' }); allReady = false; continue;
+      }
+      const backup = path.join(sessionDir, 'files', storageKey);
+      if (!fs.existsSync(backup)) {
+        files.push({ relPath, ready: false, reason: 'backup_missing' }); allReady = false; continue;
+      }
+      let backupHash;
+      try { backupHash = sha256Buffer(fs.readFileSync(backup)); }
+      catch (e) { files.push({ relPath, ready: false, reason: 'backup_read_failed', error: e.message }); allReady = false; continue; }
+      if (backupHash !== rec.originalHash) {
+        files.push({ relPath, ready: false, reason: 'backup_hash_mismatch' }); allReady = false; continue;
+      }
+      if (rec.incomplete || rec.recoveryRequired) {
+        files.push({ relPath, ready: false, reason: 'recovery_required' }); allReady = false; continue;
+      }
+      files.push({ relPath, ready: true, reason: 'backup_valid' });
+    } else {
+      // 条件 3：文件不存在 → 新建。若已有 originalHash 说明状态异常（应存在却消失）
+      if (rec && rec.originalHash && !rec.deleted) {
+        files.push({ relPath, ready: false, reason: 'expected_file_missing' }); allReady = false; continue;
+      }
+      files.push({ relPath, ready: true, reason: 'create_intent_valid' });
+    }
+  }
+
+  return { ready: allReady, files };
+}
+
+/**
  * 记录文件修改后的状态。
  * 【做什么】更新 manifest 中该文件的 afterHash / afterSize / lastModifiedAt。
  * 【何时调用】write_file / edit_file / batch_edit 成功写入后。
@@ -261,22 +343,28 @@ export async function recordFileBefore({ sessionDir, workspaceRoot, relPath }) {
  * @param {string} params.workspaceRoot
  * @param {string} params.relPath
  * @param {number} [params.bytesAfter] - 写入后字节数（可选，默认重新读取）
- * @returns {Promise<{ok: boolean, hash: string}>}
+ * @param {string} [params.expectedWriteHash] - 【R3 P04】本次工具实际写出内容的完整 SHA-256。
+ *   提供时用它作为 afterHash（记录"本次写出的 C"），而非事后重读磁盘的任意内容 D，
+ *   避免外部程序在写出后改文件时把 D 误记为 afterHash 从而允许覆盖用户修改。
+ * @returns {Promise<{ok: boolean, hash: string, diskHash?: string, externalModified?: boolean}>}
  */
-export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, bytesAfter }) {
+export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, bytesAfter, expectedWriteHash }) {
   const manifest = readManifest(sessionDir);
   if (!manifest) return { ok: false, reason: 'manifest_missing' };
 
   const abs = path.resolve(workspaceRoot, relPath);
-  if (!fs.existsSync(abs)) return { ok: false, reason: 'file_not_exist' };
 
-  // 【R1 P02】确保有 before 记录 + 读取修改后内容：异常时保留已有快照，标记 incomplete
+  // 【R3 P04】读取磁盘当前内容：用于检测外部修改，但 afterHash 以 expectedWriteHash 为准
   let buf;
   try {
     buf = fs.readFileSync(abs);
   } catch (e) {
     return { ok: false, reason: 'read_after_failed', error: `读取修改后文件失败：${e.message}` };
   }
+  const diskHash = sha256Buffer(buf);
+  // 若提供了写入时摘要，afterHash 记录本次工具写出的内容（C），不是磁盘当前内容（可能是 D）
+  const afterHash = expectedWriteHash || diskHash;
+  const externalModified = Boolean(expectedWriteHash && diskHash !== expectedWriteHash);
 
   if (!manifest.files[relPath]) {
     // 这是新建文件（不存在 before）
@@ -288,16 +376,20 @@ export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, byte
       hasBOM: buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF,
       eol: buf.toString('utf8').includes('\r\n') ? 'CRLF' : 'LF',
       beforeSnapshotAt: null,
-      afterHash: sha256Buffer(buf),
-      afterSize: buf.length,
+      afterHash,
+      afterSize: bytesAfter ?? buf.length,
       lastModifiedAt: new Date().toISOString(),
       deleted: false,
       trashOperationId: null,
     };
   } else {
-    manifest.files[relPath].afterHash = sha256Buffer(buf);
-    manifest.files[relPath].afterSize = buf.length;
+    manifest.files[relPath].afterHash = afterHash;
+    manifest.files[relPath].afterSize = bytesAfter ?? buf.length;
     manifest.files[relPath].lastModifiedAt = new Date().toISOString();
+  }
+  // 【R3 P04】若检测到写出后外部修改，记录磁盘真实摘要供诊断（不覆盖 afterHash）
+  if (externalModified) {
+    manifest.files[relPath].diskHashAfterWrite = diskHash;
   }
 
   try {
@@ -307,7 +399,7 @@ export async function recordFileAfter({ sessionDir, workspaceRoot, relPath, byte
     // 保留已有快照文件，标记 incomplete（不报告为"可安全撤销"）
     return { ok: false, reason: 'manifest_write_failed', incomplete: true, error: `manifest 更新失败（文件已修改，快照可能不完整）：${e.message}` };
   }
-  return { ok: true, hash: manifest.files[relPath].afterHash };
+  return { ok: true, hash: afterHash, diskHash, externalModified };
 }
 
 /**
@@ -467,9 +559,12 @@ export async function createCheckpoint({ sessionDir, workspaceRoot, filePaths, l
  * @param {string} params.workspaceRoot
  * @param {string} params.checkpointId
  * @param {string[]} [params.filePaths] - 要恢复的文件（默认全部）
- * @returns {Promise<{ok: boolean, restored: string[], skipped: string[]}>}
+ * @param {Object<string,string>} [params.expectedCurrentHashes] - 【R3 P04】relPath → 本次工具实际写出内容
+ *   的完整 SHA-256。提供时，只有当前文件 hash 仍等于该值（即文件仍是本次操作写出的 C，未被外部改成 D）
+ *   才允许恢复；否则判冲突并保留恢复资料。不提供时回退到 manifest.afterHash（兼容旧调用）。
+ * @returns {Promise<{ok: boolean, restored: string[], skipped: string[], failed: string[]}>}
  */
-export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpointId, filePaths }) {
+export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpointId, filePaths, expectedCurrentHashes }) {
   const manifest = readManifest(sessionDir);
   if (!manifest) return { ok: false, reason: 'manifest_missing' };
 
@@ -491,17 +586,30 @@ export async function restoreFromCheckpoint({ sessionDir, workspaceRoot, checkpo
     const cpFile = path.join(cpFilesDir, storageKey);
     if (!fs.existsSync(cpFile)) { skipped.push({ path: relPath, reason: 'snapshot_missing' }); continue; }
 
-    // 冲突检测：当前文件 hash 是否等于本次 batch 写入后的 afterHash。
-    // 【R2 P02】batch 回滚场景下，loop 会在写入后先 recordFileAfter 更新 afterHash 为 C，
-    // 再调用本函数；若此时当前 hash ≠ afterHash，说明外部又改了文件 → 拒绝覆盖。
+    // 【R3 P04】冲突检测：验证当前文件是否仍是"本次工具实际写出的内容 C"。
+    // 优先用 expectedCurrentHashes（写入时产生的摘要 C），不依赖事后重读的 manifest.afterHash
+    //   —— 后者可能在写出 C 后被外部改成 D 时被 recordFileAfter 误更新为 D，导致覆盖用户 D。
+    // 无 expectedCurrentHashes 时回退到 manifest.afterHash（S09/R06 旧调用兼容）。
     const abs = path.resolve(workspaceRoot, relPath);
     if (fs.existsSync(abs)) {
       let curHash;
       try { curHash = sha256Buffer(fs.readFileSync(abs)); }
       catch (e) { failed.push({ path: relPath, reason: 'current_read_failed', error: e.message }); continue; }
-      const rec = manifest.files[relPath];
-      if (rec && rec.afterHash && curHash !== rec.afterHash) {
-        skipped.push({ path: relPath, reason: 'conflict_user_modified' });
+      let expectedHash = null;
+      let basis = 'none';
+      if (expectedCurrentHashes && typeof expectedCurrentHashes[relPath] === 'string') {
+        expectedHash = expectedCurrentHashes[relPath];
+        basis = 'write_artifact_hash';
+      } else {
+        const rec = manifest.files[relPath];
+        if (rec && rec.afterHash) { expectedHash = rec.afterHash; basis = 'manifest_after_hash'; }
+      }
+      if (expectedHash && curHash !== expectedHash) {
+        skipped.push({
+          path: relPath, reason: 'conflict_user_modified', basis,
+          expectedHash, currentHash: curHash,
+          note: '当前文件已不等于本次操作写出的内容，可能含外部修改，拒绝覆盖。',
+        });
         continue;
       }
     }

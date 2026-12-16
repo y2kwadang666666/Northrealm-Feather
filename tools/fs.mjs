@@ -241,6 +241,17 @@ function sha256Short16(buf) {
 }
 
 /**
+ * 【R3 P04】计算完整 SHA-256 hex。
+ * 【为什么】版本保护用前 16 位短摘要即可，但"本次实际写出内容"的证明、
+ *   快照恢复冲突检测必须用完整摘要（避免短摘要碰撞，且与 task-snapshot 的完整哈希一致）。
+ * @param {Buffer} buf
+ * @returns {string} 64 位完整 hex
+ */
+function sha256Full(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/**
  * 【R2 P04】统一确定性编辑计划生成器（editFile 与 batchEdit 共用的唯一替换核心）。
  *
  * 【做什么】原始内容 + edit 列表 → 匹配字符区间 → 锚点消歧 → 重叠检查 → 新内容。
@@ -612,45 +623,85 @@ export function batchEdit(args, ctx) {
   // ── 阶段 2：执行 ──
   const modified = [];
   const failed = [];
+  const notAttempted = []; // 【R3 P05 F01】写入失败后停止，未执行的文件如实列出
+  let stopped = false;
   for (const r of results) {
+    if (stopped) { notAttempted.push(r.path); continue; }
     const target = ctx.workspace.resolve(r.path);
-    // 执行前再次校验（防止预检与执行之间被修改）
-    const buf = fs.readFileSync(target);
-    const f = files.find((x) => x.path === r.path);
-    if (typeof f?.expectedHash === 'string' && f.expectedHash.length >= 16) {
-      const actualHash = sha256Short16(buf);
-      if (actualHash !== f.expectedHash.toLowerCase()) {
-        failed.push({ path: r.path, status: 'hash_mismatch_during_exec' });
+    // 【R3 P05 F01】真实写入可能抛异常。必须捕获并转成结构化 batch_partial，
+    // 让上层能拿到已写入文件（modified）做 checkpoint 回滚；否则异常冒泡到 registry
+    // 会丢失 __artifact，已写入的文件将无法回滚。
+    try {
+      // 执行前再次校验（防止预检与执行之间被修改）
+      const buf = fs.readFileSync(target);
+      const f = files.find((x) => x.path === r.path);
+      if (typeof f?.expectedHash === 'string' && f.expectedHash.length >= 16) {
+        const actualHash = sha256Short16(buf);
+        if (actualHash !== f.expectedHash.toLowerCase()) {
+          failed.push({ path: r.path, status: 'hash_mismatch_during_exec' });
+          stopped = true; // 版本不符 → 停止后续写入
+          continue;
+        }
+      }
+
+      const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
+      const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
+      const eol = original.includes('\r\n') ? '\r\n' : '\n';
+      // 【R2 P04】基于执行时刻的真实内容重新生成计划
+      const plan = buildEditPlan(original, r._editList, eol);
+      if (!plan.ok || plan.totalReplaced === 0) {
+        failed.push({ path: r.path, status: 'no_edit_applied', reason: plan.reason });
+        stopped = true;
         continue;
       }
+      const outBuf = Buffer.concat([
+        hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
+        Buffer.from(plan.next, 'utf8'),
+      ]);
+      // 【R3 P05 F01】测试专用写入故障注入点：仅在命中相对路径时于真实写入调用边界抛 EIO。
+      // 生产路径从不传该字段，零影响。异常发生在写入前，该文件保持原状。
+      if (ctx.__testWriteFailure && ctx.__testWriteFailure.path === r.path) {
+        const err = new Error(`injected ${ctx.__testWriteFailure.code || 'EIO'} on write: ${r.path}`);
+        err.code = ctx.__testWriteFailure.code || 'EIO';
+        err.__injectedWriteFailure = true;
+        throw err;
+      }
+      fs.writeFileSync(target, outBuf);
+      // 【R3 P04】写后立即回读，记录本次写出内容摘要（恢复冲突检测依据）。
+      // 若回读失败或与期望不符，如实标记 writeVerified=false，绝不假定写出即成功。
+      const writeHash = sha256Full(outBuf);
+      let readBackHash = null;
+      let readBackError = null;
+      try { readBackHash = sha256Full(fs.readFileSync(target)); }
+      catch (e) { readBackError = e.message; }
+      const writeVerified = readBackHash === writeHash;
+      modified.push({
+        path: r.path, bytesBefore: buf.length, bytesAfter: outBuf.length,
+        writeHash, readBackHash, writeVerified, readBackError,
+      });
+      if (!writeVerified) {
+        failed.push({ path: r.path, status: 'write_verify_failed', writeHash, readBackHash, readBackError });
+        stopped = true; // 部分写入/写入后内容异常 → 停止后续
+      }
+    } catch (e) {
+      // 真实写入异常：记录失败并停止后续写入（正确策略），已写入文件仍保留在 modified 供回滚。
+      failed.push({
+        path: r.path, status: 'write_exception', error: e.message,
+        code: e.code || 'UNKNOWN', injected: Boolean(e.__injectedWriteFailure),
+      });
+      stopped = true;
     }
-
-    const hasBOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF;
-    const original = hasBOM ? buf.slice(3).toString('utf8') : buf.toString('utf8');
-    const eol = original.includes('\r\n') ? '\r\n' : '\n';
-    // 【R2 P04】基于执行时刻的真实内容重新生成计划（不复用预检的 _planNext，
-    // 因为预检与执行之间文件可能被改；重新规划保证多位置编辑基于同一原始文件）。
-    const plan = buildEditPlan(original, r._editList, eol);
-    if (!plan.ok || plan.totalReplaced === 0) {
-      failed.push({ path: r.path, status: 'no_edit_applied', reason: plan.reason });
-      continue;
-    }
-    const outBuf = Buffer.concat([
-      hasBOM ? Buffer.from([0xEF, 0xBB, 0xBF]) : Buffer.alloc(0),
-      Buffer.from(plan.next, 'utf8'),
-    ]);
-    fs.writeFileSync(target, outBuf);
-    modified.push({ path: r.path, bytesBefore: buf.length, bytesAfter: outBuf.length });
   }
 
   const allOk = failed.length === 0;
   return {
     content: `批量编辑${allOk ? '完成' : '部分失败'}：${modified.length}/${files.length} 文件已修改` +
-      (failed.length > 0 ? `\n失败：\n` + failed.map((f) => `  ${f.path}: ${f.status}`).join('\n') : ''),
+      (failed.length > 0 ? `\n失败：\n` + failed.map((f) => `  ${f.path}: ${f.status}${f.code ? ' (' + f.code + ')' : ''}`).join('\n') : '') +
+      (notAttempted.length > 0 ? `\n未执行（已停止）：\n` + notAttempted.map((p) => `  ${p}`).join('\n') : ''),
     __artifact: {
       contentChanged: modified.length > 0,
       resultCode: allOk ? 'batch_ok' : 'batch_partial',
-      modified, failed,
+      modified, failed, notAttempted,
       totalFiles: files.length,
     },
   };

@@ -39,7 +39,7 @@ import { workspaceFingerprintHash } from '../runtime/workspace-fingerprint.mjs';
 // 不再把"请求未发出"的零值伪标为 measured。见 core/usage.mjs 契约。
 import { emptyUsage, UsageStatus } from './usage.mjs';
 // 【NRF-WO-113】任务级文件快照与变更追踪（安全撤销能力）
-import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot, createCheckpoint, restoreFromCheckpoint, markRecoveryRequired } from './task-snapshot.mjs';
+import { createTaskSnapshot, recordFileBefore, recordFileAfter, recordFileCreate, recordFileDelete, closeTaskSnapshot, createCheckpoint, restoreFromCheckpoint, markRecoveryRequired, verifyRecoveryReady } from './task-snapshot.mjs';
 // 【R1 P07】代码智能缓存失效：文件变更后清除 code-index 缓存
 import { invalidateCodeIntelCache } from '../tools/code-intel.mjs';
 
@@ -769,6 +769,10 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   // 【R2 P02】本次 batch_edit 的 checkpoint ID，写入前创建、部分失败时用于恢复到 batch 前状态（B）。
   // 声明在 drive 级，供"写入前创建"与"写入后回滚"两个作用域共享。
   let batchCheckpointId = null;
+  // 【R3 P02】本次工具调用的最终操作状态：当 batch 回滚发生后，用它更新
+  // tool.result / tool message / 统计 / 完成判定的消费者，而不是原始（已失效的）result。
+  // null 表示"无最终状态覆盖"，消费者仍用原始 result。
+  let finalOperationState = null;
   const ensureFileSnapshot = () => {
     if (!fileSnapshot && config.dataDir && config.workspace?.root) {
       try {
@@ -1561,7 +1565,15 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const artifactById = new Map();
         for (const m of taskMessages) {
           if (m.role === 'tool' && m.tool_call_id && m._artifact) {
-            artifactById.set(m.tool_call_id, m._artifact);
+            // 【R3 P02】batch 回滚成功（本次写入已恢复、无净变化）时，把 contentChanged 视为 false，
+            // 避免把"写过又回滚"当成新增有效工程产物。任务此前其它写入（如 A→B）不受影响，
+            // 因为它们的 tool message 不带 _finalState 或 recovered=false。
+            const art = m._artifact;
+            if (m._finalState && m._finalState.type === 'batch_rollback' && m._finalState.recovered === true) {
+              artifactById.set(m.tool_call_id, { ...art, contentChanged: false, netChanges: m._finalState.netChanges || [] });
+            } else {
+              artifactById.set(m.tool_call_id, art);
+            }
           }
         }
         const hasWriteOp = successfulWriteIds.length > 0;
@@ -1835,6 +1847,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         if (signal?.aborted) break;
 
         const sig = toolCallSignature(call);
+        finalOperationState = null; // 每条工具调用重置最终状态覆盖
 
         emit('tool.call', {
           taskId: task.id, step,
@@ -1900,16 +1913,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               } else if (args.path && typeof args.path === 'string') {
                 targetPaths.push(args.path);
               }
-              // 【R1 P02 / R2 P03】快照失败保护
-              // 【R2 P03】任何无法确认恢复点的失败都必须阻止写入（Fail-Closed）：
-              //   include manifest_write_failed / manifest_missing / checkpoint 失败。
-              //   already_recorded / file_not_exist 是正常情况，不阻断。
+              // 【R3 P01】恢复点正向准入（Fail-Closed）：
+              //   先逐文件 recordFileBefore 建立/确认原始备份，再用 verifyRecoveryReady
+              //   正向验证"每个目标文件的恢复点确实有效"。任何无法确认的状态一律阻止写入。
+              //   不再维护错误黑名单——未知失败状态自动落入"不可确认"→ 拒绝。
               let snapshotBlocked = false;
               let snapshotBlockReason = null;
-              const BLOCKING_REASONS = new Set([
-                'snapshot_write_failed', 'read_failed', 'snapshot_verify_failed',
-                'manifest_write_failed', 'manifest_missing',
-              ]);
               const relPaths = [];
               for (const p of targetPaths) {
                 let rel;
@@ -1917,19 +1926,37 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                   rel = config.workspace.relative(config.workspace.resolve(p));
                   relPaths.push(rel);
                 } catch (e) {
-                  // 【R2 P03】路径无法在 workspace 内解析 → Fail-Closed，阻止写入
+                  // 路径无法在 workspace 内解析 → 无法确认归属 → 拒绝
                   emit('snapshot.failed', { taskId: task.id, step, file: p, reason: 'path_denied', error: e.message });
                   snapshotBlocked = true;
                   snapshotBlockReason = snapshotBlockReason || 'path_denied';
                   continue;
                 }
                 const recResult = await recordFileBefore({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+                // recorded=false 且非已记录/新建 → 记录原因；是否阻断交由下方正向准入统一判定
                 if (!recResult.recorded && recResult.reason !== 'already_recorded' && recResult.reason !== 'file_not_exist') {
                   emit('snapshot.failed', { taskId: task.id, step, file: rel, reason: recResult.reason, error: recResult.error });
-                  if (BLOCKING_REASONS.has(recResult.reason)) {
-                    snapshotBlocked = true;
-                    snapshotBlockReason = snapshotBlockReason || recResult.reason;
-                  }
+                  snapshotBlockReason = snapshotBlockReason || recResult.reason;
+                }
+              }
+              // 正向准入：只有每个目标文件都能证明"可恢复"才放行
+              if (relPaths.length > 0) {
+                const admission = verifyRecoveryReady({
+                  sessionDir: fileSnapshot.sessionDir,
+                  workspaceRoot: config.workspace.root,
+                  relPaths,
+                  identity: {
+                    sessionId: session.id, taskId: task.id, workspaceRoot: config.workspace.root,
+                  },
+                });
+                if (!admission.ready) {
+                  const bad = (admission.files || []).filter((f) => !f.ready);
+                  emit('snapshot.failed', {
+                    taskId: task.id, step, reason: admission.reason || 'recovery_not_ready',
+                    blocked: true, files: bad,
+                  });
+                  snapshotBlocked = true;
+                  snapshotBlockReason = snapshotBlockReason || admission.reason || 'recovery_not_ready';
                 }
               }
 
@@ -1991,6 +2018,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           workspace: config.workspace,
           signal,
           artifactDir: session.artifactDir,
+          // 【R3 P05 F01】测试专用写入故障注入（生产 config 不含该字段 → undefined，零影响）
+          __testWriteFailure: config.__testWriteFailure,
  // 历史工具结果召回需要本会话事件日志目录（只读、限本会话）
           sessionDir: session.dir,
           commandPolicy: config.commandPolicy,
@@ -2037,24 +2066,29 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           try { invalidateCodeIntelCache(config.workspace); } catch { /* 缓存失效失败不影响任务 */ }
         }
 
-        // 【NRF-WO-113】记录文件修改后状态（写/编辑工具成功后）
+        // 【NRF-WO-113 / R3】记录文件修改后状态 + 建立"本次写出内容"摘要映射。
+        // modifiedMeta: relPath → { writeHash, readBackHash, writeVerified, originalPath }
+        // 供本轮写后记录与 batch 恢复共用，保证二者对"本次写出的 C"认知一致。
+        const modifiedMeta = new Map();
         if (result.__artifact?.contentChanged === true && fileSnapshot && config.workspace?.root) {
           const args = call.arguments || {};
-          // 【R1 P03】支持多文件：batch_edit 的 __artifact 有 modified[] 数组，其他工具有单 path
-          const changedPaths = [];
+          const changedEntries = []; // { filePath, writeHash?, readBackHash?, writeVerified? }
           if (Array.isArray(result.__artifact.modified)) {
             for (const m of result.__artifact.modified) {
-              if (m?.path) changedPaths.push(m.path);
+              if (m?.path) changedEntries.push({
+                filePath: m.path, writeHash: m.writeHash,
+                readBackHash: m.readBackHash, writeVerified: m.writeVerified,
+              });
             }
           } else {
             const filePath = args.path || result.__artifact.path;
-            if (filePath) changedPaths.push(filePath);
+            if (filePath) changedEntries.push({ filePath });
           }
-          for (const filePath of changedPaths) {
+          for (const entry of changedEntries) {
+            const filePath = entry.filePath;
             if (typeof filePath !== 'string') continue;
             let rel;
             // 【R2 P05】所有路径必须重新经过 workspace guard，禁用字符串前缀匹配
-            // （前缀匹配会被 <root>/<root>-evil 这类同前缀目录欺骗）。
             try {
               rel = config.workspace.relative(config.workspace.resolve(filePath));
             } catch (e) {
@@ -2062,12 +2096,18 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
               markRecoveryRequired(fileSnapshot.sessionDir, filePath, 'path_denied_after_write');
               continue;
             }
-            // 【R2 P03】写后记录失败不得静默：文件已改但 afterHash 未持久化 →
-            // 标记 recovery_required，emit 告警，禁止宣称该文件可安全撤销。
+            if (entry.writeHash) {
+              modifiedMeta.set(rel, {
+                writeHash: entry.writeHash, readBackHash: entry.readBackHash,
+                writeVerified: entry.writeVerified, originalPath: filePath,
+              });
+            }
+            // 【R3 P04】写后记录用 writeHash 作为 afterHash（记录本次写出的 C），
+            // 避免外部在写出后改成 D 时被误记为 afterHash。
+            // 【R2 P03】写后记录失败标记 recovery_required，禁止宣称可安全撤销。
             let afterResult;
             try {
               if (result.__artifact.deleted && !Array.isArray(result.__artifact.modified)) {
-                // 删除（单文件 delete_file）
                 afterResult = await recordFileDelete({
                   sessionDir: fileSnapshot.sessionDir,
                   workspaceRoot: config.workspace.root,
@@ -2075,11 +2115,12 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                   trashOperationId: result.__artifact.trashOperationId || null,
                 });
               } else if (result.__artifact.existed === false && !Array.isArray(result.__artifact.modified)) {
-                // 新建文件（单文件 write_file）
                 afterResult = await recordFileCreate({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
               } else {
-                // 修改现有文件（含 batch_edit 多文件）
-                afterResult = await recordFileAfter({ sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root, relPath: rel });
+                afterResult = await recordFileAfter({
+                  sessionDir: fileSnapshot.sessionDir, workspaceRoot: config.workspace.root,
+                  relPath: rel, expectedWriteHash: entry.writeHash || undefined,
+                });
               }
             } catch (e) {
               afterResult = { ok: false, reason: 'record_exception', error: e.message };
@@ -2092,111 +2133,175 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
                 error: afterResult.error,
                 message: `文件 ${rel} 已写入但恢复点状态记录失败（${reason}），该文件暂不可保证安全撤销，请人工核验。`,
               });
+            } else if (afterResult?.externalModified) {
+              // 写出后检测到外部修改 D：明确告警（此 D 不属于本次操作，禁止被回滚覆盖）
+              emit('snapshot.external_modified', {
+                taskId: task.id, step, file: rel,
+                writeHash: entry.writeHash, diskHash: afterResult.diskHash,
+                message: `文件 ${rel} 在本次写入后被外部修改，已保留该状态，不会自动回滚覆盖。`,
+              });
             }
           }
         }
 
-        // 【R2 P02】batch_edit 部分失败 → 用本次 batch 的 checkpoint 恢复到 batch 前状态（B）。
-        // 关键语义：A（任务首次修改前）→ B（任务内前一次编辑后）→ 本次 batch 写入 C → 部分失败。
-        // 正确恢复目标是 B，绝不能用 revertFile 恢复到 A（那会丢失任务内此前的合法编辑）。
-        // 禁止把任务级撤销状态写入 batch 恢复结果。
+        // 【R2 P02 / R3 P02-P04】batch_edit 部分失败 → 用 checkpoint 恢复到 batch 前状态（B）。
+        // 三种事实严格区分（R3 P02）：
+        //   (1) 本次操作期间确实发生过写入（attemptedWrite/modified）——即使随后被回滚；
+        //   (2) 操作结束时仍存在的净变化（netChanges）——回滚成功则为空；
+        //   (3) 相对任务初始状态的最终结果（A→B 的 B 依然保留，仍可撤回到 A）。
+        // 恢复目标 B，绝不用 revertFile 回到 A。recovered 以"全部实际修改文件逐文件确认"为准（R3 P03）。
         if (call.name === 'batch_edit' && result.__artifact?.resultCode === 'batch_partial'
           && fileSnapshot) {
           const modifiedPaths = (result.__artifact.modified || []).map((m) => m.path);
+          // 【R3 P05 F01】失败文件 + 写入失败后未执行的文件，都要如实进入结果状态
           const failedPaths = (result.__artifact.failed || []).map((f) => f.path);
-          // 逐文件状态：not_modified / modified_ok / restored / conflict / failed / unknown
+          const notAttemptedPaths = (result.__artifact.notAttempted || []);
+          const allNonWrittenPaths = [...new Set([...failedPaths, ...notAttemptedPaths])];
+          // perFile：以本次"实际写入成功"的文件集合为准（R3 P03），路径解析失败也要计入 unknown
           const perFile = [];
+          const orderedRel = []; // 与 perFile 一一对应的规范化相对路径
+          for (const p of modifiedPaths) {
+            let rel = null;
+            try { rel = config.workspace.relative(config.workspace.resolve(p)); }
+            catch (e) {
+              perFile.push({ path: p, status: 'unknown', reason: 'path_denied', error: e.message });
+              emit('batch.rollback_file', { taskId: task.id, step, file: p, status: 'unknown', reason: 'path_denied' });
+              continue;
+            }
+            orderedRel.push(rel);
+            perFile.push({ path: p, relPath: rel, status: 'pending' });
+          }
+
+          let recovered = false;
+          let rollbackReason = null;
           try {
             if (!batchCheckpointId) {
-              // 恢复点缺失 → 禁止宣称已恢复，如实标记为 unknown
-              for (const p of modifiedPaths) {
-                perFile.push({ path: p, status: 'unknown', reason: 'no_checkpoint' });
-                emit('batch.rollback_file', { taskId: task.id, step, file: p, status: 'unknown', reason: 'no_checkpoint' });
-              }
-              emit('batch.partial_rollback', {
-                taskId: task.id, step, checkpointId: null,
-                modified: modifiedPaths, failed: failedPaths,
-                perFile, recovered: false, reason: 'no_checkpoint',
-              });
+              rollbackReason = 'no_checkpoint';
+              for (const f of perFile) { if (f.status === 'pending') { f.status = 'unknown'; f.reason = 'no_checkpoint'; emit('batch.rollback_file', { taskId: task.id, step, file: f.path, status: 'unknown', reason: 'no_checkpoint' }); } }
+            } else if (orderedRel.length === 0) {
+              // 空集合：没有实际写入文件需要恢复 —— 不是"回滚成功"，而是"无需恢复"
+              rollbackReason = 'no_write_to_restore';
             } else {
-              // 仅对"本次实际写入成功"的文件回滚；失败文件本就未写入（保持 B）
-              const restoreTargets = [];
-              for (const p of modifiedPaths) {
-                try {
-                  const rel = config.workspace.relative(config.workspace.resolve(p));
-                  restoreTargets.push(rel);
-                } catch { perFile.push({ path: p, status: 'unknown', reason: 'path_denied' }); }
+              // 【R3 P04】expectedCurrentHashes：本次工具实际写出的 C 摘要（来自 modifiedMeta）。
+              // 只有当前文件仍等于 C 才允许恢复；若外部已改成 D，则冲突保护 D。
+              const expectedCurrentHashes = {};
+              for (const rel of orderedRel) {
+                const meta = modifiedMeta.get(rel);
+                if (meta?.writeHash) expectedCurrentHashes[rel] = meta.writeHash;
               }
               const rr = await restoreFromCheckpoint({
                 sessionDir: fileSnapshot.sessionDir,
                 workspaceRoot: config.workspace.root,
                 checkpointId: batchCheckpointId,
-                filePaths: restoreTargets,
+                filePaths: orderedRel,
+                expectedCurrentHashes,
               });
               const restoredSet = new Set((rr.restored || []).map((s) => typeof s === 'string' ? s : s.path));
               const skippedMap = new Map((rr.skipped || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
               const failedMap = new Map((rr.failed || []).map((s) => [typeof s === 'string' ? s : s.path, s]));
-              for (const rel of restoreTargets) {
-                let st = 'unknown';
-                if (restoredSet.has(rel)) st = 'restored';
-                else if (skippedMap.has(rel)) st = 'conflict';
-                else if (failedMap.has(rel)) st = 'failed';
-                perFile.push({ path: rel, status: st, ...(skippedMap.get(rel) || failedMap.get(rel) || {}) });
-                emit('batch.rollback_file', { taskId: task.id, step, file: rel, status: st });
+              for (const f of perFile) {
+                if (f.status !== 'pending') continue;
+                const rel = f.relPath;
+                if (restoredSet.has(rel)) f.status = 'restored';
+                else if (skippedMap.has(rel)) { f.status = 'conflict'; Object.assign(f, skippedMap.get(rel)); }
+                else if (failedMap.has(rel)) { f.status = 'failed'; Object.assign(f, failedMap.get(rel)); }
+                else { f.status = 'unknown'; f.reason = 'no_restore_record'; }
+                emit('batch.rollback_file', { taskId: task.id, step, file: f.path, relPath: rel, status: f.status });
               }
-              for (const p of failedPaths) {
-                perFile.push({ path: p, status: 'not_modified' });
-                emit('batch.rollback_file', { taskId: task.id, step, file: p, status: 'not_modified' });
+              const notAttemptedSet = new Set(notAttemptedPaths);
+              for (const p of allNonWrittenPaths) {
+                const st = notAttemptedSet.has(p) ? 'not_attempted' : 'not_modified';
+                perFile.push({ path: p, status: st, reason: notAttemptedSet.has(p) ? 'stopped_after_failure' : 'write_failed_no_change' });
+                emit('batch.rollback_file', { taskId: task.id, step, file: p, status: st });
               }
               // 【R2 P08】回滚改变了文件内容 → 失效代码智能缓存
-              if ((rr.restored || []).length > 0 && config.workspace?.root) {
+              if (restoredSet.size > 0 && config.workspace?.root) {
                 try { invalidateCodeIntelCache(config.workspace); } catch { /* 不影响回滚 */ }
               }
-              const recovered = skippedMap.size === 0 && failedMap.size === 0 && restoredSet.size === restoreTargets.length;
+              // 【R3 P03】recovered=true 仅当"全部实际修改文件"都确认 restored，且无 unknown/conflict/failed。
+              // 空集合（无写入）不算回滚成功，由 rollbackReason 区分。
+              const allConfirmed = orderedRel.length > 0 && orderedRel.every((rel) => restoredSet.has(rel));
+              recovered = allConfirmed && skippedMap.size === 0 && failedMap.size === 0;
               toolStats.rollbackSuccess += restoredSet.size;
               if (!recovered) {
-                // 有未恢复的真实变化 → emit 明确告警，保留 checkpoint（status=partial）供诊断
-                toolStats.unrestoredChanges += skippedMap.size + failedMap.size;
+                toolStats.unrestoredChanges += perFile.filter((f) => ['unknown', 'conflict', 'failed'].includes(f.status)).length;
                 emit('batch.rollback_incomplete', {
                   taskId: task.id, step, checkpointId: batchCheckpointId,
                   skipped: rr.skipped || [], failed: rr.failed || [],
-                  message: 'batch 部分失败后仍有文件未恢复到 batch 前状态，恢复数据已保留，请人工核验。',
+                  message: 'batch 部分失败后仍有文件未能确认恢复到 batch 前状态，恢复数据已保留，请人工核验。',
                 });
               }
-              emit('batch.partial_rollback', {
-                taskId: task.id, step, checkpointId: batchCheckpointId,
-                modified: modifiedPaths, failed: failedPaths,
-                perFile, recovered,
-                restored: rr.restored || [], skipped: rr.skipped || [], failedRestore: rr.failed || [],
-              });
             }
           } catch (e) {
-            for (const p of modifiedPaths) {
-              perFile.push({ path: p, status: 'unknown', reason: 'rollback_exception', error: e.message });
-              emit('batch.rollback_file', { taskId: task.id, step, file: p, status: 'unknown', reason: 'rollback_exception' });
-            }
-            emit('batch.partial_rollback', {
-              taskId: task.id, step, checkpointId: batchCheckpointId,
-              modified: modifiedPaths, failed: failedPaths,
-              perFile, recovered: false, reason: 'rollback_exception', error: e.message,
-            });
+            rollbackReason = 'rollback_exception';
+            for (const f of perFile) { if (f.status === 'pending') { f.status = 'unknown'; f.reason = 'rollback_exception'; f.error = e.message; } }
           }
+
+          // 【R3 P02】构造最终操作状态，供 tool.result / tool message / 统计 / 完成判定消费。
+          const actuallyWritten = modifiedPaths.length > 0;
+          if (batchCheckpointId && orderedRel.length === 0 && !rollbackReason) {
+            rollbackReason = 'no_write_to_restore'; // 有 checkpoint 但没有实际写入文件
+          }
+          // 净变化 = 操作结束仍未恢复/未确认的文件（recovered 文件已回到 B，不算净变化）
+          const netChanges = recovered ? [] : perFile
+            .filter((f) => ['unknown', 'conflict', 'failed', 'pending'].includes(f.status))
+            .map((f) => f.path);
+          finalOperationState = {
+            type: 'batch_rollback',
+            attemptedWrite: actuallyWritten,        // 事实1：本次确实发生过写入
+            rolledBack: recovered,                   // 本次写入是否已恢复
+            netChanges,                              // 事实2：操作结束仍存在的净变化
+            recovered,
+            reason: rollbackReason,
+            perFile,
+            failedDetails: result.__artifact.failed || [],
+            notAttempted: notAttemptedPaths,
+            // 事实3：相对任务初始状态 —— A→B 的成果保留（byDesign），任务仍可从 B 撤销到 A
+            taskPriorStatePreserved: true,
+          };
+          emit('batch.partial_rollback', {
+            taskId: task.id, step, checkpointId: batchCheckpointId,
+            modified: modifiedPaths, failed: failedPaths, notAttempted: notAttemptedPaths,
+            perFile, recovered, reason: rollbackReason,
+            attemptedWrite: actuallyWritten, netChanges,
+            restored: perFile.filter((f) => f.status === 'restored').map((f) => f.path),
+          });
         }
 
         if (result.outcome === ToolOutcome.FAILED) toolStats.failures += 1;
         if (result.outcome === ToolOutcome.OUTCOME_UNKNOWN) toolStats.unknown += 1;
 
-        // 【R2 P06】按真实执行结果更新写入细分统计（调用次数在 1843 已计，这里只按结果归类）。
+        // 【R2 P06 / R3 P02】按真实执行结果更新写入细分统计。
+        // 关键：batch 写入后已完全回滚（finalState.recovered=true）时，本次不计为
+        // "有效内容变化"（writeContentChanged），因为净变化为 0；但 attemptedWrite/partial
+        // 仍如实记录，绝不把"写过又回滚"粉饰成"从未写入"或"新增有效工程产物"。
         if (WRITE_TOOLS.has(call.name)) {
           if (result.outcome === ToolOutcome.COMPLETED) {
             toolStats.writeSuccess += 1;
-            if (result.__artifact?.contentChanged === true) toolStats.writeContentChanged += 1;
-            else toolStats.writeNoChange += 1;
-            if (result.__artifact?.resultCode === 'batch_partial') toolStats.writePartial += 1;
+            if (finalOperationState && finalOperationState.recovered === true) {
+              toolStats.writeNoChange += 1; // 净变化为 0
+            } else if (result.__artifact?.contentChanged === true) {
+              toolStats.writeContentChanged += 1;
+            } else {
+              toolStats.writeNoChange += 1;
+            }
+            if (result.__artifact?.resultCode === 'batch_partial' || (finalOperationState && finalOperationState.type === 'batch_rollback')) {
+              toolStats.writePartial += 1;
+            }
           } else if (result.outcome === ToolOutcome.FAILED || result.outcome === ToolOutcome.OUTCOME_UNKNOWN) {
             toolStats.writeFailure += 1;
           }
         }
+
+        // 【R3 P02】batch 回滚后，用 finalOperationState 更新消费者看到的真实结果：
+        // 不能让模型/GUI 认为"修改成功"，也不能把成功回滚当"无修改"抹掉任务既有成果。
+        // 注意：变量名不可叫 fs（会遮蔽 node:fs 模块，造成 TDZ ReferenceError）。
+        const finalOp = finalOperationState;
+        const displayContent = finalOp
+          ? (result.content || '') + (finalOp.recovered
+              ? `\n[最终状态] 本次批量编辑发生写入但已回滚到操作前状态，未留下净变化；任务此前的修改仍然保留。`
+              : `\n[最终状态] 本次批量编辑部分失败且未能完全恢复（${finalOp.reason || '未知原因'}），仍有文件处于未确认状态，请核验。`)
+          : (result.content || '');
 
         emit('tool.result', {
           taskId: task.id, step,
@@ -2204,12 +2309,14 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           outcome: result.outcome,
           // GUI 需要在工具结果事件里就能显示真实输出；此前只发 outcome/duration，
           // 展开工具记录时看不到执行结果，失败也无法在折叠摘要中可见。
-          content: result.content || '',
+          content: displayContent,
           durationMs: result.durationMs,
           truncated: result.truncated,
           artifact: result.artifact ? true : false,
           dedup: result.dedup ?? false,
           error: result.error,
+          // 【R3 P02】最终操作状态（供 GUI 工具记录/变更面板显示真实结论）
+          finalState: finalOp || undefined,
           // 渲染工具输出：PNG 截图路径（供 GUI 预览面板打开）
           renderOutput: result.__artifact?.path ?? null,
         });
@@ -2217,7 +2324,7 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
         const toolMsg = {
           role: 'tool',
           tool_call_id: result.toolCallId,
-          content: result.content || ('[' + result.outcome + ']'),
+          content: finalOp ? displayContent : (result.content || ('[' + result.outcome + ']')),
           // 保留 Registry 的结构化结果状态，避免完成判定从模型可见文本推测。
           // _outcome 来自 ToolOutcome 五态；_name 用于区分写入/命令/只读工具。
           _outcome: result.outcome,
@@ -2226,6 +2333,8 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           // 保留产物变化事实（写入/编辑工具才有），供收尾判定使用；
           // 与 _outcome/_name 一样是内部字段，不进入模型可见内容。
           _artifact: result.__artifact ?? null,
+          // 【R3 P02】最终操作状态：收尾判定据此区分"写过但已回滚"与"净变化"。
+          _finalState: finalOp || undefined,
         };
         // 视觉反馈附件（render_preview 的截图 base64），
         // toApiMessage 透传给 toOpenAIMessages 展开为 image_url（仅视觉模型）。
