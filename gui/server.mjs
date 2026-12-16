@@ -567,6 +567,12 @@ const server = http.createServer(async (req, res) => {
       const maxSteps = body.maxSteps || config.maxSteps || 20;
       const useChampion = body.champion === true;
       const competitionId = body.competitionId || `project-${path.basename(WORKSPACE)}`;
+      // 前端按当前界面语言显式传入 zh/en；未传时仅在配置明确为 zh/en 时采用，
+      // 否则保持原有英文报告/无语言指令行为（兼容 API 调用与既有测试）。
+      const requestLanguage = (body.language === 'zh' || body.language === 'en')
+        ? body.language
+        : ((config.language === 'zh' || config.language === 'en') ? config.language : '');
+      const reportLanguage = requestLanguage || 'en';
 
       // 【NRF-WO-067 P03】GUI 自适应接线：与 CLI 共用 resolveAdaptiveExecution（同一套调度逻辑）。
       // 当 adaptive=true 且用户未显式指定 devModel/revModel 时，按任务难度从用户已配置
@@ -698,6 +704,7 @@ const server = http.createServer(async (req, res) => {
             // 完全失效：resolveModelByName 已解析该字段，但 mkCfg 未透传、runDualAgent 调用
             // 也未传 devReasoningEffort/revReasoningEffort。补在 config 上供下方读取并传入。
             reasoningEffort: m.reasoningEffort,
+            language: requestLanguage || undefined,
             workspace: createWorkspaceGuard(WORKSPACE),
             dataDir: DATA_DIR,
             maxOutputChars: 8000,
@@ -802,16 +809,26 @@ const server = http.createServer(async (req, res) => {
         // 与 maxSteps/provider 一样属于"模型身份"的一部分；不再让该配置在双 Agent 中失效。
         const devCfg073 = mkCfg(devModel);
         const revCfg073 = mkCfg(revModel);
+        // 双 Agent 事件附带真实角色与阶段事件，供前端实时反馈（开发者/审核者/整改/复审），
+        // 不改变原有事件字段；临时会话不写当前会话 events，前端据此维护运行态展示。
+        const dualAgentEvent = (role) => (e) => {
+          const payload = e.data && typeof e.data === 'object'
+            ? { ...e.data, dualRole: role }
+            : { data: e.data, dualRole: role };
+          sseSend(res, e.type, payload);
+        };
         const r = await runDualAgent({
           devGoal: goal,
-          devCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
-          revCtx: { onEvent: (e) => sseSend(res, e.type, e.data) },
+          devCtx: { onEvent: dualAgentEvent('developer') },
+          revCtx: { onEvent: dualAgentEvent('reviewer') },
           devConfig: devCfg073,
           revConfig: revCfg073,
           devReasoningEffort: devCfg073.reasoningEffort,
           revReasoningEffort: revCfg073.reasoningEffort,
           signal: dualController.signal, // 【NRF-WO-073 P1】让"停止"/断连真正中止双 Agent
           remediateExecutor,
+          onEvent: (e) => sseSend(res, e.type, e.data),
+          language: reportLanguage,
           ...(champion ? { champion } : {}),
         });
         sseSend(res, 'final', {
@@ -1169,6 +1186,7 @@ const server = http.createServer(async (req, res) => {
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({ cliName: cfg.activeModel || undefined });
+      syncModelHealthMonitor();
       json(res, 200, { ok: true, added, updated, activeModel: cfg.activeModel });
       return;
     }
@@ -1357,20 +1375,7 @@ const server = http.createServer(async (req, res) => {
  // 刷新进程内 config（maxSteps/language/活动模型 全部从同一来源重新解析）
       const activeName = cfg.activeModel || models[0]?.name || '';
       config = resolveModelConfig({ cliName: activeName || undefined });
- // 更新健康监测器（仅当活动模型端点变化时）
-      if (modelChanged) {
-        const newModel = models.find((m) => m.name === cfg.activeModel);
-        if (newModel) {
-          const newBase = newModel.baseURL;
-          if (newBase !== config.baseURL) {
-            healthMonitor?.stop();
-            healthMonitor = getHealthMonitor(newBase, newModel.modelId, (evt) => {
-              broadcastModelEvent(evt);
-              if (evt.type === 'model.recovered') autoResumeWaitingTasks();
-            });
-          }
-        }
-      }
+      if (modelChanged) syncModelHealthMonitor();
       json(res, 200, { ok: true, activeModel: cfg.activeModel, maxSteps: cfg.maxSteps, language: cfg.language });
       return;
     }
@@ -1406,6 +1411,7 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
  // 刷新进程内 config
       config = resolveModelConfig({});
+      syncModelHealthMonitor();
       json(res, 200, { ok: true });
       return;
     }
@@ -1430,14 +1436,7 @@ const server = http.createServer(async (req, res) => {
       }
       fs.writeFileSync(HP.configFile, JSON.stringify(cfg, null, 2));
       config = resolveModelConfig({});
- // 更新健康监测器
-      if (config.baseURL) {
-        healthMonitor?.stop();
-        healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
-          broadcastModelEvent(evt);
-          if (evt.type === 'model.recovered') autoResumeWaitingTasks();
-        });
-      }
+      syncModelHealthMonitor();
       json(res, 200, { ok: true });
       return;
     }
@@ -1714,10 +1713,25 @@ const server = http.createServer(async (req, res) => {
             dataDir: DATA_DIR,
             persona: config.persona || '',
             // 前端显式声明检查/分析类任务，跳过施工写入门禁（默认保持写入要求）。
+            language: (body.language === 'zh' || body.language === 'en')
+              ? body.language
+              : ((config.language === 'zh' || config.language === 'en') ? config.language : undefined),
             taskIntent: inspect === true ? 'inspection' : undefined,
           },
           onEvent: (e) => {
-            sseSend(res, e.type, e.data);
+            // tool.result 事件本身只带 outcome/duration，界面还需要真实工具输出。
+            // 从同一 session 的 tool message 按 tool_call_id 取回 content，向后兼容地补进 SSE 数据。
+            // 不改变工具执行协议，也不从文本推断执行是否成功。
+            let data = e.data;
+            if (e.type === 'tool.result' && e.data?.id) {
+              let toolContent = '';
+              for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+                const m = session.messages[i];
+                if (m.role === 'tool' && m.tool_call_id === e.data.id) { toolContent = m.content || ''; break; }
+              }
+              if (!e.data.content && toolContent) data = { ...e.data, content: toolContent };
+            }
+            sseSend(res, e.type, data);
             if (e.type === 'model.delta' && e.data?.delta && e.data.type === 'text') {
               sseSend(res, 'delta', { text: e.data.delta });
             }
@@ -1855,9 +1869,50 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
- // API: 读取工作空间文件（ 文件工作区）
- // 路径经 workspace 守卫（Fail-Closed），只允许读取 workspace 内的文件。
- // 前端标签页打开文件时调用；返回原始文本 + 文件元信息。
+    // HTML 预览独立文档：iframe 通过 src 加载而非 srcdoc。
+    // 原因：宿主页 CSP（script-src 'self'）会被 srcdoc 文档继承，导致生成页面里的内联脚本、
+    // importmap 与 CDN 模块全部被拦截（Three.js/WebGL 画面无法运行）。该路由以独立响应头
+    // 提供“沙箱 + 可运行脚本”的预览 CSP：sandbox 指令强制不透明源（读不到宿主 API/localStorage），
+    // 文件读取仍走同一 workspace 守卫；不修改宿主页自身 CSP。
+    if (pathname === '/api/preview' && req.method === 'GET') {
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        json(res, 400, { error: 'path required' });
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext !== '.html' && ext !== '.htm') {
+        json(res, 415, { error: 'html preview only' });
+        return;
+      }
+      const guard = createWorkspaceGuard(WORKSPACE);
+      let abs;
+      try {
+        abs = guard.resolve(filePath);
+      } catch (e) {
+        json(res, 403, { error: e.message || 'path denied' });
+        return;
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        json(res, 404, { error: 'file not found' });
+        return;
+      }
+      const stat = fs.statSync(abs);
+      if (stat.size > 8 * 1024 * 1024) {
+        json(res, 413, { error: 'file too large' });
+        return;
+      }
+      const html = fs.readFileSync(abs, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups allow-modals; default-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http: blob: data:; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; connect-src 'self' https: http: data: blob:; worker-src 'self' blob: data:; object-src 'none'; base-uri 'self'",
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(html);
+      return;
+    }
+
     if (pathname === '/api/file' && req.method === 'GET') {
       const filePath = url.searchParams.get('path');
       if (!filePath) {
@@ -1877,6 +1932,18 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const stat = fs.statSync(abs);
+      // 轻量存在性查询：供聊天区把真实存在的文件路径变成可点击链接并登记到活跃文件；
+      // 只返回元数据，不读取/返回文件内容，仍走同一 workspace 守卫。
+      if (url.searchParams.get('meta') === '1') {
+        json(res, 200, {
+          exists: true,
+          path: guard.relative(abs),
+          name: path.basename(abs),
+          size: stat.size,
+          mtime: stat.mtimeMs,
+        });
+        return;
+      }
       const ext = path.extname(abs).toLowerCase();
  // 图片按二进制原样返回（?raw=1 或图片扩展名）：先前的 readFileSync(utf8)
  // 会把图片当文本解码成乱码，右栏无法预览。
@@ -2303,7 +2370,14 @@ function broadcastModelEvent(evt) {
 
 // 创建健康监测器（复用 config 中的 baseURL/model）
 let healthMonitor = null;
-if (config.baseURL) {
+/**
+ * 模型配置变化后重建健康监测器：清掉旧监测器并立即探测当前配置，
+ * 保证 /api/model-status 与界面连接状态同步（保存模型、切换模型、导入/删除模型后不再停留在 UNCONFIGURED）。
+ */
+function syncModelHealthMonitor() {
+  healthMonitor?.stop();
+  healthMonitor = null;
+  if (!config.baseURL) return;
   healthMonitor = getHealthMonitor(config.baseURL, config.model, (evt) => {
     broadcastModelEvent(evt);
  // 服务恢复 → 自动继续 WAITING 任务
@@ -2312,6 +2386,7 @@ if (config.baseURL) {
     }
   });
 }
+syncModelHealthMonitor();
 
 // 自动恢复所有 WAITING 状态的任务（模型服务恢复后触发）
 // P0-2 修复：从 store 读取 lastTask（而非内存 Map 中的空数组），

@@ -2,6 +2,27 @@
 
 All notable changes to Northrealm Feather (北境灵羽) are documented here.
 
+## [0.9.1] - 2026-12-16
+
+### Session management, live execution feedback, and preview stability
+
+A focused hotfix release for issues found in 0.9.0.
+
+- Fixed an issue where the session history could disappear after creating a new conversation.
+- Fixed display inconsistencies when switching between conversations, including stale live
+  updates and late-arriving history responses from a previous conversation.
+- Fixed tool-call summaries to use structured outcome and error fields instead of matching
+  wording in output text; improved collapsible reasoning and grouped tool-call records.
+- Added live feedback during code generation and tool execution.
+- Improved automatic file previews and preview refresh behavior, including stale preview
+  cleanup when switching files; added preview panel maximization and layout restoration.
+- Improved live statistics for execution steps, elapsed time, tool calls, and token usage;
+  unavailable token measurements are no longer reported as zero tokens.
+- Improved error handling and overall application stability.
+
+Users of version 0.9.0 are encouraged to upgrade. Please back up your configuration,
+conversation history, and workspace files before upgrading.
+
 ## [0.9.0] - 2026-12-15
 
 ### Major release — Agent collaboration, GUI, and reliability

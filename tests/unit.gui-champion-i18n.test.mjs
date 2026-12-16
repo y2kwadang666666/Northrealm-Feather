@@ -58,10 +58,10 @@ function loadI18N() {
 
 const I18N = loadI18N();
 
-/** 冠军状态条 + 裁决面板在 HTML 中的片段（从比赛状态条注释到裁决面板结束）。 */
+/** 冠军状态条 + 裁决面板在 HTML 中的片段（按真实 DOM 节点边界定位，不依赖注释标记）。 */
 function championHtml() {
-  const start = HTML.indexOf('最强AI（AI Champion）比赛状态条');
-  const end = HTML.indexOf('<!-- 对话视图 -->');
+  const start = HTML.indexOf('<div id="champion-bar"');
+  const end = HTML.indexOf('<div id="chat-view"');
   assert.ok(start > 0 && end > start, '应能找到冠军区 HTML 区间');
   return HTML.slice(start, end);
 }

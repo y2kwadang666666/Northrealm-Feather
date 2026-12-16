@@ -739,6 +739,13 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
   if (config.persona && config.persona.trim()) {
     systemPrompt += `\n\nUser personal instructions (do not override safety rules):\n${config.persona.trim()}`;
   }
+  // 界面/对话语言偏好（来自请求的 language，未设置时不强加）：模型可见回复跟随界面语言，
+  // 代码、路径、工具名与协议字段保持原样；用户明确要求其它语言时仍以用户要求为准。
+  if (config.language === 'zh') {
+    systemPrompt += '\n\nResponse language: Always write user-facing replies in Simplified Chinese (简体中文). Keep code, file paths, commands, tool names, JSON keys and technical identifiers unchanged. If the user explicitly requests another language, follow the user request.';
+  } else if (config.language === 'en') {
+    systemPrompt += '\n\nResponse language: Always write user-facing replies in English. Keep code, file paths, commands, tool names, JSON keys and technical identifiers unchanged. If the user explicitly requests another language, follow the user request.';
+  }
 
   // 执行前自动加载项目记忆：
   // 读模块索引 + 当前任务相关模块细节，注入 systemPrompt（复用 formatProjectMemory 安全措辞）。
@@ -1811,6 +1818,9 @@ async function drive({ task, session, registry, config, signal, onEvent, goal, i
           taskId: task.id, step,
           id: result.toolCallId, name: result.name,
           outcome: result.outcome,
+          // GUI 需要在工具结果事件里就能显示真实输出；此前只发 outcome/duration，
+          // 展开工具记录时看不到执行结果，失败也无法在折叠摘要中可见。
+          content: result.content || '',
           durationMs: result.durationMs,
           truncated: result.truncated,
           artifact: result.artifact ? true : false,

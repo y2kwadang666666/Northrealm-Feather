@@ -5264,14 +5264,791 @@ I08 配置磁盘持久化、I09 关闭重启后配置恢复、I10 竞争入口�
 
 ---
 
-## 29. AI 大师跑分（Engineering Arena）（NRF-WO-101）
+## 29. 0.9.1 会话管理与会话切换稳定性
 
 ### 29.1 功能定义
+用户新建对话时，左侧历史会话列表必须继续显示已有会话；快速新建、切换、删除或刷新页面时，
+列表与聊天区只能反映当前选中会话。创建失败或列表请求失败时不得清空已有历史。
+该修复面向 0.9 正式版本用户，不引入 1.0 新能力。
+
+### 29.2 涉及模块
+- `gui/public/static/app.js` — `loadSessions()`、`newSession()`、`selectSession()`、
+  `deleteSession()`、`runChatTask()` 与预览状态清理
+- `gui/server.mjs`、`storage/session.mjs` — 既有会话存储与列表接口，协议未改
+- `tests/integration.hotfix-session-list.test.mjs` — 真实浏览器回归 S01–S12
+- `tests/integration.hotfix-exceptions.test.mjs` — 异常与跨会话竞态回归
+
+### 29.3 实现原理
+- `newSession()` 在 `POST /api/sessions` 成功并确认返回 `id` 后清空 `#session-search`，
+  再 `await loadSessions()`；创建失败在修改界面状态前抛出，历史列表保持不变。
+- `loadSessions()` 为每次请求分配递增序号 `sessionsLoadSeq`，并在发起请求时固定搜索过滤词；
+  响应返回时若序号不是最新则丢弃。只有 HTTP 2xx 才构建 `DocumentFragment` 并原子替换列表，
+  非 2xx 或网络异常保持现有 DOM，不按空列表处理。
+- 新建、切换、删除当前会话时递增 `sessionViewEpoch`；旧会话的聊天 SSE 会读完事件流以避免影响
+  服务端任务，但代次不一致时不再写入新会话界面；迟到的旧会话历史响应同样按代次丢弃。
+- 任务结束清理（实时状态条、焦点、错误提示）也按发起时视图代次判断，避免旧任务复位新会话 UI。
+- 页面初始化时先完成事件绑定与首屏会话恢复，再允许自动化按精确计数操作列表。
+
+### 29.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`tests/integration.hotfix-session-list.test.mjs`、本节文档
+- 接口：无后端协议变化；`newSession()` 行为契约明确为成功后清除搜索过滤并等待列表刷新
+- 修复的 Bug：
+  - 搜索过滤条件残留时新建对话，历史列表被按旧过滤条件重渲染为空；
+  - 连续列表请求乱序返回时旧响应覆盖新列表；列表接口非 2xx 时按空结果覆盖侧栏；
+  - 切换或新建会话后旧聊天 SSE / 旧历史响应继续写入当前会话 DOM。
+- 风险预警：未改变会话创建、删除与持久化协议；未新增权限面。
+- 测试证据：
+  - `tests/integration.hotfix-session-list.test.mjs` 1/1 PASS：S01 新建保留历史、S02 连续新建、
+    S03 切换旧会话、S04 刷新恢复、S05 重启 GUI 保持、S06 创建失败保留列表、S07 任务状态存在时新建、
+    S08 中文标题、S09 空/有内容会话并存、S10 磁盘会话与内容完整、S11 迟到旧响应丢弃、
+    S12 HTTP 500 不清空已有历史。
+  - `tests/integration.hotfix-exceptions.test.mjs` 1/1 PASS：新建会话后迟到 SSE 不写入新会话；
+    历史响应乱序时最终选中会话正确；缺失文件预览显示错误并可恢复；聊天网络失败后界面恢复可操作。
+  - 并发负载回归：4 份会话列表浏览器测试并发运行 4/4 PASS（修复测试在首屏会话恢复完成前读取
+    初始计数导致的精确计数误超时；产品侧初始化事件绑定顺序与列表刷新逻辑见 29.3）。
+
+---
+
+## 30. 0.9.1 思考内容与工具调用折叠
+
+### 30.1 功能定义
+模型思考内容与连续工具调用默认折叠、可手动展开与再次折叠；工具调用按真实 `tool_call_id` 计数，
+`tool.call` 与 `tool.result` 不重复计数；折叠摘要直接显示成功、失败与执行中数量；
+界面成败只依据结构化状态，不根据输出文本措辞猜测；没有返回思考内容的模型不伪造思考块。
+
+### 30.2 涉及模块
+- `gui/public/static/app.js` — 工具分组、思考块、失败统计与展开/收起交互
+- `gui/public/static/style.css` — 工具组与状态样式
+- `core/loop.mjs`、`gui/server.mjs` — `tool.result` SSE 事件补充真实 `content`
+- `tools/fs.mjs` — 文件工具明确失败的结构化 `outcome` 与错误码
+- `tests/integration.hotfix-tool-status.test.mjs`、`tests/unit.tools.test.mjs`
+
+### 30.3 实现原理
+- 任务运行期间以 `tool_call_id` 维护调用映射；`tool.call` 登记执行中，`tool.result` 更新同一记录；
+  工具组标题显示 `工具调用 · N次 · 成功X · 失败Y · 执行中Z`，失败数量高亮。
+- 折叠状态下摘要保持可见；展开后显示工具名、参数、真实输出、错误、状态与耗时。
+- 失败判定：`d.error` 存在或 `String(d.outcome).toUpperCase() !== 'COMPLETED'` 即为失败，
+  成功输出即使包含“文件不存在”“错误”等词也不误判；失败输出包含“正常”等词也仍计为失败。
+- 文件工具对明确失败返回 `outcome: FAILED` 与错误码：`FILE_NOT_FOUND`、`NOT_A_FILE`、
+  `FILE_TOO_LARGE`、`NOT_A_DIRECTORY`、`INVALID_ARGS`、`PATH_FORBIDDEN`、`ARTIFACT_NOT_FOUND`、
+  `ARTIFACT_STORE_DISABLED`。既有 `edit_file` 未匹配的 `COMPLETED` 契约保持不变。
+- `tool.result` 事件携带真实 `content`；GUI 仅在后端未提供内容时按 `tool_call_id` 从会话事件补取，
+  不覆盖后端已提供的内容。
+
+### 30.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`gui/public/static/style.css`、`core/loop.mjs`、
+  `gui/server.mjs`、`tools/fs.mjs`、`tests/unit.tools.test.mjs`、本节文档
+- 接口：`tool.result` 事件新增 `content`；文件工具明确失败新增结构化错误码
+- 修复的 Bug：工具调用无分组、不可折叠；依赖自然语言关键词误计成功/失败；`tool.result` 缺少输出；
+  GUI 兜底反向覆盖后端内容；工具组标题点击闭包失效
+- 风险预警：历史会话中缺少 `outcome/error` 的旧 `tool.result` 事件会按非成功计数；
+  当前运行链路的事件均由后端结构化生成
+- 测试证据：
+  - `tests/integration.hotfix-tool-status.test.mjs` 1/1 PASS：`outcome=COMPLETED` 且 content 含
+    “文件不存在”计成功；`outcome=FAILED` 且 content 含“一切正常”计失败；摘要为
+    `工具调用 · 2次 · 成功1 · 失败1 · 执行中0`，折叠/展开与耗时显示正常。
+  - `tests/unit.tools.test.mjs` 17/17 PASS，含 `read_file` 缺失文件断言
+    `outcome=FAILED`、`error.code=FILE_NOT_FOUND`。
+
+---
+
+## 31. 0.9.1 编程过程实时可见
+
+### 31.1 功能定义
+模型开始工作后，聊天区持续显示真实执行状态：连接模型、等待响应、思考、生成工具参数、
+执行工具、等待服务恢复、生成回答。状态来自真实 SSE 事件，不使用定时器伪造 Token 或完成百分比；
+没有数据时不声称正在生成。
+
+### 31.2 涉及模块
+- `models/gateway.mjs` — `tool_delta` 事件增加真实参数增量长度 `argsDelta`
+- `gui/public/static/app.js` — 聊天区实时状态条与 SSE 事件接线
+- `gui/public/static/style.css` — 实时状态样式
+- `tests/integration.hotfix-real-model.test.mjs` — 显式启用真实模型的浏览器验收
+
+### 31.3 实现原理
+- `startLiveStatus()` 在任务开始时创建状态条；`updateLiveStatus()` 合并真实事件字段；
+  `renderLiveStatus()` 刷新真实耗时与距最后事件时间，不生成虚构进度。
+- 事件映射：`step.started`→步骤；`model.request`→等待响应；`model.delta(reasoning)`→思考；
+  `model.delta(tool_delta)`→生成工具参数；`tool.call`→执行工具；`tool.result`→工具完成；
+  `task.waiting`→等待恢复；`model.recovered`→继续执行。
+- 字符数只统计真实思考增量、文本增量与工具参数增量（`argsDelta`）；字符数不作为 Token 展示。
+- `done`、`error` 或任务退出时移除状态条；刷新后不伪造运行中状态。
+
+### 31.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`models/gateway.mjs`、`gui/public/static/app.js`、`gui/public/static/style.css`、本节文档
+- 接口：`tool_delta` 事件新增 `argsDelta`
+- 修复的 Bug：工具参数生成与长工具执行期间聊天区无状态反馈
+- 风险预警：字符数不是 Token 数，界面不将其换算或展示为 Token 用量
+- 测试证据：
+  - 真实浏览器与带可控延迟的模型服务采样到连续状态：`正在连接模型…`、`等待模型响应…`、
+    `正在思考…`、`正在生成工具参数…`、`正在执行工具…`，任务完成后状态条消失。
+  - `tests/integration.hotfix-real-model.test.mjs` 在显式设置 `FEATHER_LIVE_MODEL` 时 1/1 PASS：
+    普通本地 CHAT 模型经真实浏览器输入调用 `write_file` 生成 320×200 SVG 文件，
+    运行中采样到实时状态与底部统计变化，工具组计数正确，右侧自动预览非空；
+    未设置该环境变量时测试默认跳过，不依赖外部模型。
+
+---
+
+## 32. 0.9.1 文件自动预览与预览一致性
+
+### 32.1 功能定义
+Agent 生成可预览文件后，若右侧预览为空则自动打开主要作品；用户已手动选择其它文件时不抢占；
+当前预览文件被修改后自动刷新；切换文件、进入空态或新建会话时必须清理上一文件的预览状态，
+迟到的读取响应不得覆盖当前预览。
+
+### 32.2 涉及模块
+- `gui/public/static/app.js` — `trackActiveFile()`、`openFileTab()`、`loadDocContent()`、
+  `tool.result` 产物接线、会话切换清理
+- `gui/public/static/style.css` — 预览切换按钮与错误态样式
+- `tests/integration.hotfix-preview.test.mjs` — 预览完整性浏览器回归
+
+### 32.3 实现原理
+- 工具调用阶段按 `tool_call_id` 记录真实产物路径；工具成功且路径可预览时：预览为空则打开；
+  当前预览就是该文件则刷新；用户已选择其它文件则仅在活跃文件区标记。
+- 可预览类型沿用 0.9 既有能力：SVG、HTML、图片、Markdown、文本/JSON/XML。
+- `loadDocContent()` 递增请求序号 `docLoadSeq`；进入加载先清空旧 HTML/SVG 源码、撤销 SVG Blob URL、
+  隐藏源码/预览切换按钮；每个 `await` 后校验序号，空态与新建会话同样递增序号使在途读取失效。
+- HTML 预览 sandbox 保持 `allow-scripts allow-forms allow-popups allow-modals`，不加入 `allow-same-origin`。
+- 新建或切换会话清空打开文件列表、活跃文件标记与当前预览。
+
+### 32.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`tests/integration.hotfix-preview.test.mjs`、本节文档
+- 接口：无后端协议变化；`loadDocContent()` 增加 `docLoadSeq` 竞态保护
+- 修复的 Bug：生成文件后预览空白；会话切换残留其它会话作品；图片预览残留上一 HTML/SVG 源码与切换按钮；
+  快速切换文件时慢响应覆盖最新预览
+- 风险预警：自动打开只在预览为空时发生；未放宽 sandbox 权限
+- 测试证据：`tests/integration.hotfix-preview.test.mjs` 1/1 PASS——HTML sandbox 校验通过；
+  图片预览后旧源码为 null 且切换按钮隐藏；慢 `slow.md` 延迟 700ms 后打开 `fast.md` 保持
+  `fast.md / FAST_OK`；新建会话清空预览路径与标签条。
+
+---
+
+## 33. 0.9.1 预览最大化与布局恢复
+
+### 33.1 功能定义
+右侧预览面板提供应用内最大化与恢复；最大化时预览占满可用视口，聊天区与分隔带隐藏；
+恢复后保持原布局、当前会话、当前预览文件与任务状态。
+
+### 33.2 涉及模块
+- `gui/public/index.html` — 预览栏头部最大化按钮
+- `gui/public/static/style.css` — `body.preview-maximized` 布局规则
+- `gui/public/static/app.js` — 最大化切换、按钮状态与 ESC 恢复
+- 预览最大化真实浏览器验收与手动体验
+
+### 33.3 实现原理
+- 只切换 `body.preview-maximized` 类，不修改并持久化原侧栏/预览宽度；
+  最大化时预览面板固定铺满视口，主工作区与拖拽分隔带隐藏。
+- iframe sandbox、源码/预览切换、文件标签在最大化期间继续可用；ESC 或再次点击按钮恢复。
+- 不使用浏览器 Fullscreen API，不改变浏览器权限边界。
+
+### 33.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/index.html`、`gui/public/static/style.css`、`gui/public/static/app.js`、本节文档
+- 接口：新增 `#btn-maximize-preview` 与 `setPreviewMaximized()`
+- 修复的 Bug：预览无法最大化查看
+- 风险预警：应用内最大化不等于浏览器全屏；不取消 iframe 安全限制
+- 测试证据：真实浏览器生成 SVG 并自动预览后最大化，预览区域尺寸等于视口、主区隐藏；
+  ESC 恢复后主区可见且当前文件与图片尺寸保持；新建会话仍清空预览。
+
+---
+
+## 34. 0.9.1 底部统计与 Token 口径
+
+### 34.1 功能定义
+底部状态条在任务运行期间显示真实耗时、当前步数、工具调用/完成/失败次数、模型请求次数与
+后端已报告的 Token 用量；缺失或不完整的 Token 测量不得显示为已确认的 `0 tok`。
+
+### 34.2 涉及模块
+- `storage/session.mjs` — `statusOf()` 快照统计运行中步骤、工具计数、请求计数与 usage 透传口径
+- `gui/public/index.html` — 底部状态条工具计数分组
+- `gui/public/static/app.js` — 1 秒轮询与关键 SSE 事件即时刷新
+- `tests/unit.hotfix-status-token.test.mjs`
+
+### 34.3 实现原理
+- `statusOf()` 从事件流统计：`step.started` 更新步骤；`tool.call` 登记调用；
+  `tool.result` 按真实调用 ID 累计完成/失败；`model.request` 累计请求数。
+- 运行中 `durationMs` 为空时前端用后端真实 `startedAt` 与当前时间计算实时耗时；结束后使用终值。
+- Token 仅在 `usage.source === 'measured'`、`status` 为 `measured`/`partial` 或
+  `total_tokens > 0` 时透传；不可用占位 `0` 返回 `null`，界面隐藏 Token 组、详情显示 `—`。
+- 请求次数仍按真实请求事件保留；字符数不作为 Token，不做估算或完成百分比。
+- 切换会话通过 `selectSession()` 立即刷新，不沿用上一会话统计。
+
+### 34.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`storage/session.mjs`、`gui/public/index.html`、`gui/public/static/app.js`、
+  `tests/unit.hotfix-status-token.test.mjs`、本节文档
+- 接口：status 快照提供 `task.toolCompleted`、`task.toolCalls`、`task.toolFailures`、
+  `runtime.requests` 等运行中字段
+- 修复的 Bug：运行中步数/耗时/工具与请求次数不更新；缺失 usage 时界面显示 `0 tok`
+- 风险预警：运行中耗时是前端按后端时间戳计算的时间差；Token 绝不估算
+- 测试证据：
+  - `tests/unit.hotfix-status-token.test.mjs` 2/2 PASS：不可用 usage（0/0/0）快照的
+    `promptTokens`、`completionTokens`、`totalTokens`、`tokenSource` 全为 null，`requests=1` 保留；
+    实测 usage（10/5/15）正常返回 15/10/5 与 `measured`。
+  - 真实浏览器采样到底部状态条步数、耗时、工具计数与请求数随事件变化，未显示虚构 Token 或百分比。
+
+---
+
+## 35. 0.9.1 发行构建与包内容治理
+
+### 35.1 功能定义
+以 0.9.1 已提交源码为基线生成可离线解压运行的 Windows x64 绿色发行包：
+`package.json`、`package-lock.json`、CLI/GUI 版本、manifest、README 与 CHANGELOG 一致；
+构建自检使用操作系统分配的空闲端口并能在 GUI 子进程提前退出时立即失败；
+发行包只包含运行所需组件，不包含无关依赖、模型权重、用户数据或凭据。
+
+### 35.2 涉及模块
+- `package.json`、`package-lock.json` — 版本号 0.9.1
+- `scripts/build-release.mjs` — 既有构建与 7 项自检、OS 空闲端口分配、子进程提前退出检测
+- `scripts/release-safety-check.mjs` — 发行包内容安全检查
+- `docs/RELEASE.md` — 发布前检查清单与人工发行验收纪律
+- `CHANGELOG.md`、`README*.md` — 0.9.1 发行说明与下载徽章
+
+### 35.3 实现原理
+- 版本号以 `package.json` 为唯一来源，CLI/GUI/manifest 读取同一字段；锁文件同步。
+- `node scripts/build-release.mjs` 复制运行目录 `cli/core/models/tools/storage/runtime/gui`、
+  文档依赖与启动脚本，内置 Node 运行时，生成空白 `config/data/logs/licenses` 与
+  `release-manifest.json`；执行运行时版本、CLI、doctor、便携标记、cmd 中文、数据目录、
+  GUI 绿色启动 7 项自检，任一失败非零退出。
+- GUI 自检通过 `net.createServer().listen(0, '127.0.0.1')` 取得系统分配的空闲端口后关闭再启动子进程；
+  监听子进程 `exit`/`error` 与超时，提前退出时立即报告退出码与 stderr；正常或异常结束均清理子进程。
+- 构建输入只包含声明依赖 `docx`、`exceljs`、`pptxgenjs`；`npm ls --depth=0` 确认无 extraneous 包。
+- 候选 ZIP 使用纯 ASCII 文件名并生成 `.sha256` 校验文件；manifest 记录真实 `gitHead`、
+  含 manifest 自身的文件数与字节数及全部自检结果。
+
+### 35.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`scripts/build-release.mjs`、`package.json`、`package-lock.json`、`CHANGELOG.md`、
+  `README*.md`、`docs/FEATURES.md`、`docs/RELEASE.md`
+- 接口：构建脚本新增内部 `getFreePort()`；GUI 自检增加早退/错误检测与进程清理
+- 修复的 Bug：
+  - 构建自检随机端口段可能与其他本地进程冲突而误报超时；
+  - 发行包曾误打包未声明依赖 `three`（约 27.4 MB 未压缩），导致 ZIP 体积异常增长；
+  - 回归测试依赖失效注释标记、仓库根真实配置或首屏初始化时序造成环境相关失败。
+- 风险预警：
+  - `Start-GUI.cmd` / `Stop-GUI.cmd` 依赖系统 PowerShell 读取配置端口，缺少该组件的非标准环境
+    会回退默认端口或停止失败；
+  - 运行期会在工作区生成 `.feather/project/INDEX.md` 项目记忆索引，不修改用户原有工作区文件；
+  - 构建前需保持 `node_modules` 与锁文件一致（未声明的本地依赖会被原样打包）。
+- 测试证据：
+  - `tests/unit.build-release.test.mjs` + `tests/unit.release-safety.test.mjs` 17/17 PASS。
+  - `tests/unit.gui-champion-i18n.test.mjs` 定位改为真实 DOM 节点边界后通过；
+    真实浏览器中英文配置下界面文案切换正确（英文含 `AI Champion · Verdict`、`Developer is correct`，
+    中文含 `最强AI · 裁决`、`开发者正确`，不混排）。
+  - `tests/unit.gui-regression.test.mjs` 使用临时 HOME 隔离配置后 8/8 PASS，不读取真实配置。
+  - 发行包体积增量归因：候选包增量来自 extraneous `three` 依赖（27,476,113 bytes 未压缩，
+    源码零引用），清理后重新构建恢复正常体积；无内部文档、测试临时文件、模型文件或凭据进入包。
+
+---
+
+## 36. 0.9.1 升级兼容与独立 ZIP 验收
+
+### 36.1 功能定义
+0.9.0 用户升级到 0.9.1 时，模型配置、个性化设置、会话历史、工作区文件与日志必须逐字节保留，
+升级后可继续使用旧配置与旧会话对话；全新解压 0.9.1 候选 ZIP 后可在空白配置下启动 GUI、
+打开首页并正常停止。
+
+### 36.2 涉及模块
+- 发行入口：`Start-GUI.cmd`、`Stop-GUI.cmd`、`app/gui/server.mjs`、`app/cli/main.mjs`
+- 数据目录：`config/`、`data/`、`workspace/`、`logs/`
+- 独立验收脚本与报告（隔离副本，不触碰真实安装与用户配置）
+
+### 36.3 实现原理
+- 使用上一正式版官方发行包生成真实用户数据：配置本地模型端点、个性化设置、会话与消息、
+  中文工作区文件与日志，记录逐文件 SHA-256。
+- 将 0.9.1 候选 ZIP 解压到全新目录并迁入旧版 `config/data/workspace/logs`，逐文件比对哈希；
+  启动后核对 CLI/GUI 版本、便携标记、`doctor`、配置与会话 API、旧会话历史与工作区文件。
+- 使用旧配置与旧会话调用真实本地模型完成一次对话，确认消息写入而配置与用户工作区文件哈希不变。
+- 从候选 ZIP 全新解压独立目录，核对文件数/字节数与 manifest 一致、空白配置与空数据目录，
+  通过 `Start-GUI.cmd` 启动、真实浏览器加载首页、`Stop-GUI.cmd` 停止并确认端口释放。
+
+### 36.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：无生产代码改动；验收记录与本节文档
+- 接口：无
+- 修复的 Bug：无（升级与独立包链路验证未发现数据破坏）
+- 风险预警：升级前建议备份配置、历史会话与工作区文件；真实模型验收显式启用，不自动下载或改写用户模型配置
+- 测试证据：
+  - 0.9.1 候选包升级验收 28/28 PASS：旧版数据 6 个文件迁入后 SHA-256 全等；
+    CLI 与 `/api/env` 报告版本 0.9.1；`doctor` 识别 portable-marker 与旧配置；
+    旧会话、消息、工作区文件与日志全部保留；旧会话 + 旧配置调用真实模型返回完成事件且配置/工作区哈希不变。
+  - 独立 ZIP 验收 PASS：解压文件数与字节数与 manifest 完全一致；空白配置 `models=[]`、`data/` 无文件；
+    `Start-GUI.cmd` 启动后首页与静态资源 HTTP 200，真实浏览器检测到 `id="app"` 与产品中文名；
+    `Stop-GUI.cmd` 退出码 0 且端口不再监听。
+  - 手动体验要求：发行前按 `docs/RELEASE.md` 第 7 节使用最终 ZIP 完成真实界面体验，
+    历史会话列表、新建/切换会话、真实模型对话、工具折叠、自动预览与最大化恢复均需实际确认。
+
+---
+
+## 37. 0.9.1 发行纪律与公开内容保护
+
+### 37.1 功能定义
+正式发行只使用干净已提交源码构建的最终 ZIP，完成构建自检、独立解压体验与人工验收记录；
+公开仓库与发行说明不包含内部研发日志、本机绝对路径、个人环境信息、API Key、会话内容或模型凭据。
+
+### 37.2 涉及模块
+- `docs/RELEASE.md` — 发布前检查清单第 6 项与第 7 节人工发行验收纪律
+- `docs/FEATURES.md` — 本节及 0.9.1 功能记录
+- `CHANGELOG.md`、`README*.md` — 公开发行说明与版本徽章
+
+### 37.3 实现原理
+- 每次正式发行必须保留：候选版本、ZIP 文件名与 SHA-256、验收日期、步骤结果、失败项与放行判定；
+  未完成人工验收或存在阻断项时不得创建正式版本标签或发布 Release。
+- 标签 `v0.9.1` 指向经过验证的发行源码提交；Release 非 prerelease，上传 ZIP 与 `.sha256`；
+  发布后以公开下载文件重新计算哈希核对。
+- 公开提交审计覆盖全部待推送新增提交：清理本机绝对路径、内部临时目录引用与个人环境细节；
+  已公开历史不重写。
+
+### 37.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`docs/RELEASE.md`、`docs/FEATURES.md`、`CHANGELOG.md`、`README*.md`
+- 接口：无
+- 修复的 Bug：无
+- 风险预警：后续功能提交需继续遵守公开内容审计与人工发行验收纪律
+- 测试证据：公开发行说明与 10 个语言 README 下载徽章一致为 0.9.1；
+  待推送新增提交敏感内容审计通过（无本机绝对路径、API Key、会话内容与模型凭据）。
+
+---
+
+## 38. 0.9.1 最终收口与发行验证（0.9.1 收口轮）
+
+### 38.1 功能定义
+解决 0.9.1 候选包验收中剩余的四项回归失败与构建自检端口冲突，清理误打包依赖，
+统一 0.9.1 发行文档，并从最终源码重新构建、独立解压验证最终 ZIP。
+
+### 38.2 涉及模块
+- `tests/unit.gui-champion-i18n.test.mjs` — 按真实 DOM 节点边界定位冠军区
+- `tests/unit.gui-regression.test.mjs` — 隔离 HOME/配置与 OS 分配端口
+- `tests/integration.hotfix-session-list.test.mjs` — 等待应用初始化完成后再读取会话计数
+- `scripts/build-release.mjs` — GUI 自检使用 OS 空闲端口并检测子进程提前退出
+- `README*.md`、`CHANGELOG.md` — 0.9.1 版本徽章与变更日志
+- 本节文档
+
+### 38.3 实现原理
+- 国际化测试不再依赖已移除的 HTML 注释，改为 `#champion-bar` 到 `#chat-view` 的真实节点区间；
+  真实浏览器中分别以英文、中文配置打开页面，核对 `AI Champion · Verdict` / `Developer is correct`
+  与 `最强AI · 裁决` / `开发者正确` 的翻译结果，确认两种语言不混排。
+- GUI 回归测试使用系统临时目录作为独立 HOME 与 workspace，写入测试模型配置；
+  不再读取或改写仓库根 `config/feather.json`，并通过 OS 分配空闲端口启动服务器。
+- 会话列表浏览器测试在点击新建前等待 `#btn-new-session.onclick` 已绑定且存在 `.session-item.active`，
+  确保首屏自动创建/恢复会话已完成，消除按精确数量等待时与首屏初始化的时序竞争。
+- 发行构建 GUI 自检使用 `net.createServer().listen(0)` 获取空闲端口；监听子进程 `exit`/`error`，
+  提前退出立即报告退出码与 stderr；正常或异常结束均清理子进程。
+- 清理 `node_modules` 中未在 `package.json`/`package-lock.json` 声明、源码零引用的 extraneous `three`
+  依赖后重新构建，避免约 27.4 MB 未压缩无关内容进入发行包。
+- 11 个语言 README 的下载徽章统一为 v0.9.1，CHANGELOG 增加 0.9.1 条目；
+  公开待推送历史中移除本机绝对路径、临时验收目录与个人进程信息（未改写已公开历史）。
+
+### 38.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`scripts/build-release.mjs`、`tests/unit.gui-champion-i18n.test.mjs`、
+  `tests/unit.gui-regression.test.mjs`、`tests/integration.hotfix-session-list.test.mjs`、
+  `README*.md`、`CHANGELOG.md`、`docs/FEATURES.md`
+- 接口：无生产接口变化
+- 修复的 Bug：
+  - 国际化与 GUI 回归测试依赖失效注释或仓库根用户配置导致环境相关失败；
+  - 新建会话浏览器测试在首屏初始化完成前读取计数，并发负载下按精确计数等待误超时；
+  - 构建自检随机端口段与本地其它进程冲突导致误报超时，且未检测子进程提前退出；
+  - 发行包误包含未声明的 `three` 依赖造成体积异常增长。
+- 风险预警：
+  - 构建前需保持 `node_modules` 与锁文件一致，否则未声明依赖可能被原样打包；
+  - 应用内预览最大化依赖前端布局类，不是浏览器 Fullscreen API。
+- 测试证据：
+  - 定向回归：`unit.gui-champion-i18n`、`unit.gui-regression`、`unit.tools`、
+    `unit.hotfix-status-token`、`integration.hotfix-tool-status`、
+    `integration.hotfix-preview`、`integration.hotfix-exceptions` 共 35/35 PASS；
+    会话列表浏览器测试 4 份并发 4/4 PASS。
+  - 发行构建：`node scripts/build-release.mjs` 退出码 0，7/7 自检 PASS
+    （内置运行时 v22.22.2、CLI 0.9.1、doctor 离线如实报告、便携标记识别、cmd 中文、
+    数据目录跟随程序根、GUI 离线启动 HTTP 200）。
+  - 构建产物：manifest version=0.9.1、文件数 6437、未压缩字节数 154,062,302、7/7 自检通过；
+    包内无 `three`、无模型权重、无内部文档、无用户数据，初始配置为空白模板。
+  - 体积归因：清理前候选包误含 extraneous `three`（未压缩 27,476,113 bytes，源码零引用）；
+    清理后最终 ZIP 小于 0.9.0 官方包（0.9.0 = 53,926,780 bytes），文件数由 7432 降至 6437。
+  - 最终 ZIP 独立解压验收 17/17 PASS：文件数/字节数与 manifest 一致；Start-GUI 启动版本 0.9.1；
+    真实本地 CHAT 模型 `qwen3.5:4b` 经浏览器生成有效 SVG；运行中实时状态与底部统计变化；
+    工具调用默认折叠/展开/收起；自动预览作品；最大化占满视口、ESC 恢复；连续新建及搜索过滤
+    残留时历史列表保持完整；切换旧会话、刷新页面、Stop-GUI 停止、再次 Start-GUI 后历史仍在。
+  - 公开内容审计：全部待推送新增提交未包含本机绝对路径、临时目录引用、API Key、会话内容或模型凭据。
+
+---
+
+## 39. 0.9.1 全局界面结构恢复与模型状态一致性（P0 修复）
+
+### 39.1 功能定义
+恢复 0.9.1 GUI 正常产品界面：页面不得显示任何研发注释正文或裸露的 HTML 注释结束符；
+三栏布局恢复为正常侧栏/聊天区/预览区；未打开作品时预览栏默认收起、不占主聊天区宽度；
+底部状态栏与设置按钮恢复产品样式；未开启最强AI模式时不显示竞赛状态条，已失效的历史模型名
+不得显示为当前可用模型。保留此前全部 0.9.1 稳定性修复。
+
+### 39.2 根因与影响范围
+- 根因：公开源码清理提交 `ec0d4db`（2026-12-15 17:14，原意仅保留文件头注释）的自动注释清理
+  破坏了 HTML/CSS：
+  - `gui/public/index.html` 删除多行注释起始符 `<!--` 却保留注释正文和结束符 `-->`，
+    正文变成可见文本节点；文件从 33 对注释变成仅 1 个起始符与 6 个结束符。
+  - `gui/public/static/style.css` 删除/破坏注释并误删正常 CSS 规则（如 `*, *::before` reset），
+    大量注释正文裸露在样式表中；从 108 对注释变成 2 个起始符/24 个结束符。
+  - 后续 `77b0e9b`/`f5da325` 已在本地恢复完整注释文件，但公开分支 `origin/main` 仍基于
+    损坏版本；`v0.9.0` 标签与 0.9.0 官方 ZIP 已包含损坏文件。
+- 影响：v0.9.0、R1 候选包、R2 候选包均继承损坏 HTML/CSS；R2 最终 ZIP 首页侧栏被撑到约 624px、
+  中栏仅约 414px、页面横向溢出（scrollWidth 1621 > 1440），底部状态栏与设置按钮失去样式，
+  最强AI状态条因缺少 `[hidden]` 覆盖而显示在未配置模型首页。
+- 四个版本 `index.html` 哈希对比：
+  - v0.9.0 公开源码 `68b6b6e9…`，0.9.0 官方 ZIP `1c0750d4…`（均含 6 个游离 `-->`）；
+  - R1 候选源码与 R2 源码/ZIP `227d56a3…`（同一损坏结构，仅含 Hotfix 增量）；
+  - 修复后 `4e9a453c384051d0067f9f109af946d1871557f319a0ea6e7cef29fdcc239512`。
+- 四个版本 `style.css` 哈希对比：
+  - v0.9.0 公开源码 `edab1b97…`，R2 拒绝候选 ZIP `de5e36de…`；
+  - 修复后 `1b646722098f2e2369d02ab735d0c9a5378a2191c6875611cf46084f908897e2`。
+- 构建脚本 `scripts/build-release.mjs` 只复制文件，不做 HTML/CSS 源码改写；问题在源码历史清理阶段。
+
+### 39.3 涉及模块
+- `gui/public/index.html` — 从清理前完整正确版本恢复，并逐项保留 0.9.1 的底部工具计数分组与
+  预览最大化按钮两个增量
+- `gui/public/static/style.css` — 从清理前完整正确版本恢复，并逐项追加实时状态、工具折叠、
+  预览最大化 3 组 Hotfix 样式；补充 `[hidden] { display: none !important; }`
+- `gui/public/static/app.js` — 预览默认收起、最强AI角色模型有效性解析与无模型提示
+- `tests/integration.hotfix-gui-layout.test.mjs` — 新增完整窗口布局/可见文案/模型状态回归
+- `docs/RELEASE.md` — 新增首屏完整界面门禁
+- 本节文档
+
+### 39.4 实现原理
+- 以清理前完整版本（`488ace4`，与本地 `f5da325` 文件一致）为基线重建 HTML/CSS，再按 0.9.1
+  增量补丁逐块恢复：`index.html` 增加 `#grp-tool` 与 `#btn-maximize-preview`；
+  `style.css` 增加 `.live-status`、`.tool-group*`、`body.preview-maximized` 规则；不覆盖或回退
+  任何既有 Hotfix 功能。
+- 恢复后 `index.html` 33 个注释起始/结束符成对闭合，`style.css` 111 对注释平衡；
+  不使用 `display:none` 掩盖可见错误文本，源 DOM 结构与产品样式均为真实正确结构。
+- 新增全局 `[hidden] { display: none !important; }`，确保带 `hidden` 属性的节点不被作者
+  `display:flex/inline-flex` 规则覆盖（最强AI状态条、弹层、下拉等隐藏语义恢复）。
+- 预览栏默认状态：`previewOpen` 仅在打开文件或用户手动展开时为 `true`；
+  `applyPanelState()` 对非打开状态始终添加 `.collapsed`（宽度归零、不占中栏），
+  打开作品使用默认 `--preview-w`，支持开关、最大化与 ESC 恢复。
+- 最强AI模型状态：
+  - `configuredModelIds()` 从当前 `modelsCache` 取真实模型 id；
+  - `resolveChampionModelId(side)` 只接受仍在当前配置中的已保存值，否则回退当前活动模型，
+    无任何配置时返回空串；
+  - `renderChampionBar()` / `renderChampModels()` 在无可用模型时显示“未配置模型”并禁用下拉，
+    历史比赛模型仅作为 title 说明，不再把历史失效名称显示为可用模型；
+  - `ensureCompetition()` / `runChampionTask()` 使用解析后的有效模型 id，
+    `loadConfig()` 在模型配置增删改后同步最强AI状态。
+
+### 39.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/index.html`、`gui/public/static/style.css`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-gui-layout.test.mjs`、`docs/RELEASE.md`、`docs/FEATURES.md`
+- 新增/修改接口：无后端协议变化；预览栏默认行为改为收起后按需展开；CSS 新增通用 `[hidden]` 规则
+- 修复的 Bug：
+  - BUG-01：研发注释正文与裸露 `-->` 直接显示在 GUI；
+  - BUG-02：全局三栏布局损坏、侧栏近半屏、中栏被压缩、预览空态占空间；
+  - BUG-03：底部状态栏损坏、设置按钮呈浏览器原生样式；
+  - BUG-04：未配置模型/失效历史模型被显示为最强AI当前可用模型。
+- 风险预警：预览栏由原先宽屏默认常驻改为默认收起，符合产品要求“未打开作品不占主聊天区”；
+  打开作品、工具产物自动预览仍会自动展开。恢复完整注释不改动运行逻辑。
+- 测试证据：
+  - 旧拒绝候选 ZIP 真实浏览器实测：`sidebar=624px`、`main=414px`、`scrollWidth=1621>1440`；
+    可见正文包含 `-->` 与 `【做什么】…` 注释片段；设置按钮为 `outset` / 原生灰底 / 圆角 0。
+  - 修复后源码真实浏览器实测：`sidebar=244px`（等于默认 `--sidebar-w`）、`main=1195px`、
+    预览默认 `collapsed` 宽度 1px、`scrollWidth=1440`、无横向溢出；最强AI状态条 `display:none`；
+    设置按钮 `border-radius=13px`、`border-style=solid`、产品玻璃背景。
+  - 新增 `tests/integration.hotfix-gui-layout.test.mjs` 2/2 PASS：覆盖可见正文无注释泄漏、
+    三栏相对宽度、预览默认收起/打开/关闭/最大化/ESC 恢复、底部状态栏、设置按钮样式、
+    无横向溢出、核心 DOM 层级、空白配置与已配置模型两种首页、失效历史模型不显示且回退当前模型、
+    浏览器无新增 JS 错误。
+  - 定向回归：GUI/布局/预览/会话/异常/国际化/统计共 8 个测试文件 21/21 PASS；
+    其余引用前端文件的 9 个单元测试 76/76 PASS。
+
+---
+
+## 40. 0.9.1 模型配置后连接状态与模型灯同步修复
+
+### 40.1 功能定义
+用户在设置中心保存模型、切换活动模型、导入或删除模型后，模型连接状态必须与当前配置一致：
+已配置且服务可达时顶部/侧栏连接状态显示“已连接”（绿色），底部模型灯变绿；
+无可用模型或探测失败时显示真实失败/未配置状态；不得在对话已可正常使用时仍显示“未配置模型”。
+
+### 40.2 根因
+- `gui/server.mjs`：
+  - `/api/config/save-model` 更新配置后未重建 `healthMonitor`；从空白配置首次在界面添加模型时，
+    服务器启动阶段 `config.baseURL` 为空、未创建监测器，`/api/model-status` 永远返回 `UNCONFIGURED`。
+  - `/api/config/import` 同样只更新配置未同步监测器。
+  - `PUT /api/config` 切换活动模型时，在 `config = resolveModelConfig(...)` 之后才比较
+    `newBase !== config.baseURL`，条件恒为假，监测目标不会切换。
+  - `/api/config/delete-model` 调用 `healthMonitor.stop()` 后 `getHealthMonitor()` 仍从按 baseURL
+    缓存的 Map 返回同一个已停止实例，且缓存未区分 modelId。
+- `runtime/model-health.mjs`：`getHealthMonitor()` 只按 baseURL 复用，未处理已停止实例或
+  modelId 变化；`allMonitorsSnapshot()` 仍包含已停止监测器。
+- `gui/public/static/app.js`：
+  - `saveModel()` 后虽调用 `updateModelStatus()`，但健康状态仍为 `UNCONFIGURED`；
+  - 底部模型灯首个状态写入后，1 秒状态轮询 `refreshStatusPanel()` 每次把 `#sb-led` class
+    重置为非 TASK 状态，无任务时不再恢复连接状态颜色；`updateModelStatus()` 又只在无 class 时写入，
+    导致灯永远不亮/颜色不更新；
+  - 新建监测器处于 `CHECKING` 且探测很快完成，但 15 秒轮询间隔会让界面长时间停在“连接中/未配置”。
+
+### 40.3 涉及模块
+- `runtime/model-health.mjs` — `getHealthMonitor()` 停止/切换模型时重建并保留回调；
+  `ModelHealthMonitor.isStopped()`；`allMonitorsSnapshot()` 过滤已停止实例
+- `gui/server.mjs` — 新增 `syncModelHealthMonitor()`，在启动、保存模型、导入配置、切换活动模型、
+  删除模型后统一重建监测器
+- `gui/public/static/app.js` — `loadConfig()` 完成即刷新模型状态；`updateModelStatus()` 在
+  `CHECKING` 时 800ms 补查；新增 `refreshStatusLed()` 统一协调任务状态与模型连接状态
+- `tests/integration.hotfix-model-status.test.mjs` — 真实 GUI + 真实浏览器回归
+
+### 40.4 实现原理
+- 服务端所有修改模型配置的路径在 `config = resolveModelConfig(...)` 后调用
+  `syncModelHealthMonitor()`：停止旧监测器并置空，再按当前 `config.baseURL`/`config.model`
+  通过 `getHealthMonitor()` 新建并立即探测；配置为空时不创建，`/api/model-status` 返回 `UNCONFIGURED`。
+- `getHealthMonitor()` 发现已停止或 modelId 变化的监测器时停止并删除 Map 项后重建，
+  未传新回调时沿用旧回调，保证任务链路（core/loop）触发重建不会丢失服务端广播/自动恢复回调。
+- 前端 `loadConfig()` 结束调用 `updateModelStatus()`；`updateModelStatus()` 将快照保存到
+  `modelStateSnapshot`，调用 `refreshStatusLed(lastTaskForLed)`，状态为 `CHECKING` 时 800ms 后补查；
+  状态轮询 `refreshStatusPanel()` 也调用同一 `refreshStatusLed()`：任务运行/等待/失败优先，
+  无任务时按模型状态显示绿/黄/红/默认色，1 秒轮询不再抹掉模型灯。
+
+### 40.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`runtime/model-health.mjs`、`gui/server.mjs`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-model-status.test.mjs`、`docs/FEATURES.md`
+- 接口：无 API 字段变化；`/api/model-status` 在配置变更后返回当前可用状态与当前模型 id；
+  `getHealthMonitor()` 对停止/换模型实例自动重建
+- 修复的 Bug：空白配置在 GUI 保存模型后仍显示多处“未配置模型”；切换模型监测目标不更新；
+  删除模型后仍可能保留旧监测器；底部模型灯被 1s 轮询重置且首次离线后不再变绿；配置后最长 15s 才刷新状态
+- 风险预警：模型健康探测仍走 `GET <baseURL>/models`，不支持的端点按 404 视为可达；
+  删除全部模型后监测器停止，不影响已有会话历史与工作区
+- 测试证据：
+  - 新增 `tests/integration.hotfix-model-status.test.mjs` 1/1 PASS：空白配置 `/api/model-status=UNCONFIGURED`
+    且界面显示“未配置模型”/红灯；`save-model` 后变为 `AVAILABLE`，顶部/侧栏“已连接”且
+    `#sb-led` 带 `ok`；同 baseURL 切换模型 id 后监测目标更新且保持可用；删除全部模型后回到
+    `UNCONFIGURED` 与红灯；`/api/config/import` 后可再次变为 `AVAILABLE`；浏览器无 JS 错误。
+  - `tests/integration.hotfix-gui-layout.test.mjs` 2/2 PASS、`tests/unit.apikey-lifecycle.test.mjs` 11/11 PASS。
+
+---
+
+## 41. 0.9.1 双 Agent 执行过程实时反馈与运行统计
+
+### 41.1 功能定义
+最强AI协作（Developer → Reviewer → Developer）与自适应执行发送后，界面必须立即告知正在做什么：
+- 对话区持续显示实时状态条：连接模型、开发者/审核者等待模型响应、思考、生成工具参数、执行工具、
+  生成内容、等待模型恢复、审核发现问题进入整改、审核通过汇总报告等；真实 SSE 事件驱动，无事件时显示距最后事件秒数。
+- 底部状态栏在运行期间显示真实耗时、步数、工具调用（完成/总数、失败数）与请求次数，耗时持续跳动。
+- 底部展开的状态详情面板同步显示运行状态、目标、步骤、当前工具或阶段、耗时、最近请求时间与请求数。
+- 不显示未测量的 Token、上下文占用或完成百分比；任务结束后移除实时状态条并恢复正常会话状态视图，
+  联合报告与分角色 Token 仍按既有协议展示。
+
+### 41.2 涉及模块
+- `gui/server.mjs` — `/api/dual-agent` 事件附带角色与阶段事件
+- `gui/public/static/app.js` — `startDualLive/updateDualLive/renderDualStatusBar/applyDualLiveEvent`、
+  `renderLiveStatus`、`renderStatusBar`、`runChampionTask`、`runAdaptiveTask`
+- `tests/integration.hotfix-dual-feedback.test.mjs` — 真实浏览器实时反馈与 SSE 角色字段回归
+- 本节文档
+
+### 41.3 实现原理
+- 双 Agent 在独立临时会话中执行，不写当前会话事件流，因此普通 `/api/sessions/:id/status` 快照没有该任务；
+  运行反馈全部来自 `/api/dual-agent` 的真实 SSE 事件。
+- 服务端为开发者/审核者事件附加 `dualRole`，并把顶层 `dual-agent:*` 阶段事件（findings、pass、
+  remediation-takeover、recheck、verdict-completion）转发给前端；不删除或改写既有字段。
+- 前端 `startDualLive()` 在发送时建立运行态统计；`updateDualLive()` 依据真实事件累计：
+  `step.started` 更新步骤、`model.request` 增加请求数并记录最近请求时间、`model.done` 记录响应耗时、
+  `tool.call/tool.result` 按调用 id 去重统计完成/失败、`task.waiting/model.recovered` 切换等待态。
+- `renderDualStatusBar()` 以真实墙钟计算耗时，写入底部栏与状态详情面板；500ms 状态计时器与事件到达时刷新，
+  1 秒状态轮询在双 Agent 运行期间不覆盖实时数字；Token、上下文等无实时测量值的字段保持 `—`。
+- `applyDualLiveEvent()` 把事件映射为带角色前缀的实时状态文案，并在文本增量时把状态条保持在对话区末尾可见；
+  `runChampionTask`/`runAdaptiveTask` 消费完整事件类型并带会话代次守卫，切换会话后旧事件不污染新会话界面；
+  发送请求前立即启动状态条；HTTP 非 2xx 作为失败提示而不是静默结束；结束在 finally 停止计时与统计并刷新状态面板。
+
+### 41.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/server.mjs`、`gui/public/static/app.js`、`tests/integration.hotfix-dual-feedback.test.mjs`、本节文档
+- 接口：`/api/dual-agent` 事件新增 `dualRole`（developer/reviewer）字段；新增顶层阶段事件透传；无接口移除或字段改名
+- 修复的 Bug：最强AI与自适应模式发送后无实时状态反馈，长推理看起来卡死；底部耗时/步数/工具/请求数不跳动；
+  展开的状态详情显示“— / 暂无任务”；任务长文本输出时状态条被推到视野外；非 2xx 响应静默结束
+- 风险预警：双 Agent 运行中 Token/上下文/KV 无实时测量值，界面显示 `—` 并在联合报告展示分角色 Token；
+  任务结束后状态详情恢复为当前会话状态快照（双 Agent 不写入当前会话事件流）
+- 测试证据：
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 2/2 PASS：真实 GUI + 真实浏览器 + 延迟模型服务走完整
+    最强AI入口，发送瞬间出现实时状态条和底部耗时/步数/工具/请求数字；采样到“开发者·正在执行工具/write_file”、
+    “审核者”阶段、“正在生成内容/思考/等待模型响应”；底部步数 1 步、工具 1/1、请求数≥2、耗时多值递增；
+    状态详情显示 RUNNING、目标、步骤、当前工具/阶段、请求数；最终渲染联合报告且实时状态条移除、无 JS 异常；
+    原始 HTTP 校验 `/api/dual-agent` 事件带 `dualRole=developer/reviewer` 且下发 `dual-agent:pass`、`final.verdict=PASS`。
+  - 定向回归 24/24 PASS：最强AI国际化、GUI 回归、完整窗口布局、预览、会话列表竞态、工具状态、
+    综合异常、模型状态同步、Token 口径与新增双 Agent 反馈测试。
+  - 双 Agent 核心与取消链路回归 21/21 PASS：D01–D11、GUI 双 Agent 取消、仲裁模型独立性。
+
+---
+
+## 42. 0.9.1 中文界面聊天显示与联合报告本地化
+
+### 42.1 功能定义
+中文界面下，聊天区与模型回复必须使用中文：
+- 普通聊天与双 Agent（最强AI/自适应）请求把当前界面语言传给服务端；模型系统提示要求用户可见回复使用简体中文
+  （代码、路径、工具名、JSON 键等标识符保持原样，用户明确要求其它语言时以用户要求为准）。
+- 最强AI联合报告的标题、系统事实摘要、修正说明、跳过原因、最终裁决与审核事实全部随界面语言输出中文或英文；
+  中文界面报告不再出现固定英文模板；旧会话中已保存的英文报告在回放时以中文显示（不改写磁盘记录）。
+- 运行反馈与统计文案中文化：实时状态“第 N 步”、底部“工具完成/总数 · 失败 · 请求数”、状态详情“运行中/等待模型恢复/已完成/失败/已取消”、
+  分角色 Token 显示“Token / 次请求”。
+
+### 42.2 涉及模块
+- `core/task.mjs` — `runDualAgent({ language })`、`buildFinalReport`、`makeHarnessFactSummary`、`effectiveDevReport`
+- `core/loop.mjs` — 系统提示追加回复语言约束
+- `gui/server.mjs` — `/api/chat` 与 `/api/dual-agent` 读取请求 `language` 并传入模型配置与报告语言
+- `gui/public/static/app.js` — 请求携带 `language: lang`、报告解析/显示、旧报告显示翻译、状态/统计中文文案
+- `tests/integration.hotfix-dual-feedback.test.mjs` — 中文报告、中文统计与系统提示语言回归
+
+### 42.3 实现原理
+- 浏览器前端在 `/api/chat`、`/api/dual-agent`（最强AI与自适应）请求体显式携带 `language: lang`（zh/en）；
+  服务端优先采用请求值，其次仅在配置明确为 zh/en 时采用，未提供时保持原有英文/无约束行为（兼容 API 与既有测试）。
+- 服务端把语言放入模型配置 `config.language`；`core/loop.mjs` 在系统提示中追加 `Response language` 约束，
+  要求模型用界面语言输出用户可见文本。
+- `/api/dual-agent` 把 `language` 作为 `reportLanguage` 传给 `runDualAgent`；报告生成器按语言拼接标题、
+  事实摘要、修正说明、跳过原因、最终裁决与审核事实。默认仍为英文，既有协议断言不变。
+- 前端报告解析同时识别英文与中文标题/全角标点，按 P1–P4 与最终裁决分块渲染；
+  `localizeDualReportText()` 对旧历史中的英文报告在中文界面下做显示翻译，不修改已保存记录。
+- 状态详情任务状态、实时状态步数、底部请求数与 Token 单位按当前界面语言显示；内部协议枚举与接口字段不变。
+
+### 42.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`core/task.mjs`、`core/loop.mjs`、`gui/server.mjs`、`gui/public/static/app.js`、
+  `tests/integration.hotfix-dual-feedback.test.mjs`、本节文档
+- 接口：`/api/chat` 与 `/api/dual-agent` 新增可选请求字段 `language`（`zh`/`en`）；`runDualAgent` 新增可选 `language` 参数；
+  既有响应字段与默认英文行为不变
+- 修复的 Bug：中文界面聊天中模型缺少明确语言约束；最强AI报告固定英文标题/事实摘要/裁决/审核事实；
+  旧会话英文报告无法用中文显示；运行状态/统计残留 `Step`、`req`、`RUNNING`、`tok` 等英文单位
+- 风险预警：模型即使收到中文回复约束仍可能因自身能力混入英文（属模型输出，不由前端改写正文）；
+  报告语言默认英文以保护外部协议/自动化解析，只有显式中文请求（界面或 API）才生成中文模板
+- 测试证据：
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：
+    - 最强AI浏览器链路（中文界面）：报告含 `P1（开发者首次交付）`、`=== 最终裁决 ===`、`（已跳过 — 审核通过）`，
+      无英文模板标题/跳过原因/英文单位；实时状态为“第 N 步”、底部为“请求 N”、状态详情为“运行中”；
+      模型系统提示含 `Simplified Chinese`；旧英文报告显示翻译包含中文标题/事实摘要/裁决/审核事实且无英文残留。
+    - 普通聊天中文请求：Mock 模型真实收到含 `Response language` 与 `Simplified Chinese` 的系统提示，回复正常返回。
+  - 界面/双 Agent 定向回归 25/25 PASS；双 Agent 核心与报告完整性 60/60 PASS（英文默认路径无回归）。
+
+---
+
+## 43. 0.9.1 输出滚动跟随、产物预览联动与文件跳转
+
+### 43.1 功能定义
+- **输出不锁底**：聊天流式输出与工具事件只在用户位于底部附近（≤64px）时自动跟随；
+  用户向上翻看历史后，新文本/状态更新不得把页面拽回底部；回到底部或发送新消息后恢复跟随。
+- **产物自动进右侧预览**：最强AI/自适应双 Agent 执行 `write_file` / `edit_file` 成功后，
+  文件进入左栏“活跃文件”并展开；右侧预览为空时自动打开首个可预览作品，同一文件再次写入则刷新；
+  用户已手动选择其它文件时不抢占。
+- **文件可点击**：助手回复与联合报告中真实存在于工作区的文件路径显示为可点击链接，
+  点击在右侧预览打开；同时登记到左栏活跃文件。不存在的路径、URL、绝对路径与目录穿越保持普通文本。
+- **预览向左拖拽全屏**：右侧预览分隔带向左拖动可超过原 640px 上限并排加宽；
+  继续拖到窗口左缘（或接近全宽）进入应用内全屏预览；松开保持全屏，ESC/按钮恢复；
+  右侧分隔带双击可切换最大化/恢复；全屏宽度不写入并排宽度记忆。
+
+### 43.2 涉及模块
+- `gui/public/static/app.js` — `chatAutoFollow/scrollChatToBottom`、`observeDualToolEvent`、
+  `enhanceFileLinksIn`、`observeDualToolEvent` 接线、`runChatTask` 完成时链接化、
+  `initResizeHandles` 预览拖拽加宽与拖到左缘全屏
+- `gui/public/static/style.css` — `.file-link` 样式、拖拽说明更新
+- `gui/public/index.html` — 右侧分隔带提示文案（拖到左缘全屏、双击最大化）
+- `gui/server.mjs` — `GET /api/file?meta=1&path=...` 轻量存在性/元数据查询（同一 workspace 守卫）
+- `tests/integration.hotfix-dual-feedback.test.mjs`、`tests/integration.hotfix-scroll-preview-drag.test.mjs`
+- 本节文档
+
+### 43.3 实现原理
+- `chatAutoFollow` 初始为 true，`chatMessages` 滚动事件按 `scrollHeight - scrollTop - clientHeight <= 64`
+  更新；`scrollChatToBottom()` 仅在跟随状态滚动。`addMessage/addToolMsg/addSystemMessage` 与双 Agent
+  `keepLiveStatusVisible()` 均改用该函数；用户发送消息、新建/切换/删除会话时复位为 true。
+- 双 Agent SSE 新增 `observeDualToolEvent()`：`tool.call` 用既有 `extractFilePath()` 记录 `toolPathById`
+  并 `trackActiveFile()`；`tool.result` 成功且可预览时，预览为空 `openFileTab()`、当前同文件 `loadDocContent()`。
+- `enhanceFileLinksIn()`：从助手文本提取常见文件扩展名的相对路径（排除 URL、`..`、盘符/绝对路径），
+  以 `/api/file?meta=1` 验证真实存在（短缓存，写入成功时失效）；用 DOM TreeWalker 只拆分文本节点插入
+  `button.file-link`，不使用 innerHTML；校验结果登记到 `activeFiles`。新完成回答/报告在预览为空时自动
+  打开首个可预览文件；历史回放只登记与加链接，不抢占预览。
+- 预览拖拽：`previewInlineMaxWidth()` 按视口减侧栏与中栏最小 180px 计算并排上限，允许超过 640px；
+  拖动过程中 `ev.clientX <= 24` 或原始宽度接近全宽即调用 `setPreviewMaximized(true)`，松开保持；
+  CSS 变量保持原并排宽度，ESC/按钮恢复时得到可用的并排布局；双击分隔带切换同一状态。
+
+### 43.4 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/public/static/app.js`、`gui/public/static/style.css`、`gui/public/index.html`、
+  `gui/server.mjs`、`tests/integration.hotfix-dual-feedback.test.mjs`、
+  `tests/integration.hotfix-scroll-preview-drag.test.mjs`、本节文档
+- 接口：新增 `GET /api/file?meta=1&path=...`（返回 exists/path/name/size/mtime，不返回内容）；
+  其它 API 与事件协议不变
+- 修复的 Bug：流式输出/状态条事件强制滚底导致无法向上阅读；双 Agent 生成文件不进入左栏活跃文件、
+  不自动打开右侧预览；助手/报告中的文件路径不可点击；预览被限制在 640px 无法向左拖到全屏
+- 风险预警：
+  - 文件链接只覆盖常见文件扩展名；真正不存在或位于工作区外的路径不会生成链接；
+  - 双 Agent 旧历史中，回放只补链接/活跃文件，不自动打开预览；用户点击链接即可在右侧预览
+  - 拖拽到左缘触发的全屏只保留拖拽中已形成的并排宽度，不把全屏宽度写入本地记忆
+  - 文件存在性查询有短缓存（写入成功时主动失效），外部程序删除文件后最长约 8 秒内旧链接仍可点击
+    并得到后端 404 预览错误，不伪造内容
+- 测试证据：
+  - `tests/integration.hotfix-scroll-preview-drag.test.mjs` 1/1 PASS：真实浏览器流式输出增长时，
+    用户上滚到 scrollTop≈40 后追加 24 行内容，scrollTop 保持 ≤80 且 gap>100；回到底部后新输出恢复
+    跟随（gap≤80）；预览拖拽加宽超过 640px，拖到左缘进入 `body.preview-maximized` 且尺寸≥视口，
+    松开保持、不写入全屏宽度，ESC 恢复并回到并排宽度且当前文件保持。
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：新增断言最强AI工具 `write_file`
+    生成 `live-check.html` 后，右侧自动渲染该 HTML、左栏活跃文件展开且计数为 1、报告中
+    `.file-link[data-path="live-check.html"]` 可点击并保持右侧预览。
+  - 界面/预览/异常/国际化/模型状态/双 Agent 定向回归 26/26 PASS。
+
+---
+
+## 44. 0.9.1 HTML 应用预览脚本执行修复（生成作品真实渲染）
+
+### 44.1 功能定义
+预览面板打开工作区 HTML 文件时，页面中的 `<script>`（含内联 `<script type="module">`、
+`importmap`）与外部 HTTPS 模块（如 Three.js CDN）必须真实执行，Three.js / WebGL 生成作品
+能在右侧预览中直接画出来；宿主页面自身 CSP 不放宽，预览文档继续以不透明源与宿主隔离。
+
+### 44.2 根因
+- 宿主 `gui/public/index.html` 的 CSP 为 `script-src 'self'`（无 `'unsafe-inline'`、无外部脚本源）。
+- 旧预览用 `iframe.srcdoc` 注入 HTML；srcdoc 文档继承宿主文档 CSP，导致生成页面中的内联脚本、
+  importmap 与 CDN 模块全部被拦截，只剩 `style-src 'unsafe-inline'` 允许的 CSS 背景和静态文字，
+  表现为预览空白或只有底色 + 标题。
+- 文件本身并无语法错误：直接双击打开 `index.html` 可用；用户 0.9 时期能画出的作品在当前
+  srcdoc + CSP 形态下无法进入右侧预览。
+
+### 44.3 涉及模块
+- `gui/server.mjs` — 新增 `GET /api/preview?path=...` HTML 预览独立文档路由与响应头 CSP
+- `gui/public/static/app.js` — `applyDocView()` HTML 预览改用 `/api/preview` iframe `src`
+  （保留 sandbox、referrerpolicy，无路径时回退 srcdoc）
+- `tests/integration.hotfix-preview.test.mjs`、`tests/integration.hotfix-dual-feedback.test.mjs`
+- 本节文档
+
+### 44.4 实现原理
+- 预览 iframe 保持 `sandbox="allow-scripts allow-forms allow-popups allow-modals"`（不含 allow-same-origin），
+  `src` 指向同源 `/api/preview?path=<workspace 相对路径>`；iframe 加载独立响应的 CSP，不再继承宿主 CSP。
+- 预览响应携带 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals;
+  default-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http: blob: data:;
+  style-src ...; img-src ...; connect-src ...` 等；即使直接打开该 URL，`sandbox` 指令仍强制不透明源，
+  脚本读不到宿主同源 API/localStorage。
+- 路由只接受 `.html` / `.htm`，经既有 `createWorkspaceGuard(WORKSPACE)` 解析并校验是文件、
+  大小 ≤ 8MB，`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；非 HTML 415，
+  越界路径拒绝，不新增写操作。
+
+### 44.5 修改模块 / 接口 / 风险 / 测试证据
+- 修改模块：`gui/server.mjs`、`gui/public/static/app.js`、`tests/integration.hotfix-preview.test.mjs`、
+  `tests/integration.hotfix-dual-feedback.test.mjs`、`docs/FEATURES.md`
+- 接口：新增 `GET /api/preview?path=<html路径>`（返回 HTML 文档与预览 CSP 头）；其它接口不变
+- 修复的 Bug：应用右侧预览打开生成 HTML（Three.js/Canvas/内联脚本）只有底色与静态文字、画面不渲染
+- 风险预警：
+  - 页面引用的外部 CDN 模块/图片仍需要网络可达；离线时作品外部资源无法加载（与单文件外链一致）
+  - 相对子资源（如 ./style.css）仍不解析到工作区（与原单文件预览边界一致）
+  - 预览脚本运行在不透明源且受 sandbox 限制，不能访问宿主 localStorage/API；如需与宿主受控通信
+    需后续显式设计消息协议，不在本次放开 allow-same-origin
+- 测试证据：
+  - `tests/integration.hotfix-preview.test.mjs` 1/1 PASS：预览 iframe 的 `src=/api/preview?path=old.html`，
+    sandbox 含 allow-scripts 且无 allow-same-origin；页面内联脚本实际执行并 `postMessage('PREVIEW_SCRIPT_OK')`；
+    响应 CSP 头含 `sandbox allow-scripts`、`'unsafe-inline'`、`https:` 且无 allow-same-origin；
+    非 HTML 返回 415，越界路径不返回 200。
+  - `tests/integration.hotfix-dual-feedback.test.mjs` 3/3 PASS：双 Agent 自动预览 `live-check.html` 走
+    `/api/preview?path=live-check.html` 并返回页面内容。
+  - 真实浏览器实测：把用户实际生成的 `index.html` 复制到隔离工作区，在应用右侧预览打开后正确渲染
+    `3D 粒子地球 — 拖拽旋转 / 滚轮缩放`（WebGL 粒子球、黑色背景），不再是只有底色的空白预览。
+
+### 44.6 浏览器打开入口（保留 0.9 的浏览器查看路径）
+- 预览操作条对 `.html` / `.htm` 额外显示“浏览器打开”（`#pv-act-open-browser`）：
+  点击 `window.open('/api/preview?path=...', '_blank', 'noopener')` 在新标签页运行同一沙箱预览文档；
+  非 HTML 文件隐藏该按钮。与 0.9 在浏览器直接查看作品的方式保持一致，同时仍受预览 CSP sandbox 隔离。
+- 测试补充：`tests/integration.hotfix-preview.test.mjs` 断言 HTML 文件按钮可见且点击打开
+  `/api/preview?path=old.html`；切换到 PNG 后按钮隐藏。
+
+---
+
+## 45. AI 大师跑分（Engineering Arena）— 1.0 主线
+
+### 45.1 功能定义
 两个 Developer 在完全隔离的环境（独立 Session / 工作区 / 上下文 / Token 计数）中并行执行同一工程任务，
 Harness 记录各自耗时、步数、工具调用数、文件产出；完成后可选由第三方 AI 盲评（100 分制），
 输出结构化对比报告。用于衡量"模型 + 灵羽"组合的真实工程能力。
 
-### 29.2 涉及模块
+### 45.2 涉及模块
 - `gui/server.mjs` — `/api/arena` POST 端点（SSE 流式推送）
   - `createArenaRegistry(ws)` — 为指定工作区创建独立工具注册表
   - `collectArenaFiles(dir)` — 收集工作区产出文件
@@ -5284,7 +6061,7 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 - `gui/public/static/app.js` — 工具调用分组折叠（`.tool-group`）
 - `gui/public/static/style.css` — 工具分组样式
 
-### 29.3 实现原理
+### 45.3 实现原理
 - **隔离**：每个 Developer 拥有独立 workspace 目录（`data/arena/<label>-<ts>`）、
   独立 session（`store.create`）、独立工具注册表（`createArenaRegistry(ws)`），
   共享同一 `DATA_DIR`（会话存储）但各自 `artifactDir` 独立。
@@ -5298,7 +6075,7 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 - **降级**：评判失败（JSON 解析失败 / 模型超时）→ `scores: null`，不阻断主竞赛结果。
   同模型对跑 → 无盲评，`note: 'same-model race'`。
 
-### 29.4 标准工程任务（T01-T06）
+### 45.4 标准工程任务（T01-T06）
 | ID | 名称 | 超时 | 要点 |
 |----|------|------|------|
 | T01 | 简单文件创建与修改 | 300s | slugify/truncate/capitalize + TAP 测试 |
@@ -5308,7 +6085,7 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 | T05 | 数据处理与可视化 | 300s | CSV → JSON → SVG/Canvas 图表 |
 | T06 | Bug 诊断与修复 | 300s | 在现有代码中找 bug 并修复 |
 
-### 29.5 验收证据
+### 45.5 验收证据
 - T01 × ollama(qwen3.5:9b)：COMPLETED / 53s / 20 步 / 19 工具 / 2 文件 / 15 测试全 PASS
 - T02 × ollama：CANCELLED(300s) / 14 步 / 5 文件（代码生成正确但 POST 路由有 bug）
 - T04 × ollama：FAILED(length_truncated) / 76s / 4 步 / 0 文件（9B 输出截断，能力边界）
@@ -5316,13 +6093,13 @@ Harness 记录各自耗时、步数、工具调用数、文件产出；完成后
 - Arena × ollama×2（calc.py）：各 ~6s，3 步 2 工具，wall=7.0s
 - npm test：1004 项，1001 PASS / 2 FAIL（既有：p5-fault-matrix 超时 + p9-window-pressure）
 
-### 29.6 不可破坏的约定
+### 45.6 不可破坏的约定
 - 两个 Developer 绝不共享 session / workspace / 上下文——隔离是跑分有效性的前提。
 - 评判模型不得是参赛模型之一（否则不是"第三方"）。
 - 评判失败不阻断主竞赛——scores 为 null 时报告仍展示双方数据。
 - 不修改 `core/loop.mjs` 的 runTask 内核——arena 复用同一套 Agent Loop。
 
-### 29.7 剩余 / 风险
+### 45.7 剩余 / 风险
 - 27B 评判者对简单任务返回空文本（已降级处理），复杂任务需验证 JSON 输出稳定性。
 - T04（Three.js）需要 ≥27B 模型才能通过，9B 是能力边界记录而非 harness 缺陷。
 - 前端 GUI 尚未添加 arena 入口按钮（当前通过 API 直接调用），P1 补充。

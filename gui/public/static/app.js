@@ -17,6 +17,8 @@
 
 // State
 let currentSessionId = null;
+let sessionsLoadSeq = 0;
+let sessionViewEpoch = 0;
 let isRunning = false;
 let lang = 'zh';
 let modelStatusTimer = null;
@@ -66,7 +68,7 @@ const I18N = {
     afTitle: '活跃文件', afHint: '悬停展开活跃文件',
     charsUnit: '字', stepUnit: '步',
     docEmpty: '左侧工作区选择文件，内容显示在这里；对话始终留在中间。',
-    pvPath: '路径', pvCopy: '复制', pvDownload: '下载',
+    pvPath: '路径', pvCopy: '复制', pvDownload: '下载', pvOpenBrowser: '浏览器打开',
     stState: '状态', stStep: '步骤', stTool: '当前工具', stDuration: '耗时', stWaiting: '等待原因', stGoal: '目标',
     stCtxUsed: '已用', stCtxBudget: '预算', stCtxMsgs: '消息数', stCtxTrim: '裁剪',
     stReq: '最近请求', stTtft: '首字延迟', stResp: '响应耗时', stTokens: 'Token', stReqs: '请求数',
@@ -193,7 +195,7 @@ const I18N = {
     afTitle: 'Active files', afHint: 'Hover to expand active files',
     charsUnit: 'chars', stepUnit: 'steps',
     docEmpty: 'Select a file in the left panel to preview it here. The conversation stays in the center.',
-    pvPath: 'Path', pvCopy: 'Copy', pvDownload: 'Download',
+    pvPath: 'Path', pvCopy: 'Copy', pvDownload: 'Download', pvOpenBrowser: 'Open in browser',
     stState: 'State', stStep: 'Step', stTool: 'Tool', stDuration: 'Elapsed', stWaiting: 'Waiting on', stGoal: 'Goal',
     stCtxUsed: 'Used', stCtxBudget: 'Budget', stCtxMsgs: 'Messages', stCtxTrim: 'Trimmed',
     stReq: 'Last request', stTtft: 'TTFT', stResp: 'Response', stTokens: 'Tokens', stReqs: 'Requests',
@@ -286,6 +288,25 @@ const I18N = {
 const $ = (sel) => document.querySelector(sel);
 const sessionList = $('#session-list');
 const chatMessages = $('#chat-messages');
+// ── 聊天区滚动跟随 ──
+// 【做什么】输出/工具事件只在用户本来就位于底部附近时自动跟随；用户向上翻看历史时
+// 不抢滚动位置，流式文本与实时状态条不会把视口强行锁回底部。
+// 【如何实现】记录 chatAutoFollow（距底部 ≤ 64px 为跟随），滚动事件更新；
+// 用户发送新消息/切换会话时恢复跟随。
+let chatAutoFollow = true;
+function isChatNearBottom() {
+  return chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight <= 64;
+}
+function scrollChatToBottom(force = false) {
+  if (!force && !chatAutoFollow) return;
+  chatAutoFollow = true;
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+function bindChatScrollFollow() {
+  chatMessages.addEventListener('scroll', () => {
+    chatAutoFollow = isChatNearBottom();
+  }, { passive: true });
+}
 const chatInput = $('#chat-input');
 const btnSend = $('#btn-send');
 const btnStop = $('#btn-stop');
@@ -516,21 +537,21 @@ async function init() {
 
 /**
  * 右侧预览栏展开/收起。
- * 宽屏 >1400px：默认常驻（挤压布局，右侧 340px）。
- * 窄屏 ≤1400px：默认收起，打开文件时以 .expanded 挤压展开。
- * 用户手动开合后 previewOpen 覆盖默认值（null = 跟随视口）。
+ * 默认收起（宽度 0，不占聊天区宽度）；打开文件或用户手动展开后 previewOpen = true。
+ * 窄屏展开时以 .expanded 挤压布局；宽屏展开时使用 --preview-w 正常并排。
+ * 用户手动开合后 previewOpen 覆盖默认值。
  */
 function applyPanelState() {
   if (!previewPanel) return;
   const narrow = window.matchMedia('(max-width: 1400px)').matches;
-  const open = previewOpen === null ? !narrow : previewOpen === true;
+  const open = previewOpen === true;
   previewPanel.classList.remove('collapsed', 'expanded');
-  if (narrow) {
-    if (open) previewPanel.classList.add('expanded');
-  } else if (!open) {
+  if (open) {
+    if (narrow) previewPanel.classList.add('expanded');
+  } else {
     previewPanel.classList.add('collapsed');
   }
- // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
+  // 箭头指向"当前可执行动作"：右栏可见时朝左（可收起），收起时朝右（可展开）
   const btn = $('#btn-toggle-panel');
   if (btn) btn.style.transform = open ? '' : 'rotate(180deg)';
 }
@@ -609,6 +630,13 @@ const RESIZE_LIMITS = { sidebar: [200, 460], preview: [240, 640] };
 
 function clampW(v, [lo, hi]) { return Math.max(lo, Math.min(hi, v)); }
 
+/** 并排状态下预览栏允许的最大宽度：把中栏压到约 180px；继续向左拖到左缘进入全屏预览。 */
+function previewInlineMaxWidth() {
+  const root = document.documentElement;
+  const sidebarW = parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) || 0;
+  return Math.max(RESIZE_LIMITS.preview[1], window.innerWidth - sidebarW - 180);
+}
+
 function persistWidth(key, px) {
   try { localStorage.setItem(key, String(Math.round(px))); } catch (_) {}
 }
@@ -640,18 +668,43 @@ function initResizeHandles() {
 
       document.body.classList.add('resizing');
       handle.classList.add('dragging');
+      let maximizedByDrag = false;
 
       const onMove = (ev) => {
         const dx = ev.clientX - startX;
-        // 左栏：分隔带在左缘，往右拖 = 变宽；右栏：分隔带在右缘，往左拖 = 变宽
-        const next = clampW(side === 'sidebar' ? startW + dx : startW - dx, [lo, hi]);
+        // 右栏预览：向左拖变宽；可超过原 640px 上限；拖到窗口左缘或接近全宽时
+        // 直接进入应用内全屏预览（与最大化按钮/ESC 恢复同一状态），不把全屏宽度写入记忆。
+        if (side === 'preview') {
+          const raw = startW - dx;
+          const fullTrigger = ev.clientX <= 24 || raw >= window.innerWidth - 80;
+          if (fullTrigger) {
+            if (!maximizedByDrag) {
+              maximizedByDrag = true;
+              setPreviewMaximized(true);
+            }
+            return;
+          }
+          if (maximizedByDrag) {
+            maximizedByDrag = false;
+            setPreviewMaximized(false);
+          }
+          const next = clampW(raw, [lo, previewInlineMaxWidth()]);
+          root.style.setProperty(curVar, next + 'px');
+          return;
+        }
+        // 左栏：分隔带在左缘，往右拖 = 变宽
+        const next = clampW(startW + dx, [lo, hi]);
         root.style.setProperty(curVar, next + 'px');
       };
       const onUp = () => {
         document.body.classList.remove('resizing');
         handle.classList.remove('dragging');
-        const finalPx = parseFloat(root.style.getPropertyValue(curVar)) || startW;
-        persistWidth(side === 'sidebar' ? 'feather-sidebar-w' : 'feather-preview-w', finalPx);
+        if (!(side === 'preview' && maximizedByDrag)) {
+          const finalPx = parseFloat(root.style.getPropertyValue(curVar)) || startW;
+          const limit = side === 'preview' ? [lo, previewInlineMaxWidth()] : [lo, hi];
+          persistWidth(side === 'sidebar' ? 'feather-sidebar-w' : 'feather-preview-w', clampW(finalPx, limit));
+        }
+        maximizedByDrag = false;
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         window.removeEventListener('blur', onUp);
@@ -670,12 +723,14 @@ function initResizeHandles() {
     const sw = readSavedWidth('feather-sidebar-w', null);
     if (sw) root.style.setProperty('--sidebar-w', clampW(sw, RESIZE_LIMITS.sidebar) + 'px');
     const pw = readSavedWidth('feather-preview-w', null);
-    if (pw) root.style.setProperty('--preview-w', clampW(pw, RESIZE_LIMITS.preview) + 'px');
+    if (pw) root.style.setProperty('--preview-w', clampW(pw, [RESIZE_LIMITS.preview[0], previewInlineMaxWidth()]) + 'px');
   };
   applySaved();
 
   startDrag(left, 'sidebar');
   startDrag(right, 'preview');
+  // 双击右侧分隔带可切换预览最大化/恢复（与按钮、ESC 同一状态）。
+  if (right) right.addEventListener('dblclick', () => setPreviewMaximized(!previewMaximized));
 }
 
 // Config
@@ -713,6 +768,18 @@ async function loadConfig() {
       typeof data.contextWindow === 'number' ? `${fmtTokens(data.contextWindow)} tok` : null);
  // 能力标识（来自配置字段，不靠模型名猜测）
     renderCapabilityBadges(data);
+    // 模型配置可能被设置中心增删改后重新加载；同步最强AI模型选项与当前有效模型。
+    if (champEl('champion-bar')) {
+      const devResolved = resolveChampionModelId('dev');
+      const revResolved = resolveChampionModelId('rev');
+      champion.devModel = devResolved;
+      champion.revModel = revResolved;
+      if (champion.arbModel && !configuredModelIds().includes(champion.arbModel)) champion.arbModel = '';
+      renderChampModels();
+      renderChampionBar();
+    }
+    // 配置保存/导入/切换后立即刷新连接状态，避免等到下一次 15s 轮询才亮灯。
+    updateModelStatus();
   } catch (e) {
     console.error('loadConfig:', e);
   }
@@ -910,11 +977,16 @@ function renderModelCards(data) {
 
 // Sessions
 async function loadSessions() {
+  // 列表可能被搜索、新建、删除并发触发；只允许最后一次请求落地，避免迟到旧响应覆盖新状态。
+  const seq = ++sessionsLoadSeq;
+  const search = ($('#session-search')?.value || '').toLowerCase();
   try {
     const r = await fetch('/api/sessions');
+    if (!r.ok) throw new Error('load sessions failed: ' + r.status);
     const data = await r.json();
-    const search = ($('#session-search')?.value || '').toLowerCase();
-    sessionList.innerHTML = '';
+    if (seq !== sessionsLoadSeq) return;
+    // 先构建完整列表再替换 DOM：即使某条会话渲染时抛错，也不会留下半截空白侧栏。
+    const frag = document.createDocumentFragment();
     (data.sessions || []).forEach((s) => {
  // 优先用后端提供的第一条用户消息标题（有辨识度）。
  // 无标题时不要把时间同时当作标题和副标题（会重复显示两遍时间）。
@@ -939,10 +1011,12 @@ async function loadSessions() {
           selectSession(s.id);
         }
       };
-      sessionList.appendChild(div);
+      frag.appendChild(div);
     });
+    if (seq !== sessionsLoadSeq) return;
+    sessionList.replaceChildren(frag);
   } catch (e) {
-    console.error('loadSessions:', e);
+    if (seq === sessionsLoadSeq) console.error('loadSessions:', e);
   }
 }
 
@@ -959,14 +1033,22 @@ function formatSessionLabel(s) {
 async function newSession() {
   try {
     const r = await fetch('/api/sessions', { method: 'POST' });
+    if (!r.ok) throw new Error('create session failed: ' + r.status);
     const data = await r.json();
+    if (!data?.id) throw new Error('create session response missing id');
+    // 新建对话必须展示完整历史：清掉上一次搜索过滤，否则新会话标题不匹配时侧栏会看似“消失”。
+    const searchInput = $('#session-search');
+    if (searchInput) searchInput.value = '';
     currentSessionId = data.id;
+    sessionViewEpoch += 1;
+    chatAutoFollow = true;
+    clearSessionPreviewState();
     chatMessages.innerHTML = '';
     showEmptyState(true);
     sessionTitle.textContent = t('newChat');
     highlightSession(data.id);
     rememberSession(data.id);
-    loadSessions();
+    await loadSessions();
     chatInput.focus();
   } catch (e) {
     console.error('newSession:', e);
@@ -979,15 +1061,20 @@ function rememberSession(id) {
 }
 
 async function selectSession(id) {
+  const view = ++sessionViewEpoch;
   currentSessionId = id;
+  chatAutoFollow = true;
+  clearSessionPreviewState();
   chatMessages.innerHTML = '';
   showEmptyState(true);
   highlightSession(id);
   sessionTitle.textContent = formatSessionLabel({ id });
   try {
     const r = await fetch('/api/sessions/' + id);
+    if (view !== sessionViewEpoch) return false;
     if (!r.ok) return false;
     const data = await r.json();
+    if (view !== sessionViewEpoch) return false;
     showEmptyState(data.messages.length === 0);
     for (const m of data.messages) {
       addMessage(m.role, m.content, m.intent);
@@ -1003,7 +1090,7 @@ async function selectSession(id) {
     refreshStatusPanel();
     return true;
   } catch (e) {
-    console.error('loadHistory:', e);
+    if (view === sessionViewEpoch) console.error('loadHistory:', e);
     return false;
   }
 }
@@ -1014,6 +1101,8 @@ async function deleteSession(id) {
     await fetch('/api/sessions/' + id, { method: 'DELETE' });
     if (currentSessionId === id) {
       currentSessionId = null;
+      sessionViewEpoch += 1;
+      chatAutoFollow = true;
       chatMessages.innerHTML = '';
       showEmptyState(true);
       try { localStorage.removeItem('feather-last-session'); } catch (_) { /* ignore */ }
@@ -1094,11 +1183,11 @@ function updateModelStatus() {
       }
       setConnState(connStatus, text, cls);
       setConnState(connStatusMain, text, cls);
-      const sbLed = $('#sb-led');
-      if (sbLed && !sbLed.classList.contains('ok') && !sbLed.classList.contains('warn')
-          && !sbLed.classList.contains('bad')) {
-        sbLed.className = 'sb-led ' + (cls === 'online' ? 'ok' : cls === 'warn' ? 'warn' : 'bad');
-      }
+      modelStateSnapshot = data;
+      refreshStatusLed(lastTaskForLed);
+      // 新建监测器刚启动时为 CHECKING，探测完成后状态会变；短间隔补查，避免 15s 内灯不亮。
+      if (updateModelStatus._retry) { clearTimeout(updateModelStatus._retry); updateModelStatus._retry = null; }
+      if (state === 'CHECKING') updateModelStatus._retry = setTimeout(updateModelStatus, 800);
  // 状态面板的模型区（连接 + Base URL）
       const stConn = $('#st-conn');
       if (stConn) {
@@ -1107,7 +1196,6 @@ function updateModelStatus() {
       }
       const stBase = $('#st-base');
       if (stBase) stBase.textContent = data.baseURL || t('dash');
-      modelStateSnapshot = data;
     })
     .catch(() => {
       setConnState(connStatus, t('offline'), 'offline');
@@ -1121,6 +1209,28 @@ function updateModelStatus() {
 }
 
 let modelStateSnapshot = null;
+let lastTaskForLed = null;
+
+/**
+ * 底部模型灯：任务运行态优先；无任务时反映真实模型连接状态（已连接=绿、不可用/未配置=红）。
+ * 必须由状态轮询与模型状态刷新共同调用，避免 1s 轮询把模型灯重置成无颜色。
+ */
+function refreshStatusLed(task = null) {
+  lastTaskForLed = task;
+  const led = $('#sb-led');
+  if (!led) return;
+  let cls = '';
+  if (task?.state === 'RUNNING') cls = 'ok';
+  else if (task?.state === 'WAITING') cls = 'warn';
+  else if (task?.state === 'FAILED' || task?.state === 'CANCELLED') cls = 'bad';
+  else {
+    const st = modelStateSnapshot?.state;
+    if (st === 'AVAILABLE') cls = 'ok';
+    else if (st === 'DEGRADED') cls = 'warn';
+    else if (st === 'UNAVAILABLE' || st === 'CONFIG_ERROR' || st === 'UNCONFIGURED') cls = 'bad';
+  }
+  led.className = 'sb-led' + (cls ? ' ' + cls : '');
+}
 
 // ══════════════════════════════════════════════════════════════════════
 // Status Panel
@@ -1211,9 +1321,13 @@ function renderStatusPanel(s) {
  // 模型区（模型名与窗口来自 config，由 loadConfig 写入；这里只补窗口）
  // st-model / st-window 的静态值在 loadConfig 里设置
 
- // 任务区
+  // 任务区
   const task = s.task;
-  setStat('#st-task-state', task?.state ?? null,
+  // 状态枚举内部保持英文协议值，中文界面显示中文名称。
+  const stateLabel = (st) => (lang === 'zh'
+    ? ({ RUNNING: '运行中', WAITING: '等待中', COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消' }[st] || st)
+    : st);
+  setStat('#st-task-state', stateLabel(task?.state ?? null),
     task?.state === 'COMPLETED' ? 'ok'
       : task?.state === 'FAILED' ? 'bad'
       : task?.state === 'WAITING' ? 'warn'
@@ -1280,6 +1394,12 @@ function renderStatusPanel(s) {
  * 缺失一律 "—"，不推算不伪造（沿用详情面板同一约束）。
  */
 function renderStatusBar(s) {
+  // 双 Agent 运行中：当前会话 status 快照没有它的任务事件，保持 SSE 实时统计，
+  // 避免每秒轮询把底部数字清空；结束后 stopDualLive 再恢复普通快照。
+  if (dualLive && dualLive.viewEpoch === sessionViewEpoch) {
+    renderDualStatusBar();
+    return;
+  }
   const task = s.task;
   const ctx = s.context;
   const rt = s.runtime;
@@ -1291,39 +1411,43 @@ function renderStatusBar(s) {
   const stepIdx = task?.stepIndex;
   const stepBudget = s.stepBudget;
   const hasStep = typeof stepIdx === 'number' && typeof stepBudget === 'number';
-  const hasDur = typeof task?.durationMs === 'number';
+  const running = task?.state === 'RUNNING' || task?.state === 'WAITING';
+  const liveDur = typeof task?.durationMs === 'number'
+    ? task.durationMs
+    : (running && task?.startedAt ? Date.now() - Date.parse(task.startedAt) : null);
+  const hasDur = Number.isFinite(liveDur) && liveDur >= 0;
   const hasTok = typeof rt?.totalTokens === 'number';
+  const hasTool = typeof task?.toolCalls === 'number' && typeof task?.toolCompleted === 'number';
+  const reqCount = typeof rt?.requests === 'number' ? rt.requests : null;
 
   setBarText('#sb-kv', hasCtx ? `${fmtTokens(used)} / ${fmtTokens(windowSize)}` : null);
   setBar('#sb-kvbar', hasCtx && windowSize > 0 ? used / windowSize : null);
   setBarText('#sb-step', hasStep ? `${stepIdx} / ${stepBudget} ${t('stepUnit')}` : null);
-  setBarText('#sb-dur', hasDur ? fmtMs(task.durationMs) : null);
+  setBarText('#sb-tool-calls', hasTool
+    ? `${lang === 'zh' ? '工具' : 'tools'} ${task.toolCompleted}/${task.toolCalls}${task.toolFailures ? ` · ${lang === 'zh' ? '失败' : 'fail'} ${task.toolFailures}` : ''}${reqCount != null ? ` · ${lang === 'zh' ? '请求' : 'req'} ${reqCount}` : ''}`
+    : null);
+  setBarText('#sb-dur', hasDur ? fmtMs(liveDur) : null);
   setBarText('#sb-token', hasTok ? `${fmtTokens(rt.totalTokens)} tok` : null);
 
  // 无数据的分组整组隐藏（含分隔符），避免一排 "—" 看起来像坏了
   const showGroup = (id, show) => { const g = $(id); if (g) g.hidden = !show; };
   showGroup('#grp-kv', hasCtx);
   showGroup('#grp-step', hasStep);
+  showGroup('#grp-tool', hasTool);
   showGroup('#grp-dur', hasDur);
   showGroup('#grp-token', hasTok);
 
- // 状态灯：优先反映任务状态，无任务时由连接状态（setConnState）决定
-  const led = $('#sb-led');
-  if (led) {
-    led.className = 'sb-led';
-    if (task?.state === 'RUNNING') led.classList.add('ok');
-    else if (task?.state === 'WAITING') led.classList.add('warn');
-    else if (task?.state === 'FAILED' || task?.state === 'CANCELLED') led.classList.add('bad');
-  }
+ // 状态灯：优先反映任务状态，无任务时由模型连接状态决定
+  refreshStatusLed(task);
 }
 
 function startStatusPolling() {
   if (statusPanelTimer) clearInterval(statusPanelTimer);
   refreshStatusPanel();
- // 2.5s 轮询：只读快照，服务端有 mtime 缓存，开销极低
+ // 1s 轮询：只读快照，服务端有 mtime 缓存；关键 SSE 事件还会立即触发刷新。
   statusPanelTimer = setInterval(() => {
     if (document.visibilityState === 'visible') refreshStatusPanel();
-  }, 2500);
+  }, 1000);
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1350,6 +1474,7 @@ let currentDocPath = null;
 let docHtmlSource = null;
 let docSvgSource = null;
 let docViewMode = 'preview';
+let docLoadSeq = 0;
 /** 预览栏已打开的文件标签：path -> { name } */
 const openFiles = new Map();
 
@@ -1414,6 +1539,7 @@ function renderPreviewTabs() {
 
 /** 预览栏空态（无打开文件） */
 function showPreviewEmpty() {
+  docLoadSeq += 1;
   docPath.textContent = '';
   docHtmlSource = null;
   docSvgSource = null;
@@ -1424,16 +1550,57 @@ function showPreviewEmpty() {
   syncPreviewChrome();
 }
 
+/** 切换会话时清空上一会话的预览与活跃文件，避免显示不属于当前会话的作品。 */
+function clearSessionPreviewState() {
+  openFiles.clear();
+  activeFiles.clear();
+  currentDocPath = null;
+  previewOpen = false;
+  applyPanelState();
+  renderPreviewTabs();
+  renderActiveFiles();
+  showPreviewEmpty();
+}
+
+/** 只有既有预览能力支持的文件才自动呈现；其它产物仍可手动打开。 */
+function isAutoPreviewable(path) {
+  return /\.(svg|html?|png|jpe?g|webp|gif|bmp|ico|avif|md|txt|json|xml)$/i.test(String(path || ''));
+}
+
 /** 根据是否有当前文件，同步标签条与操作条的显隐 */
 function syncPreviewChrome() {
   const actions = $('#preview-actions');
   if (actions) actions.hidden = !currentDocPath;
+  // HTML 作品额外提供“浏览器打开”：在新标签页运行同一沙箱预览文档（等价于 0.9 在浏览器查看作品）。
+  const openBtn = $('#pv-act-open-browser');
+  if (openBtn) openBtn.hidden = !/\.html?$/i.test(String(currentDocPath || ''));
 }
 
 /** 关闭预览：右栏收起（标签保留，重新打开文件时恢复） */
 function closePreview() {
   previewOpen = false;
   applyPanelState();
+}
+
+/** 应用内预览最大化：只改布局 class，不改会话、当前文件、iframe sandbox 或已保存宽度。 */
+let previewMaximized = false;
+function setPreviewMaximized(on) {
+  previewMaximized = Boolean(on);
+  document.body.classList.toggle('preview-maximized', previewMaximized);
+  if (previewMaximized) {
+    previewOpen = true;
+    applyPanelState();
+  }
+  const btn = $('#btn-maximize-preview');
+  if (btn) {
+    btn.title = previewMaximized
+      ? (lang === 'zh' ? '恢复布局' : 'Restore layout')
+      : (lang === 'zh' ? '最大化预览' : 'Maximize preview');
+    btn.setAttribute('aria-label', btn.title);
+    btn.innerHTML = previewMaximized
+      ? '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v3H3M10 13v-3h3M3 10h3V7M13 6h-3V3"/></svg>'
+      : '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/></svg>';
+  }
 }
 
 /** 操作条反馈提示（1.6s 后淡出） */
@@ -1477,6 +1644,13 @@ async function handlePreviewAction(e) {
       a.click();
       a.remove();
       previewFeedback('已开始下载');
+    } else if (act === 'open-browser') {
+      if (!/\.html?$/i.test(currentDocPath)) {
+        previewFeedback('仅 HTML 文件可在浏览器打开');
+        return;
+      }
+      window.open('/api/preview?path=' + encodeURIComponent(currentDocPath), '_blank', 'noopener');
+      previewFeedback('已在新标签页打开');
     }
   } catch (err) {
     previewFeedback('操作失败：' + err.message);
@@ -1491,7 +1665,8 @@ const SVG_EXT_RE = /\.svg$/i;
 // ── HTML 预览：源码 / 预览 切换 ──────────────────────────────────
 // 【做什么】让 .html 文件在右侧预览栏可切换「源码」与「网页渲染」两种视图。
 // 【为什么】此前所有非 Markdown 文件都按纯文本展示，HTML 只能看到代码，无法当网页打开。
-// 【如何实现】预览模式用 sandbox iframe 的 srcdoc 注入源码渲染；切换按钮仅对 .html 显示。
+// 【如何实现】预览模式用 sandbox iframe 加载同源 /api/preview 独立文档（旧 srcdoc 会继承宿主 CSP 拦截脚本）；
+// 切换按钮仅对 .html 显示；HTML 另提供“浏览器打开”在新标签页运行同一预览文档。
 // 【安全】iframe 加 sandbox="allow-scripts"（不给 allow-same-origin），
 // 脚本可运行但 origin 为不透明源，读不到宿主 localStorage / 调不到 /api。
 function setDocViewToggle(show) {
@@ -1574,14 +1749,17 @@ function applyDocView() {
   if (docHtmlSource == null) return;
 
   if (docViewMode === 'preview') {
-    // 用 DOM 赋值 srcdoc，避免属性转义问题
+    // 通过同源 /api/preview 独立文档加载，避免 srcdoc 继承宿主 CSP（script-src 'self'）拦截
+    // 生成页面里的内联脚本/CDN 模块；响应头 sandbox 指令继续保证不透明源隔离。
     docContent.className = 'doc-content doc-iframe-mode';
     docContent.innerHTML = '';
     const frame = document.createElement('iframe');
     frame.className = 'doc-html-preview';
     frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-modals');
     frame.setAttribute('title', 'HTML 预览');
-    frame.srcdoc = docHtmlSource;
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    if (currentDocPath) frame.src = '/api/preview?path=' + encodeURIComponent(currentDocPath);
+    else frame.srcdoc = docHtmlSource;
     docContent.appendChild(frame);
   } else {
     docContent.className = 'doc-content markdown-body';
@@ -1603,6 +1781,13 @@ function initDocViewToggle() {
 }
 
 async function loadDocContent(filePath) {
+  // 快速切换标签或自动刷新时，只允许最后一次加载落地；同时清掉上一文件的渲染源，防止旧 HTML/SVG 复活。
+  const seq = ++docLoadSeq;
+  docHtmlSource = null;
+  docSvgSource = null;
+  _revokeSvgBlob();
+  setDocViewToggle(false);
+  docViewMode = 'preview';
  // 加载反馈
   docContent.innerHTML = `<div class="doc-loading"><span class="doc-spinner"></span>${t('docLoading')}</div>`;
   docContent.className = 'doc-content';
@@ -1613,14 +1798,17 @@ async function loadDocContent(filePath) {
  // （位图继续走下方二进制 <img> 路径）
     if (SVG_EXT_RE.test(filePath)) {
       const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
+      if (seq !== docLoadSeq) return;
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
+        if (seq !== docLoadSeq) return;
         const errMsg = d.error || t('docError');
         docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
         docContent.className = 'doc-content';
         return;
       }
       const data = await r.json();
+      if (seq !== docLoadSeq) return;
       docPath.textContent = data.path;
       const btnRefresh = $('#btn-doc-refresh');
       if (btnRefresh) btnRefresh.title = t('docReload');
@@ -1643,14 +1831,17 @@ async function loadDocContent(filePath) {
     }
  // 文本：显式 json=1，避免服务端把它当二进制处理
     const r = await fetch('/api/file?json=1&path=' + encodeURIComponent(filePath));
+    if (seq !== docLoadSeq) return;
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
+      if (seq !== docLoadSeq) return;
       const errMsg = d.error || t('docError');
       docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(errMsg)}</div></div>`;
       docContent.className = 'doc-content';
       return;
     }
     const data = await r.json();
+    if (seq !== docLoadSeq) return;
     docPath.textContent = data.path;
     const btnRefresh = $('#btn-doc-refresh');
     if (btnRefresh) btnRefresh.title = t('docReload');
@@ -1680,6 +1871,7 @@ async function loadDocContent(filePath) {
     }
     docContent.scrollTop = 0;
   } catch (e) {
+    if (seq !== docLoadSeq) return;
     docContent.innerHTML = `<div class="doc-error-box"><div class="doc-error-icon">⚠</div><div class="doc-error-text">${esc(e.message)}</div></div>`;
     docContent.className = 'doc-content';
   }
@@ -2014,6 +2206,127 @@ function renderActiveFiles() {
   }
 }
 
+// ── 聊天区文件路径链接化 ──
+// 【做什么】把助手回复/联合报告中真实存在于工作区的文件路径变成可点击链接：
+// 点击在右侧预览打开；同时把文件登记到左栏“活跃文件”，必要时自动打开到右侧预览。
+// 【为什么存在】用户问“文件在哪”时，路径不能只是纯文本，左栏也应列出真实文件/产物。
+// 【如何实现】正则提取候选相对路径（仅常见文件扩展名，排除 URL/穿越/绝对路径）→
+// GET /api/file?meta=1 逐个校验存在（只查元数据，走同一 workspace 守卫）→ DOM 文本节点分割
+// 插入 button.file-link（不 innerHTML 未校验文本）。异步完成后若预览为空且为新输出，
+// 自动打开第一个可预览文件；旧历史回放只登记/加链接，不抢占预览。
+const FILE_MENTION_RE = /(^|[^A-Za-z0-9_./\\-])((?:\.?\/)?(?:[A-Za-z0-9_.\-\u4e00-\u9fff]+\/)*[A-Za-z0-9_.\-\u4e00-\u9fff]+\.(?:html?|mjs|cjs|js|json|css|md|txt|svg|png|jpe?g|gif|webp|bmp|ico|avif|xml|ya?ml|csv|py|tsx?|jsx|vue|sh|bat|cmd|ps1|pdf|docx?|xlsx?|pptx?))(?![A-Za-z0-9_./\\-])/gi;
+const fileMentionCache = new Map(); // path -> { promise, ts }
+
+function normalizeMentionPath(raw) {
+  let p = String(raw || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!p || p.length > 180 || p.includes('..')) return '';
+  if (/^[A-Za-z]:/.test(p) || p.startsWith('/')) return '';
+  return p;
+}
+
+function workspaceFileExists(path) {
+  const hit = fileMentionCache.get(path);
+  if (hit && Date.now() - hit.ts < 8000) return hit.promise;
+  const promise = fetch(`/api/file?meta=1&path=${encodeURIComponent(path)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => Boolean(j?.exists && j.path))
+    .catch(() => false);
+  fileMentionCache.set(path, { promise, ts: Date.now() });
+  return promise;
+}
+
+async function enhanceFileLinksIn(root, { autoOpenPreview = false, registerActive = true } = {}) {
+  if (!root || root.dataset.fileLinkBusy === '1') return;
+  const raw = root.textContent || '';
+  const candidates = [];
+  const seen = new Set();
+  FILE_MENTION_RE.lastIndex = 0;
+  let m;
+  while ((m = FILE_MENTION_RE.exec(raw))) {
+    const p = normalizeMentionPath(m[2]);
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    candidates.push(p);
+  }
+  if (!candidates.length) return;
+  root.dataset.fileLinkBusy = '1';
+  try {
+    const checked = await Promise.all(candidates.map(async (p) => ({ p, ok: await workspaceFileExists(p) })));
+    if (!root.isConnected) return;
+    const existing = checked.filter((x) => x.ok).map((x) => x.p);
+    if (!existing.length) return;
+    const verified = new Set(existing);
+
+    if (registerActive) {
+      let changed = false;
+      for (const p of existing) {
+        if (!activeFiles.has(p)) {
+          activeFiles.set(p, { action: 'read', ts: Date.now(), flashed: false });
+          changed = true;
+        }
+      }
+      if (changed) {
+        renderActiveFiles();
+        const block = $('#active-files');
+        if (block) block.classList.remove('collapsed');
+      }
+    }
+
+    const alt = existing.slice().sort((a, b) => b.length - a.length)
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const linkRe = new RegExp(`(^|[^A-Za-z0-9_./\\\\-])((?:\\.\\/)?(?:${alt.join('|')}))(?![A-Za-z0-9_./\\\\-])`, 'g');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('button, .file-link, script, style')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue || '';
+      linkRe.lastIndex = 0;
+      let mm;
+      let last = 0;
+      let frag = null;
+      while ((mm = linkRe.exec(text))) {
+        const pNorm = normalizeMentionPath(mm[2]);
+        if (!verified.has(pNorm)) continue;
+        if (!frag) frag = document.createDocumentFragment();
+        const pathStart = mm.index + mm[1].length;
+        if (pathStart > last) frag.appendChild(document.createTextNode(text.slice(last, pathStart)));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'file-link';
+        btn.dataset.path = pNorm;
+        btn.title = lang === 'zh' ? `在右侧预览打开：${pNorm}` : `Open in preview: ${pNorm}`;
+        btn.textContent = pNorm;
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openFileTab(pNorm);
+        });
+        frag.appendChild(btn);
+        last = mm.index + mm[0].length;
+      }
+      if (frag) {
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        node.parentNode.replaceChild(frag, node);
+      }
+    }
+
+    // 新完成的回答/报告：右侧预览为空时自动展示第一个可预览的真实文件（不抢占用户已选文件）。
+    if (autoOpenPreview && !currentDocPath) {
+      const target = existing.find((p) => isAutoPreviewable(p));
+      if (target) void openFileTab(target);
+    }
+  } finally {
+    delete root.dataset.fileLinkBusy;
+  }
+}
+
 /** 左栏工作区区块的悬停展开 / 复原（方案 A）。
  * mouseenter 展开（移除 .collapsed），mouseleave 若无运行中任务则复原折叠。 */
 function wireActiveFilesHover() {
@@ -2038,6 +2351,334 @@ function setTaskStatus(text, cls) {
   taskStatus.className = 'task-status ' + (cls || '');
 }
 
+// 聊天区实时执行状态：所有字段来自真实 SSE 事件，不使用定时器伪造 token 或百分比。
+// 【做什么】在对话区显示连接/思考/生成/工具执行/等待恢复等状态、耗时、步数、真实字符数与工具名。
+// 【为什么】长任务中正文可能全部进入工具参数，聊天区长时间空白会让用户误判卡死。
+// 【关联】runChatTask 的 SSE 事件；Gateway 的 model.delta(tool_delta) 与 core/loop 的任务事件。
+let liveStatusEl = null;
+let liveStatusTimer = null;
+let liveState = null;
+
+function renderLiveStatus() {
+  if (!liveStatusEl || !liveState) return;
+  const now = Date.now();
+  const elapsed = Math.max(0, Math.round((now - liveState.startedAt) / 1000));
+  const stale = Math.max(0, Math.round((now - liveState.lastEventAt) / 1000));
+  const parts = [liveState.label, `${elapsed}s`];
+  if (liveState.chars > 0) parts.push(`${liveState.chars} ${t('charsUnit')}`);
+  if (liveState.step) parts.push(lang === 'zh' ? `第 ${liveState.step} 步` : `Step ${liveState.step}`);
+  if (liveState.toolName) parts.push(liveState.toolName);
+  if (stale >= 3) parts.push(lang === 'zh' ? `距最后事件 ${stale}s` : `${stale}s since last event`);
+  liveStatusEl.textContent = parts.join(' · ');
+  // 双 Agent 运行中由同一计时器刷新底部耗时（真实墙钟），避免 1s 轮询覆盖或数字静止。
+  if (dualLive && dualLive.viewEpoch === sessionViewEpoch) renderDualStatusBar();
+}
+
+function startLiveStatus(label) {
+  stopLiveStatus();
+  showEmptyState(false);
+  liveState = {
+    label,
+    startedAt: Date.now(),
+    lastEventAt: Date.now(),
+    chars: 0,
+    step: 0,
+    toolName: '',
+  };
+  liveStatusEl = document.createElement('div');
+  liveStatusEl.className = 'live-status';
+  chatMessages.appendChild(liveStatusEl);
+  renderLiveStatus();
+  liveStatusTimer = setInterval(renderLiveStatus, 500);
+}
+
+function updateLiveStatus(patch = {}) {
+  if (!liveState) return;
+  Object.assign(liveState, patch, { lastEventAt: Date.now() });
+  renderLiveStatus();
+}
+
+function stopLiveStatus() {
+  if (liveStatusTimer) clearInterval(liveStatusTimer);
+  liveStatusTimer = null;
+  if (liveStatusEl) liveStatusEl.remove();
+  liveStatusEl = null;
+  liveState = null;
+}
+
+// ── 双 Agent（最强AI / 自适应执行）实时反馈与底部统计 ──
+// 【做什么】dual-agent 在独立临时会话里执行，不写当前会话 events，因此普通
+// /api/sessions/:id/status 轮询看不到运行中数字；这里只用真实 SSE 事件驱动
+// 聊天区状态条与底部耗时/步骤/工具/请求数，不伪造 Token、预算或百分比。
+// 【与谁关联】gui/server.mjs /api/dual-agent 的 SSE 事件、runChampionTask、runAdaptiveTask、
+// renderStatusBar、startLiveStatus。
+const DUAL_ROLE_LABEL = {
+  developer: ['开发者', 'Developer'],
+  reviewer: ['审核者', 'Reviewer'],
+  single: ['模型', 'Model'],
+};
+let dualLive = null;
+
+function dualRoleText(role) {
+  const pair = DUAL_ROLE_LABEL[role];
+  if (!pair) return '';
+  return lang === 'zh' ? pair[0] : pair[1];
+}
+
+function startDualLive(goal = '') {
+  dualLive = {
+    startedAt: Date.now(),
+    viewEpoch: sessionViewEpoch,
+    goal: String(goal || ''),
+    step: 0,
+    requests: 0,
+    toolIds: new Set(),
+    toolResultIds: new Set(),
+    toolCalls: 0,
+    toolDone: 0,
+    toolFail: 0,
+    toolName: '',
+    role: '',
+    stage: '',
+    waiting: false,
+    lastRequestAt: '',
+    lastRespMs: null,
+  };
+  renderDualStatusBar();
+}
+
+function renderDualStatusBar() {
+  if (!dualLive) return;
+  if (dualLive.viewEpoch !== sessionViewEpoch) return;
+  const elapsed = Math.max(0, Date.now() - dualLive.startedAt);
+  const zh = lang === 'zh';
+  const showGroup = (id, show) => { const g = $(id); if (g) g.hidden = !show; };
+  setBarText('#sb-step', `${dualLive.step} ${t('stepUnit')}`);
+  setBarText('#sb-tool-calls',
+    `${zh ? '工具' : 'tools'} ${dualLive.toolDone}/${dualLive.toolCalls}`
+    + `${dualLive.toolFail ? ` · ${zh ? '失败' : 'fail'} ${dualLive.toolFail}` : ''}`
+    + ` · ${zh ? '请求' : 'req'} ${dualLive.requests}`);
+  setBarText('#sb-dur', fmtMs(elapsed));
+  showGroup('#grp-kv', false);
+  showGroup('#grp-step', true);
+  showGroup('#grp-tool', true);
+  showGroup('#grp-dur', true);
+  showGroup('#grp-token', false);
+  refreshStatusLed({ state: 'RUNNING' });
+
+  // 状态详情浮层同源：双 Agent 运行期间也显示真实任务状态/步骤/工具/耗时/请求数，
+  // 不再停留在 “— / 暂无任务”；上下文与 Token 无实时测量值，保持 “—”，不推算。
+  const phaseLabel = liveState?.label || (zh ? '正在执行…' : 'Running…');
+  setStat('#st-task-state', dualLive.waiting ? (zh ? '等待模型恢复' : 'WAITING') : (zh ? '运行中' : 'RUNNING'), dualLive.waiting ? 'warn' : '');
+  setStat('#st-step', dualLive.step);
+  setStat('#st-tool', dualLive.toolName || phaseLabel, 'mono');
+  setStat('#st-duration', fmtMs(elapsed));
+  setBar('#st-progress', null);
+  const waitingRow = $('#row-waiting');
+  if (waitingRow) {
+    waitingRow.hidden = !dualLive.waiting;
+    if (dualLive.waiting) {
+      setStat('#st-waiting', zh ? '模型服务恢复中…' : 'Model service recovering…', 'warn');
+    }
+  }
+  const goalEl = $('#st-goal');
+  if (goalEl) goalEl.textContent = dualLive.goal || DASH;
+  const upd = $('#panel-updated');
+  if (upd) upd.textContent = fmtAgo(new Date().toISOString());
+  setStat('#st-req', dualLive.lastRequestAt ? fmtAgo(dualLive.lastRequestAt) : null);
+  setStat('#st-resp', typeof dualLive.lastRespMs === 'number' ? fmtMs(dualLive.lastRespMs) : null);
+  setStat('#st-reqs', dualLive.requests);
+  setStat('#st-tokens', null);
+  setStat('#st-ttft', null);
+  setStat('#st-ctx-used', null);
+  setBar('#st-ctx-bar', null);
+  setStat('#st-ctx-budget', null);
+  setStat('#st-ctx-msgs', null);
+  setStat('#st-ctx-trim', null);
+}
+
+function stopDualLive(epoch = sessionViewEpoch) {
+  if (dualLive && dualLive.viewEpoch !== epoch) return;
+  dualLive = null;
+  if (epoch === sessionViewEpoch) refreshStatusPanel();
+}
+
+function toolResultIsFailure(d) {
+  if (d?.error) return true;
+  return String(d?.outcome || '').toUpperCase() !== 'COMPLETED';
+}
+
+function updateDualLive(ev, d) {
+  if (!dualLive || dualLive.viewEpoch !== sessionViewEpoch) return;
+  if (d && d.dualRole && DUAL_ROLE_LABEL[d.dualRole]) dualLive.role = d.dualRole;
+  switch (ev) {
+    case 'step.started':
+      if (typeof d?.step === 'number') dualLive.step = Math.max(dualLive.step, d.step);
+      dualLive.waiting = false;
+      break;
+    case 'model.request':
+      dualLive.requests += 1;
+      dualLive.lastRequestAt = new Date().toISOString();
+      dualLive.waiting = false;
+      break;
+    case 'model.done':
+      if (typeof d?.durationMs === 'number') dualLive.lastRespMs = d.durationMs;
+      break;
+    case 'task.waiting':
+      dualLive.waiting = true;
+      break;
+    case 'model.recovered':
+      dualLive.waiting = false;
+      break;
+    case 'tool.call':
+      dualLive.toolName = d?.name || '';
+      if (d?.id && !dualLive.toolIds.has(d.id)) {
+        dualLive.toolIds.add(d.id);
+        dualLive.toolCalls = dualLive.toolIds.size;
+      }
+      break;
+    case 'tool.result':
+      dualLive.toolName = '';
+      if (d?.id) {
+        if (!dualLive.toolIds.has(d.id)) {
+          dualLive.toolIds.add(d.id);
+          dualLive.toolCalls = dualLive.toolIds.size;
+        }
+        if (!dualLive.toolResultIds.has(d.id)) {
+          dualLive.toolResultIds.add(d.id);
+          if (toolResultIsFailure(d)) dualLive.toolFail += 1;
+          else dualLive.toolDone += 1;
+        }
+      }
+      break;
+    default:
+      break;
+  }
+  renderDualStatusBar();
+}
+
+function keepLiveStatusVisible() {
+  if (!liveStatusEl) return;
+  // 用户向上翻阅时不移动状态条、不滚到底部，避免输出过程把视口锁死在底部。
+  if (!chatAutoFollow) return;
+  if (liveStatusEl.parentElement === chatMessages && chatMessages.lastElementChild !== liveStatusEl) {
+    chatMessages.appendChild(liveStatusEl);
+  }
+  scrollChatToBottom();
+}
+
+function dualProgressText(d, text) {
+  const role = dualRoleText(d?.dualRole) || dualRoleText(dualLive?.role);
+  return role ? `${role} · ${text}` : text;
+}
+
+/**
+ * 双 Agent 工具事件 → 左栏活跃文件 + 右侧自动预览。
+ * 与普通聊天的 tool.call/tool.result 处理保持同一契约：不修改工具结果，只做展示联动。
+ */
+function observeDualToolEvent(ev, d, toolPaths) {
+  if (ev === 'tool.call') {
+    const fp = extractFilePath(d?.name, d?.arguments);
+    if (fp) {
+      if (d?.id) toolPaths.set(d.id, fp);
+      trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
+    }
+  } else if (ev === 'tool.result') {
+    const fp = toolPaths.get(d?.id) || null;
+    if (!fp) return;
+    const ok = !toolResultIsFailure(d);
+    if (ok && (d?.name === 'write_file' || d?.name === 'edit_file')) {
+      fileMentionCache.delete(fp); // 新写入文件：刷新存在性缓存，便于随后报告链接/预览
+    }
+    if (d?.name === 'read_file') trackActiveFile(fp, 'read');
+    if (ok && isAutoPreviewable(fp)) {
+      if (currentDocPath === fp) loadDocContent(fp);
+      else if (!currentDocPath) openFileTab(fp);
+    }
+  }
+}
+
+/** 消费双 Agent SSE 事件：真实状态条文案 + 底部统计；纯展示，不改变业务结果。 */
+function applyDualLiveEvent(ev, d) {
+  updateDualLive(ev, d);
+  if (!dualLive || dualLive.viewEpoch !== sessionViewEpoch || !liveState) return;
+  const zh = lang === 'zh';
+  switch (ev) {
+    case 'step.started':
+      updateLiveStatus({
+        step: d?.step || liveState.step,
+        label: dualProgressText(d, zh ? '正在执行步骤…' : 'Starting step…'),
+      });
+      break;
+    case 'model.request':
+      updateLiveStatus({
+        step: d?.step || liveState.step,
+        label: dualProgressText(d, zh ? '等待模型响应…' : 'Waiting for model…'),
+      });
+      break;
+    case 'model.delta':
+      if (d?.type === 'reasoning' && d.delta) {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在思考…' : 'Thinking…'),
+          chars: (liveState.chars || 0) + d.delta.length,
+        });
+      } else if (d?.type === 'tool_delta') {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在生成工具参数…' : 'Generating tool arguments…'),
+          toolName: d.name || '',
+          chars: (liveState.chars || 0) + String(d.argsDelta || '').length,
+        });
+      }
+      break;
+    case 'delta':
+      if (d?.text) {
+        updateLiveStatus({
+          label: dualProgressText(d, zh ? '正在生成内容…' : 'Writing response…'),
+          chars: (liveState.chars || 0) + d.text.length,
+        });
+      }
+      break;
+    case 'tool.call':
+      updateLiveStatus({
+        label: dualProgressText(d, zh ? '正在执行工具…' : 'Running tool…'),
+        toolName: d?.name || '',
+        step: d?.step || liveState.step,
+      });
+      break;
+    case 'tool.result':
+      updateLiveStatus({
+        label: dualProgressText(d, zh ? '工具执行完成…' : 'Tool finished…'),
+        toolName: d?.name || '',
+        step: d?.step || liveState.step,
+      });
+      break;
+    case 'task.waiting':
+      updateLiveStatus({ label: dualProgressText(d, zh ? '正在等待模型服务恢复…' : 'Waiting for model service…') });
+      break;
+    case 'model.recovered':
+      updateLiveStatus({ label: dualProgressText(d, zh ? '模型已恢复，继续执行…' : 'Model recovered, resuming…') });
+      break;
+    case 'dual-agent:findings':
+      updateLiveStatus({ label: zh ? '审核发现问题，进入整改…' : 'Findings reported, starting remediation…' });
+      break;
+    case 'dual-agent:remediation-takeover':
+      updateLiveStatus({ label: zh ? '审核者开始整改…' : 'Reviewer taking over remediation…' });
+      break;
+    case 'dual-agent:pass':
+      updateLiveStatus({ label: zh ? '审核通过，正在汇总报告…' : 'Review passed, building report…' });
+      break;
+    case 'dual-agent:recheck':
+      updateLiveStatus({ label: zh ? '正在复审整改结果…' : 'Rechecking remediation…' });
+      break;
+    case 'dual-agent:verdict-completion':
+      updateLiveStatus({ label: zh ? '正在补全审核结论…' : 'Completing review verdict…' });
+      break;
+    default:
+      break;
+  }
+  keepLiveStatusVisible();
+}
+
 let flashTimer = null;
 /**
  * 短暂提示（追加成功/失败），随后恢复为"执行中"。
@@ -2057,6 +2698,8 @@ async function sendMessage() {
   const msg = chatInput.value.trim();
   const hasAtts = attachments.length > 0;
   if (!msg && !hasAtts) return;
+  // 用户主动发送：视为要查看最新输出，恢复滚动跟随。
+  chatAutoFollow = true;
 
   // 渲染用户气泡：文本 + 附件缩略图
   addMessage('user', msg || (hasAtts ? '[附件]' : ''));
@@ -2158,14 +2801,16 @@ async function runChatTask(message, attachmentIds) {
  // 运行期间不再禁用发送按钮。
  // 设计决策要求"执行期间仍允许用户追加指令"，sendMessage 已有 isRunning
  // 分支走 /api/inject 持久化；禁用按钮会让追加能力形同虚设。
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
   setTaskStatus(t('running'), 'running');
+  startLiveStatus(lang === 'zh' ? '正在连接模型…' : 'Connecting to model…');
   currentAbort = new AbortController();
 
   try {
-    const payload = { sessionId: currentSessionId, message: message || '' };
+    const payload = { sessionId: currentSessionId, message: message || '', language: lang };
     if (attachmentIds && attachmentIds.length) payload.attachmentIds = attachmentIds;
     const r = await fetch('/api/chat', {
       method: 'POST',
@@ -2184,46 +2829,75 @@ async function runChatTask(message, attachmentIds) {
     // 这里把 reasoning 累积成一个「思考过程」折叠块：实时可见、默认收起、点击展开。
     let reasoningText = '';
     let thinkingBlock = null;
-    // 工具调用分组：连续 tool.call/tool.result 收进一个可折叠组
+    // 工具调用分组：把连续 tool.call / tool.result 收进一个默认折叠块。
+    // 计数以 tool.call.id 为准，避免把 call 与 result 当成两次调用；失败和进行中数量直接显示在标题。
     let toolGroup = null;
-    let toolGroupCount = 0;
+    const toolCallIds = new Set();
+    const toolMsgById = new Map();
+    const toolPathById = new Map();
+    let toolOk = 0;
+    let toolFail = 0;
+    let toolRunning = 0;
+
+    // 工具成败只认结构化协议：error 存在或 outcome 不是 COMPLETED 才算失败。
+    // 不从 content 自然语言里猜结果，避免“输出里提到错误但调用成功”被误判。
+    function toolResultFailed(d) {
+      if (d?.error) return true;
+      return String(d?.outcome || '').toUpperCase() !== 'COMPLETED';
+    }
+
+    function updateToolGroupLabel() {
+      if (!toolGroup) return;
+      const label = toolGroup.querySelector('.tool-group-label');
+      if (!label) return;
+      const total = toolCallIds.size;
+      label.innerHTML = lang === 'zh'
+        ? `工具调用 · ${total}次 · 成功${toolOk} · <span class="fail">失败${toolFail}</span> · <span class="running">执行中${toolRunning}</span>`
+        : `Tool calls · ${total} · ok ${toolOk} · <span class="fail">failed ${toolFail}</span> · <span class="running">running ${toolRunning}</span>`;
+    }
+
     function ensureToolGroup() {
       if (!toolGroup) {
         toolGroup = document.createElement('div');
         toolGroup.className = 'tool-group';
-        const header = document.createElement('div');
-        header.className = 'tool-group-header';
-        header.innerHTML = `<span class="tool-group-icon">⚙</span><span class="tool-group-label"></span>`;
-        const body = document.createElement('div');
-        body.className = 'tool-group-body';
-        toolGroup.appendChild(header);
-        toolGroup.appendChild(body);
-        header.addEventListener('click', () => toolGroup.classList.toggle('open'));
-        chatScroll.appendChild(toolGroup);
-        chatScroll.scrollTop = chatScroll.scrollHeight;
+        toolGroup.innerHTML = `
+          <div class="tool-group-header"><span class="tool-group-icon">⚙</span><span class="tool-group-label"></span></div>
+          <div class="tool-group-body"></div>`;
+        const header = toolGroup.querySelector('.tool-group-header');
+        header.addEventListener('click', (e) => {
+          const group = e.currentTarget.closest('.tool-group');
+          if (group) group.classList.toggle('open');
+        });
+        chatMessages.appendChild(toolGroup);
+        updateToolGroupLabel();
       }
       return toolGroup;
     }
+
     function closeToolGroup() {
-      if (toolGroup) {
-        toolGroup.querySelector('.tool-group-label').textContent =
-          `${toolGroupCount} ${lang === 'zh' ? '次工具调用' : 'tool calls'}`;
-        toolGroup = null;
-        toolGroupCount = 0;
-      }
+      if (toolGroup) updateToolGroupLabel();
+      toolGroup = null;
     }
-    function addToolMsg(text, toolInfo) {
+
+    function addToolMsg(text, toolInfo, meta = {}) {
       const g = ensureToolGroup();
-      toolGroupCount++;
-      g.querySelector('.tool-group-label').textContent =
-        `${toolGroupCount} ${lang === 'zh' ? '次工具调用' : 'tool calls'}`;
       const div = document.createElement('div');
       div.className = 'msg tool tool-grouped';
+      if (meta.id) {
+        div.dataset.toolId = meta.id;
+        toolMsgById.set(meta.id, div);
+      }
       const contentSpan = document.createElement('div');
       contentSpan.className = 'content';
       if (text && text.startsWith('&#')) contentSpan.innerHTML = text;
       else contentSpan.textContent = text;
       div.appendChild(contentSpan);
+      if (meta.statusText) {
+        const st = document.createElement('span');
+        st.className = `tool-status ${meta.statusClass || ''}`;
+        st.textContent = meta.statusText;
+        div.appendChild(st);
+      }
       if (toolInfo && toolInfo.filePath) {
         const btn = document.createElement('button');
         btn.className = 'file-open-btn';
@@ -2233,8 +2907,30 @@ async function runChatTask(message, attachmentIds) {
         div.appendChild(btn);
       }
       g.querySelector('.tool-group-body').appendChild(div);
-      chatScroll.scrollTop = chatScroll.scrollHeight;
+      scrollChatToBottom();
+      updateToolGroupLabel();
       return div;
+    }
+
+    function updateToolMsg(id, text, meta = {}) {
+      const div = toolMsgById.get(id);
+      if (!div) return false;
+      const content = div.querySelector('.content');
+      if (content) {
+        if (text && text.startsWith('&#')) content.innerHTML = text;
+        else content.textContent = text;
+      }
+      let st = div.querySelector('.tool-status');
+      if (!st && meta.statusText) {
+        st = document.createElement('span');
+        div.appendChild(st);
+      }
+      if (st && meta.statusText) {
+        st.className = `tool-status ${meta.statusClass || ''}`;
+        st.textContent = meta.statusText;
+      }
+      updateToolGroupLabel();
+      return true;
     }
 
     while (true) {
@@ -2255,12 +2951,29 @@ async function runChatTask(message, attachmentIds) {
 
         try {
           const d = JSON.parse(dataStr);
+          // 已切到其它会话：继续读完流以免影响服务端任务，但不得把旧事件写进新会话界面。
+          if (viewAtStart !== sessionViewEpoch) continue;
           switch (event) {
-            // 服务端原始事件 model.delta 携带 type=reasoning|text。
+            case 'step.started':
+              updateLiveStatus({ step: d.step || 0, label: lang === 'zh' ? '正在执行步骤…' : 'Starting step…' });
+              refreshStatusPanel();
+              break;
+            case 'model.request':
+              updateLiveStatus({ step: d.step || liveState?.step || 0, label: lang === 'zh' ? '等待模型响应…' : 'Waiting for model…' });
+              refreshStatusPanel();
+              break;
+            // 服务端原始事件 model.delta 携带 type=reasoning|text|tool_delta。
             // reasoning → 累积进「思考过程」折叠块；text 由独立 delta 事件下发。
             case 'model.delta':
-              if (d.type === 'reasoning' && d.delta) {
+              if (d.type === 'tool_delta') {
+                updateLiveStatus({
+                  label: lang === 'zh' ? '正在生成工具参数…' : 'Generating tool arguments…',
+                  chars: (liveState?.chars || 0) + String(d.argsDelta || '').length,
+                  toolName: d.name || liveState?.toolName || '',
+                });
+              } else if (d.type === 'reasoning' && d.delta) {
                 reasoningText += d.delta;
+                updateLiveStatus({ label: lang === 'zh' ? '正在思考…' : 'Thinking…', chars: reasoningText.length });
                 showEmptyState(false);
                 if (!assistantDiv) assistantDiv = addMessage('assistant', '');
                 if (!thinkingBlock) thinkingBlock = ensureThinkingBlock(assistantDiv);
@@ -2283,21 +2996,42 @@ async function runChatTask(message, attachmentIds) {
                 // 正文开始产出：思考块不再标记"进行中"
                 if (thinkingBlock) thinkingBlock.classList.remove('live');
                 content += d.text;
+                updateLiveStatus({ label: lang === 'zh' ? '正在生成回答…' : 'Writing answer…', chars: content.length });
                 assistantDiv.querySelector('.content').textContent = content;
               }
               break;
             case 'tool.call':
               showEmptyState(false);
+              updateLiveStatus({
+                label: lang === 'zh' ? '正在执行工具…' : 'Running tool…',
+                toolName: d.name || '',
+                step: d.step || liveState?.step || 0,
+              });
+              refreshStatusPanel();
               {
                 const fp = extractFilePath(d.name, d.arguments);
-                addToolMsg(`&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`,
-                  fp ? { filePath: fp, displayName: fp.split('/').pop() } : null);
+                if (fp && d.id) toolPathById.set(d.id, fp);
+                if (d.id && !toolCallIds.has(d.id)) {
+                  toolCallIds.add(d.id);
+                  toolRunning += 1;
+                }
+                addToolMsg(
+                  `&#128295; ${esc(d.name)}(${esc(JSON.stringify(d.arguments || {}).slice(0, 120))})`,
+                  fp ? { filePath: fp, displayName: fp.split('/').pop() } : null,
+                  { id: d.id, statusText: lang === 'zh' ? '执行中' : 'running', statusClass: 'running' },
+                );
  // 联动左栏：read_file=read（高亮），write_file/edit_file=write（闪烁+红点）
                 if (fp) trackActiveFile(fp, d.name === 'read_file' ? 'read' : 'write');
               }
               break;
             case 'tool.result':
               {
+                updateLiveStatus({
+                  label: lang === 'zh' ? '工具执行完成…' : 'Tool finished…',
+                  toolName: d.name || '',
+                  step: d.step || liveState?.step || 0,
+                });
+                refreshStatusPanel();
  // 文件修改操作 → 也提供打开入口（重新读取最新内容）
                 const fp = extractFilePath(d.name, null);
  // tool.result 不携带 arguments，但 d.name 可用；
@@ -2309,8 +3043,20 @@ async function runChatTask(message, attachmentIds) {
                   const m = /^(\S[\S\s]*?)\s+\[\d/.exec(d.content);
                   if (m) resultFp = m[1];
                 }
-                addToolMsg(`&#128196; ${esc((d.content || '').slice(0, 300))}`,
-                  resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null);
+                const ok = !toolResultFailed(d);
+                if (d.id) {
+                  if (!toolCallIds.has(d.id)) toolCallIds.add(d.id);
+                  toolRunning = Math.max(0, toolRunning - 1);
+                  if (ok) toolOk += 1; else toolFail += 1;
+                }
+                const errDetail = typeof d.error === 'string' ? d.error : (d.error?.message || d.error?.code || 'error');
+                const errorText = d.error ? ` · ${esc(String(errDetail))}` : '';
+                const resultText = `&#128196; ${esc((d.content || '').slice(0, 300))}${errorText}`;
+                const statusText = `${ok ? (lang === 'zh' ? '成功' : 'ok') : (lang === 'zh' ? '失败' : 'failed')}${d.durationMs != null ? ` ${d.durationMs}ms` : ''}`;
+                const meta = { id: d.id, statusText, statusClass: ok ? '' : 'failed' };
+                if (!updateToolMsg(d.id, resultText, meta)) {
+                  addToolMsg(resultText, resultFp ? { filePath: resultFp, displayName: resultFp.split('/').pop() } : null, meta);
+                }
  // 联动左栏：write 成功才点亮红点（失败不标脏），read 结果确认路径
                 if (resultFp) trackActiveFile(resultFp, 'read');
                 if (d.name === 'write_file' || d.name === 'edit_file') {
@@ -2323,6 +3069,13 @@ async function runChatTask(message, attachmentIds) {
                     renderActiveFiles();
                   }
                 }
+                // 文件自动预览：仅在预览为空时打开新的可预览作品；用户已选择的文件不被抢占。
+                // 当前预览文件被再次写入时，直接刷新内容。
+                const productPath = toolPathById.get(d.id) || resultFp;
+                if (ok && productPath && isAutoPreviewable(productPath)) {
+                  if (currentDocPath === productPath) loadDocContent(productPath);
+                  else if (!currentDocPath) openFileTab(productPath);
+                }
               }
               break;
             case 'task.waiting':
@@ -2331,13 +3084,17 @@ async function runChatTask(message, attachmentIds) {
                 waitingShown = true;
               }
               setTaskStatus(t('waitingState'), 'waiting');
+              updateLiveStatus({ label: lang === 'zh' ? '正在等待模型服务恢复…' : 'Waiting for model service…' });
               break;
             case 'model.recovered':
               addSystemMessage(t('taskRecovered'));
               setTaskStatus(t('running'), 'running');
+              updateLiveStatus({ label: lang === 'zh' ? '模型已恢复，继续执行…' : 'Model recovered, resuming…' });
               break;
             case 'done':
               closeToolGroup();
+              stopLiveStatus();
+              refreshStatusPanel();
               const st = d.state || 'COMPLETED';
               setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）
@@ -2349,6 +3106,9 @@ async function runChatTask(message, attachmentIds) {
                     ? t('thinkingNoContent')
                     : t('thinkingStopped') + ' (' + st + ')')}</span>`;
                 }
+              } else if (assistantDiv && content) {
+                // 正文完成后再扫描文件路径：链接化并登记左栏；右侧预览为空时自动展示作品。
+                void enhanceFileLinksIn(assistantDiv.querySelector('.content'), { autoOpenPreview: true });
               }
               if (d.usage?.total_tokens) {
                 connStatusMain.textContent = `${t('completed')} (${d.usage.total_tokens} tok)`;
@@ -2356,27 +3116,33 @@ async function runChatTask(message, attachmentIds) {
               }
               break;
             case 'error':
+              stopLiveStatus();
               setTaskStatus('Error: ' + d.message, 'error');
               addMessage('tool', `&#9888; ${esc(d.message)}`);
               break;
           }
-        } catch {}
+        } catch (e) {
+          console.error('SSE event render error:', e);
+        }
       }
     }
   } catch (e) {
-    if (e.name !== 'AbortError') {
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
       setTaskStatus('Error: ' + e.message, 'error');
       addMessage('tool', `&#9888; ${esc(e.message)}`);
     }
   }
 
+  if (viewAtStart === sessionViewEpoch) {
+    stopLiveStatus();
+    chatInput.focus();
+  }
   isRunning = false;
   btnStop.disabled = true;
   updateSendState();
   currentAbort = null;
   updateModelStatus();
   refreshStatusPanel(); // 任务结束后刷新状态面板
-  chatInput.focus();
 }
 
 /**
@@ -2480,7 +3246,83 @@ async function resumeTask() {
 }
 
 // Messages
+/**
+ * 旧历史中保存的英文双 Agent 联合报告在中文界面下的显示翻译。
+ * 新任务由后端按请求语言直接生成中文报告；这里兼容此前已保存到磁盘的旧会话，
+ * 不改写磁盘记录、不影响英文界面。
+ */
+function localizeDualReportText(text) {
+  if (lang !== 'zh' || typeof text !== 'string') return text;
+  if (!/P[1-4] \((?:Developer|Reviewer)|=== Final Verdict ===|\[HARNESS FACT SUMMARY/.test(text)) return text;
+  let s = text;
+  s = s.replace(/^P1 \(Developer first delivery\):/gm, 'P1（开发者首次交付）：');
+  s = s.replace(/^P2 \(Reviewer remediation after user authorization — builder verification, NOT independent review\):/gm, 'P2（用户授权后审核者整改 — 构建者自检，非独立审核）：');
+  s = s.replace(/^P2 \(Developer correction after review\):/gm, 'P2（审核后开发者修正）：');
+  s = s.replace(/^P3 \(Reviewer original audit\):/gm, 'P3（审核者原始审核）：');
+  s = s.replace(/^P4 \(Reviewer recheck after correction\):/gm, 'P4（修正后审核者复审）：');
+  s = s.replace(/^=== Final Verdict ===$/gm, '=== 最终裁决 ===');
+  s = s.replace(/\(skipped — review passed\)/g, '（已跳过 — 审核通过）');
+  s = s.replace(/\(skipped — the review produced no usable verdict, so no correction round was started\)/g, '（已跳过 — 审核未产生可用裁决，未启动修正轮）');
+  s = s.replace(/\(skipped — the dispute is pending arbitration\)/g, '（已跳过 — 争议等待仲裁）');
+  s = s.replace(/\(skipped — findings were not handed to a correction round\)/g, '（已跳过 — 审核发现未进入修正轮）');
+  s = s.replace(/\(skipped — reason unknown\)/g, '（已跳过 — 原因未知）');
+  s = s.replace(/^\(no report\)$/gm, '（无报告）');
+  s = s.replace(/^\[observed\] workspace files changed after the review round \((\d+)→(\d+) files\) — whether the change actually fixes the findings still requires independent verification\.$/gm,
+    '[观察到] 审核轮后工作区文件发生变化（$1→$2 个文件）— 变化是否确实修复问题仍需独立验证。');
+  s = s.replace(/^\[first round only\] code changed during the first delivery, but no change was observed after the review round\. Reviewer findings raised against the corrected state are NOT confirmed as addressed\.$/gm,
+    '[仅首轮] 首次交付期间代码有变化，但审核轮后未观察到变化；针对修正后状态提出的审核问题不能视为已解决。');
+  s = s.replace(/^\[no change observed\] no source change was detected during this run\. If the reviewer raised actionable findings, they are NOT confirmed as fixed; if the developer disputes them, the dispute is pending arbitration\.$/gm,
+    '[未观察到变化] 本次运行未检测到源码变化。若审核者提出可操作问题，不能视为已修复；若开发者提出异议，争议等待仲裁。');
+  s = s.replace(/^\[no reviewer report\] no audit text was produced, so no correction could be assessed\.$/gm,
+    '[无审核报告] 未产生审核文本，无法评估修正。');
+  s = s.replace(/^\[unknown\] workspace fingerprint unavailable; correction cannot be assessed\.$/gm,
+    '[未知] 工作区指纹不可用，无法评估修正。');
+  s = s.replace(/^\[remediation note\] The Reviewer was user-authorized to directly fix its own findings\. This report is a builder verification \(the same model made and checked its own changes\)\. It does NOT constitute an independent review of the corrected artifact\.$/gm,
+    '[整改说明] 审核者经用户授权直接修复其发现的问题。本报告属于构建者自检（同一模型修改并自检），不构成对修正产物的独立审核。');
+  s = s.replace(/^\[HARNESS FACT SUMMARY — ([^;]+); NOT a Developer formal report\]$/gm, (_, label) => {
+    const map = { 'Developer first delivery': '开发者首次交付', 'Developer correction': '开发者修正', 'Reviewer remediation': '审核者整改', 'Developer': '开发者', 'Reviewer': '审核者' };
+    return `[系统事实摘要 — ${map[label] || label}；非开发者正式报告]`;
+  });
+  s = s.replace(/^task\.state = (\w+)$/gm, (_, st) => {
+    const map = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+    return `任务状态 = ${map[st] || st}（${st}）`;
+  });
+  s = s.replace(/^steps executed = (.+)$/gm, '已执行步骤 = $1');
+  s = s.replace(/^write\/edit tool calls observed = (.+)$/gm, '观察到的写入/编辑工具调用 = $1');
+  s = s.replace(/^tool calls = (\d+), failures = (\d+)$/gm, '工具调用 = $1，失败 = $2');
+  s = s.replace(/^workspace files before review = (.+), after = (.+)$/gm, '审核前工作区文件数 = $1，审核后 = $2');
+  s = s.replace(/^source change observed after review = yes$/gm, '审核后观察到源码变化 = 是');
+  s = s.replace(/^source change observed after review = no$/gm, '审核后观察到源码变化 = 否');
+  s = s.replace(/^source change observed after review = unknown$/gm, '审核后观察到源码变化 = 未知');
+  s = s.replace(/^No formal written report was produced by the model; implementation rationale and design decisions were NOT supplied\.$/gm,
+    '模型未输出正式书面报告；实现理由与设计决策未提供。');
+  s = s.replace(/^Do NOT treat this summary as confirmation that any finding was fixed; verification requires independent tests\.$/gm,
+    '不要把本摘要当作任何问题已修复的确认；验证仍需独立测试。');
+  s = s.replace(/^PASS — structured verdict: no findings on review\. Code delivered as-is\.$/gm,
+    'PASS — 结构化裁决：审核未发现问题。代码按原样交付。');
+  s = s.replace(/^PASS — structured verdict: no findings on review\. Developer execution state was (\w+) \(see P1\); this delivery verdict rests on the Reviewer's independent evidence, not on the Developer's execution status\.$/gm,
+    (_, st) => {
+      const map = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+      return `PASS — 结构化裁决：审核未发现问题。开发者执行状态为 ${map[st] || st}（见 P1）；本次交付裁决依据审核者的独立证据，而非开发者的执行状态。`;
+    });
+  s = s.replace(/^INCONCLUSIVE — reviewer produced no valid structured verdict after format completion\. Not auto-passed; submitted for human decision\.$/gm,
+    'INCONCLUSIVE — 审核者补全格式后仍未给出有效结构化裁决，不自动通过，交由人工判断。');
+  s = s.replace(/^DISPUTE — findings remain \(or recheck verdict invalid\) after one correction round\. Both reports preserved for human review\.$/gm,
+    'DISPUTE — 一轮修正后仍存在审核发现（或复审裁决无效），两份报告均保留供人工复核。');
+  s = s.replace(/^FINDINGS — review findings were handed to Developer for one correction round\. Whether each finding is resolved requires independent verification; see correction report above\.$/gm,
+    'FINDINGS — 审核发现的问题已交给开发者进行一轮修正。每项问题是否解决仍需独立验证，见上方修正报告。');
+  s = s.replace(/^\[audit facts\] review rounds: 1( \+ 1 recheck \(explicitly enabled\)| \(recheck disabled by default — no second review performed\)) \| correction rounds: (\d+) \| correction executor: (developer|reviewer|n\/a) \| developer execution state: (\w+) \| source change observed after review: (yes|no|unknown)$/gm,
+    (_, recheck, rounds, executor, state, change) => {
+      const sm = { COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', RUNNING: '执行中', WAITING: '等待中' };
+      const em = { developer: '开发者', reviewer: '审核者', 'n/a': '不适用' };
+      const cm = { yes: '是', no: '否', unknown: '未知' };
+      return `[审核事实] 审核轮次：1${recheck ? ' + 1 次复审（显式启用）' : '（默认未启用复审，未执行第二轮审核）'} | 修正轮次：${rounds} | 修正执行者：${em[executor] || executor} | 开发者执行状态：${sm[state] || state} | 审核后观察到源码变化：${cm[change] || change}`;
+    });
+  return s;
+}
+
 function addMessage(role, text, intent, toolInfo) {
+  if (role === 'assistant' && lang === 'zh' && typeof text === 'string') text = localizeDualReportText(text);
   const div = document.createElement('div');
   div.className = `msg ${role}`;
   const roleSpan = document.createElement('div');
@@ -2523,7 +3365,11 @@ function addMessage(role, text, intent, toolInfo) {
   }
 
   chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollChatToBottom();
+  if (role === 'assistant' && typeof text === 'string' && text && !text.startsWith('&#')) {
+    // 历史回放/一次性渲染的助手消息：校验真实存在的文件路径后再链接化（不改写不存在的路径）。
+    void enhanceFileLinksIn(contentSpan);
+  }
   return div;
 }
 
@@ -2587,7 +3433,7 @@ function addSystemMessage(text) {
   div.className = 'msg system';
   div.textContent = text;
   chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
+  scrollChatToBottom();
 }
 
 // Auto-resize textarea
@@ -3141,6 +3987,8 @@ function setupEvents() {
  // Status panel toggle
   const btnPanel = $('#btn-toggle-panel');
   if (btnPanel) btnPanel.onclick = togglePanel;
+  const btnMaxPreview = $('#btn-maximize-preview');
+  if (btnMaxPreview) btnMaxPreview.onclick = () => setPreviewMaximized(!previewMaximized);
  // 窄屏侧栏抽屉（菜单按钮）
   const btnMenu = $('#btn-menu');
   if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
@@ -3167,6 +4015,7 @@ function setupEvents() {
   renderActiveFiles();
   wireActiveFilesHover();
   wireActiveFilesDrop();
+  bindChatScrollFollow();
 
  // Session search
   $('#session-search').oninput = loadSessions;
@@ -3275,7 +4124,9 @@ function setupEvents() {
     b.onclick = () => setScCat(b.dataset.cat);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#settings-overlay').classList.contains('hidden')) closeSettings();
+    if (e.key !== 'Escape') return;
+    if (previewMaximized) { setPreviewMaximized(false); return; }
+    if (!$('#settings-overlay').classList.contains('hidden')) closeSettings();
   });
  // 语言持久化（写入 config.language，下次启动沿用）
   $('#pref-lang').onchange = (e) => {
@@ -3383,6 +4234,45 @@ const adaptiveState = {
 
 function champEl(id) { return document.getElementById(id); }
 
+/** 当前配置中可用的真实模型 id（与最强AI下拉选项同口径，避免把失效历史值当成当前可用模型）。 */
+function configuredModelIds() {
+  return modelsCache.map((m) => m.modelId || m.model || m.name).filter(Boolean);
+}
+
+/** 当前活动模型的真实 id（activeModel 是配置条目名，真正模型 id 在 modelId/model）。 */
+function activeConfiguredModelId() {
+  const entryName = modelIndicatorText?.dataset.activeModel || '';
+  const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
+  return entry.modelId || entry.model || entry.name || '';
+}
+
+/**
+ * 解析最强AI角色（dev/rev）的当前模型：
+ * - 已保存的选择必须在当前配置模型中，否则视为失效历史值；
+ * - 失效时回退当前活动模型；
+ * - 未配置任何模型时返回空串，界面显示“未配置模型”，不把历史竞赛模型名显示为可用模型。
+ */
+function resolveChampionModelId(side) {
+  const ids = new Set(configuredModelIds());
+  const stored = side === 'dev' ? champion.devModel : champion.revModel;
+  if (stored && ids.has(stored)) return stored;
+  const active = activeConfiguredModelId();
+  if (active && ids.has(active)) return active;
+  return '';
+}
+
+/** 最强AI模型标签：无可用配置时明确显示“未配置模型”，历史记录仅在提示中说明。 */
+function championModelView(side) {
+  const id = resolveChampionModelId(side);
+  if (id) return { text: id, title: id };
+  const historical = side === 'dev' ? champion.dev?.model : champion.rev?.model;
+  const text = t('noModel');
+  const title = historical
+    ? (lang === 'zh' ? `历史竞赛模型：${historical}（当前未配置）` : `Previous contest model: ${historical} (not configured)`)
+    : text;
+  return { text, title };
+}
+
 function renderChampionBar() {
   const bar = champEl('champion-bar');
   if (!bar) return;
@@ -3393,9 +4283,10 @@ function renderChampionBar() {
   if (rs) rs.textContent = '★ ' + champion.rev.stars;
   const dm = champEl('champ-dev-model');
   const rm = champEl('champ-rev-model');
-  // 前端配置的真实模型 id 优先（后端记录的是创建时的模型身份，可能为旧值）
-  if (dm) dm.textContent = champion.devModel || champion.dev.model || '—';
-  if (rm) rm.textContent = champion.revModel || champion.rev.model || '—';
+  const devView = championModelView('dev');
+  const revView = championModelView('rev');
+  if (dm) { dm.textContent = devView.text; dm.title = devView.title; }
+  if (rm) { rm.textContent = revView.text; rm.title = revView.title; }
   const btn = champEl('btn-champion');
   if (btn) btn.classList.toggle('on', champion.enabled);
 }
@@ -3423,16 +4314,16 @@ async function loadChampionState() {
 }
 
 async function ensureCompetition() {
-  // 取真实模型 id：activeModel 是配置条目名（如 "ollama"），真正的模型 id 在条目 .model 里
-  const entryName = modelIndicatorText?.dataset.activeModel || '';
-  const entry = modelsCache.find((m) => m.name === entryName) || modelsCache[0] || {};
-  const activeModelId = entry.modelId || entry.model || entry.name || '';
+  // 取真实模型 id：仅使用当前配置中有效的模型；无配置时不伪造模型名。
+  const devModel = resolveChampionModelId('dev');
+  const revModel = resolveChampionModelId('rev');
+  const arbModel = configuredModelIds().includes(champion.arbModel) ? champion.arbModel : '';
   const body = {
     competitionId: champion.competitionId || undefined,
     initialStars: champion.initialStars || 1000,
-    devModel: champion.devModel || activeModelId,
-    revModel: champion.revModel || activeModelId,
-    arbModel: champion.arbModel || '',
+    devModel: devModel || undefined,
+    revModel: revModel || undefined,
+    arbModel,
     conversationId: currentSessionId || '',
   };
   const r = await fetch('/api/champion/create', {
@@ -3623,10 +4514,13 @@ async function submitChampVerdict(kind, opts) {
  * 与 runChampionTask 共用同一 /api/dual-agent 核心，只是不带 champion/账本参数。
  */
 async function runAdaptiveTask(message) {
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
   setTaskStatus(t('running'), 'running');
+  startDualLive(message);
+  startLiveStatus(lang === 'zh' ? '自适应执行 · 正在连接模型…' : 'Adaptive run · connecting to model…');
   currentAbort = new AbortController();
   renderAdaptiveDecision(null); // 清空上次决策徽标
   try {
@@ -3638,13 +4532,16 @@ async function runAdaptiveTask(message) {
       body: JSON.stringify({
         goal: message || '',
         adaptive: true,
+        language: lang,
         sessionId: currentSessionId || undefined,
       }),
       signal: currentAbort.signal,
     });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
     let buf = '', content = '', assistantDiv = null;
+    const toolPaths = new Map();
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -3660,6 +4557,9 @@ async function runAdaptiveTask(message) {
         const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
         let d = null;
         try { d = JSON.parse(dataStr); } catch { continue; }
+        if (viewAtStart !== sessionViewEpoch) continue;
+        applyDualLiveEvent(ev, d);
+        observeDualToolEvent(ev, d, toolPaths);
         if (ev === 'started') {
           renderAdaptiveDecision(d); // 显示本次自适应决策（单/双、模型、原因）
         } else if (ev === 'model.delta' || ev === 'delta') {
@@ -3669,41 +4569,68 @@ async function runAdaptiveTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) c.textContent = content;
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'error') {
           setTaskStatus('自适应执行错误：' + (d.message || ''), '');
         }
       }
     }
-    if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）'); }
+    if (viewAtStart === sessionViewEpoch && !assistantDiv) {
+      showEmptyState(false);
+      assistantDiv = addMessage('assistant', content || '（自适应执行完成，无文本输出）');
+    }
+    if (viewAtStart === sessionViewEpoch && assistantDiv && content) {
+      void enhanceFileLinksIn(assistantDiv.querySelector('.content'), { autoOpenPreview: true });
+    }
   } catch (e) {
-    setTaskStatus('自适应执行失败：' + (e.message || e), '');
-    setTimeout(() => setTaskStatus('', ''), 3200);
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
+      setTaskStatus('自适应执行失败：' + (e.message || e), '');
+      setTimeout(() => setTaskStatus('', ''), 3200);
+    }
+  } finally {
+    if (viewAtStart === sessionViewEpoch) {
+      stopLiveStatus();
+      chatInput.focus();
+    }
+    stopDualLive(viewAtStart);
+    isRunning = false;
+    updateSendState();
+    btnStop.disabled = true;
+    currentAbort = null;
   }
 }
 
 /* ── 最强AI 任务执行（走 /api/dual-agent） ── */
 async function runChampionTask(message) {
+  const viewAtStart = sessionViewEpoch;
   btnStop.disabled = false;
   isRunning = true;
   updateSendState();
   setTaskStatus(t('champRunning') || '最强AI 协作中：开发者 → 审核者 → 开发者', 'running');
+  // 发送后立刻给出可见反馈与底部实时统计，避免长推理期间界面看起来卡死。
+  startDualLive(message);
+  startLiveStatus(lang === 'zh' ? '最强AI · 正在准备竞赛…' : 'AI Champion · preparing…');
   currentAbort = new AbortController();
 
-  if (!champion.competitionId) await ensureCompetition();
-
   try {
+    if (!champion.competitionId) await ensureCompetition();
     const r = await fetch('/api/dual-agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         goal: message || '',
-        devModel: champion.devModel || undefined,
-        revModel: champion.revModel || undefined,
+        devModel: resolveChampionModelId('dev') || undefined,
+        revModel: resolveChampionModelId('rev') || undefined,
         champion: true,
         competitionId: champion.competitionId,
         initialStars: champion.initialStars,
         conversationId: currentSessionId || '',
+        language: lang,
         // 【NRF-WO-065 P04】显式带会话 id：任务文本写入该会话事件流，刷新后可恢复
         sessionId: currentSessionId || undefined,
         // 【NRF-WO-064 P02】授权 Reviewer 直接整改（角色转换）
@@ -3711,6 +4638,7 @@ async function runChampionTask(message) {
       }),
       signal: currentAbort.signal,
     });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
 
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
@@ -3718,6 +4646,7 @@ async function runChampionTask(message) {
     let assistantDiv = null;
     let content = '';
     let finalPayload = null;
+    const toolPaths = new Map();
 
     while (true) {
       const { done, value } = await reader.read();
@@ -3734,8 +4663,19 @@ async function runChampionTask(message) {
         const ev = evLine && evLine.startsWith('event:') ? evLine.slice(6).trim() : 'delta';
         let d = null;
         try { d = JSON.parse(dataStr); } catch { continue; }
-
-        if (ev === 'champion') {
+        // 已切到其它会话：继续读完流让服务端任务收尾，但不写新会话界面。
+        if (viewAtStart !== sessionViewEpoch) continue;
+        applyDualLiveEvent(ev, d);
+        observeDualToolEvent(ev, d, toolPaths);
+        if (ev === 'started') {
+          const model = d.devModel ? ` ${d.devModel}` : '';
+          updateLiveStatus({
+            label: lang === 'zh'
+              ? `最强AI · 开发者${model} 正在开始…`
+              : `AI Champion · Developer${model} starting…`,
+          });
+          keepLiveStatusVisible();
+        } else if (ev === 'champion') {
           champion.initialStars = d.initialStars;
           champion.dev.stars = d.dev;
           champion.rev.stars = d.rev;
@@ -3746,6 +4686,11 @@ async function runChampionTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) { c.textContent = content; c.scrollTop = c.scrollHeight; }
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'delta') {
           if (d.text) {
@@ -3753,6 +4698,11 @@ async function runChampionTask(message) {
             if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
             const c = assistantDiv.querySelector('.content');
             if (c) c.textContent = content;
+            updateLiveStatus({
+              label: dualProgressText(d, lang === 'zh' ? '正在生成内容…' : 'Writing response…'),
+              chars: content.length,
+            });
+            keepLiveStatusVisible();
           }
         } else if (ev === 'final') {
           finalPayload = d;
@@ -3776,10 +4726,11 @@ async function runChampionTask(message) {
     if (finalPayload) {
       const wrap = document.createElement('div');
       wrap.className = 'dual-report';
-      const parts = String(finalPayload.finalReport || '').split(/\n\n(?=P[123] \()/);
+      const reportText = localizeDualReportText(String(finalPayload.finalReport || ''));
+      const parts = reportText.split(/\n\n(?=P[1-4]\s*[（(]|=== (?:最终裁决|Final Verdict) ===)/);
       for (const part of parts) {
         if (!part.trim()) continue;
-        const m = part.match(/^(P[123] \([^)]*\)):\n?([\s\S]*)$/);
+        const m = part.match(/^(P[1-4]\s*(?:\([^)]*\)|（[^）]*）))[:：]\n?([\s\S]*)$/);
         const block = document.createElement('div');
         block.className = 'dual-part';
         if (m) {
@@ -3806,8 +4757,10 @@ async function runChampionTask(message) {
           const total = Number(x?.total ?? 0);
           const req = Number(x?.requests ?? 0);
           const st = x?.status || (x?.source === 'measured' ? 'measured' : 'unavailable');
-          const mark = st === 'measured' ? '' : ' (' + (stMap[st] || st) + ')';
-          return label + ': ' + total + ' tok / ' + req + ' req' + mark;
+          const markZh = st === 'measured' ? '' : `（${stMap[st] || st}）`;
+          const markEn = st === 'measured' ? '' : ` (${stMap[st] || st})`;
+          if (lang === 'zh') return `${label}：${total} Token / ${req} 次请求${markZh}`;
+          return label + ': ' + total + ' tok / ' + req + ' req' + markEn;
         };
         tok.textContent = [fmt(t('champ.tokDev'), usage.developer), fmt(t('champ.tokRev'), usage.reviewer), fmt(t('champ.tokTotal'), usage.total)].join('  ·  ');
         wrap.appendChild(tok);
@@ -3815,14 +4768,23 @@ async function runChampionTask(message) {
       if (!assistantDiv) { showEmptyState(false); assistantDiv = addMessage('assistant', ''); }
       assistantDiv.querySelector('.content').innerHTML = '';
       assistantDiv.querySelector('.content').appendChild(wrap);
+      void enhanceFileLinksIn(wrap, { autoOpenPreview: true });
       await loadChampionState();
     }
   } catch (e) {
-    if (e.name !== 'AbortError') setTaskStatus(t('champ.failPrefix') + e.message, '');
+    if (e.name !== 'AbortError' && viewAtStart === sessionViewEpoch) {
+      setTaskStatus(t('champ.failPrefix') + e.message, '');
+    }
   } finally {
+    if (viewAtStart === sessionViewEpoch) {
+      stopLiveStatus();
+      chatInput.focus();
+    }
+    stopDualLive(viewAtStart);
     isRunning = false;
     updateSendState();
     btnStop.disabled = true;
+    currentAbort = null;
     setTaskStatus('', '');
   }
 }
@@ -3843,13 +4805,31 @@ function renderChampModels() {
     const id = m.modelId || m.model || m.name;
     return `<option value="${esc(id)}">${esc(id)}</option>`;
   }).join('');
-  if (!opts) return;
-  ds.innerHTML = opts;
-  rs.innerHTML = opts;
-  if (ab) ab.innerHTML = opts;
-  if (champion.devModel) ds.value = champion.devModel;
-  if (champion.revModel) rs.value = champion.revModel;
-  if (ab && champion.arbModel) ab.value = champion.arbModel;
+  if (!opts) {
+    // 无已配置模型：显式清空旧选项并禁用，避免残留历史模型看起来仍可选择/执行。
+    const placeholder = `<option value="">${esc(t('noModel'))}</option>`;
+    ds.innerHTML = placeholder;
+    rs.innerHTML = placeholder;
+    if (ab) ab.innerHTML = placeholder;
+    ds.disabled = true;
+    rs.disabled = true;
+    if (ab) ab.disabled = true;
+  } else {
+    ds.disabled = false;
+    rs.disabled = false;
+    if (ab) ab.disabled = false;
+    ds.innerHTML = opts;
+    rs.innerHTML = opts;
+    if (ab) ab.innerHTML = opts;
+    const devId = resolveChampionModelId('dev');
+    const revId = resolveChampionModelId('rev');
+    if (devId) ds.value = devId;
+    if (revId) rs.value = revId;
+    if (ab) {
+      if (!configuredModelIds().includes(champion.arbModel)) champion.arbModel = '';
+      if (champion.arbModel) ab.value = champion.arbModel;
+    }
+  }
   if (!ds.dataset.bound) {
     ds.dataset.bound = '1';
     ds.addEventListener('change', () => {
@@ -3952,7 +4932,7 @@ async function requestArbitration() {
   const payload = {
     competitionId: champion.competitionId,
     // 【NRF-WO-076 P01】裁决模型 = 用户选定的仲裁模型（独立于参赛者）；
-    // 未设定时回退 Developer 模型（后端会标记 independent=false）。
+    // 未设定时回退当前有效的 Developer 模型（后端会标记 independent=false）。
     model: champion.arbModel || champion.devModel || undefined,
     requirement: lastDual.goal || '',
     reviewerClaim: lastDual.revReport || '',
@@ -4023,18 +5003,21 @@ function initChampion() {
       await submitChampVerdict(flip, { corrects: last.verdictId, reason: 'user correction of ' + last.verdictId });
     });
   }
-  // 默认双方模型 = 当前活动模型的真实 id（activeModel 是配置条目名，需取 .model）
-  const entryName0 = modelIndicatorText?.dataset.activeModel || '';
-  const entry0 = modelsCache.find((m) => m.name === entryName0) || modelsCache[0] || {};
-  const actId = entry0.modelId || entry0.model || entry0.name || '';
+  // 默认双方模型 = 当前活动配置模型；旧 localStorage/比赛账本中的模型值仅在当前仍配置时有效。
+  const actId = activeConfiguredModelId();
+  const validIds = new Set(configuredModelIds());
   try {
-    champion.devModel = localStorage.getItem('feather-champ-dev-model') || champion.devModel || actId;
-    champion.revModel = localStorage.getItem('feather-champ-rev-model') || champion.revModel || actId;
-    // 【NRF-WO-076 P01】恢复仲裁模型选择（未设定时为空，仲裁回退 Developer 并标记 non-independent）
-    champion.arbModel = localStorage.getItem('feather-champ-arb-model') || champion.arbModel || '';
+    const storedDev = localStorage.getItem('feather-champ-dev-model');
+    const storedRev = localStorage.getItem('feather-champ-rev-model');
+    const storedArb = localStorage.getItem('feather-champ-arb-model');
+    champion.devModel = storedDev && validIds.has(storedDev) ? storedDev : actId;
+    champion.revModel = storedRev && validIds.has(storedRev) ? storedRev : actId;
+    // 【NRF-WO-076 P01】恢复仲裁模型选择（未设定/失效时为空，仲裁回退 Developer 并标记 non-independent）
+    champion.arbModel = storedArb && validIds.has(storedArb) ? storedArb : '';
   } catch {
-    if (!champion.devModel) champion.devModel = actId;
-    if (!champion.revModel) champion.revModel = actId;
+    champion.devModel = actId;
+    champion.revModel = actId;
+    champion.arbModel = '';
   }
   renderChampModels();
 

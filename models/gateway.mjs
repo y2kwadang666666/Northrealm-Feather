@@ -700,10 +700,13 @@ export async function chatStream({
           if (cur.id && cur.id !== tc.id) cur.idChanged = true;
           cur.id = tc.id;
         }
-        if (tc.function?.name) cur.name = (cur.name ?? '') + tc.function.name;
-        if (typeof tc.function?.arguments === 'string') cur.args += tc.function.arguments;
+        const namePart = tc.function?.name || '';
+        const argsPart = typeof tc.function?.arguments === 'string' ? tc.function.arguments : '';
+        if (namePart) cur.name = (cur.name ?? '') + namePart;
+        if (argsPart) cur.args += argsPart;
         acc.set(idx, cur);
-        onDelta?.({ type: 'tool_delta', index: idx, name: tc.function?.name });
+        // 把真实参数增量交给上层做可见性反馈；不伪造 token 数或完成百分比。
+        onDelta?.({ type: 'tool_delta', index: idx, name: namePart, argsDelta: argsPart });
       }
     }
 
