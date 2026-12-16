@@ -98,6 +98,7 @@ async function codeIntel(args, ctx) {
       if (!args.path || !args.symbol) return { content: '参数错误：goto_definition 需要 path 与 symbol。', error: 'MISSING_ARGS' };
       const r = indexer.gotoDefinition(String(args.path), String(args.symbol));
       const statusLabel = {
+        confirmed: '已确认（import 绑定证据完整）',
         unique_candidate: '唯一候选（非消歧，未核实 import 绑定）',
         multi: '多候选（非消歧）',
         not_found: '未找到',

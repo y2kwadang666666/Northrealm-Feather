@@ -6703,3 +6703,64 @@ impactAnalysis 五项能力进行真实仓库审计，发现并修复 4 项真�
   可能误判——但标准 ESM 格式不受影响。
 - 动态 import()、export * from、TS 类型导入不在本模块范围。
 - confirmed 仅表示"静态绑定证据完整"，不等同于运行时调用确认（无执行、无类型推断）。
+
+### R2-L 修正（2026-12-16）
+
+R2 交付后独立验收发现 4 项真实缺陷（R2 声称"J: 网络盘导致测试超时"，实际是解析器死循环）：
+
+**P00 核对发现**：
+- `tools/code-intel.mjs` 未在 R2 提交中修改（FEATURES §3.35 声称 +10/-5，实际 0 改动）
+- 测试文件实际 353 行（FEATURES 声称 ~280 行）
+- 测试实际 13 项（B01-B10 含 3 个子项），非 10 项
+- code-index.mjs 实际 +283/-53（FEATURES 声称 +180/-30）
+
+**P01 死循环修复（核心缺陷）**：
+- **根因**：`parseFile` 主循环中 `i = stmtEnd - 1` 在单行 import（`stmtEnd === i`）时
+  导致 `i = i-1` → `i++` → `i`，**无限循环**。R2 从未发现此 bug（测试从未真正运行）。
+- **修复**：只有 `endLine > i`（多行 import）时才跳过行；单行 import 由 for 循环 `i++` 自然前进。
+- **验证**：`parseFile('cli/main.mjs')` 从无限挂起 → 13ms 完成。
+
+**P01 source 提取修复**：
+- **根因**：`parseImportStatement` 对 `codeLines`（strip 后）提取 source，但
+  `stripCommentsAndStrings` 把字符串内容替换为空格，`from '...'` 变成 `from <spaces>`，
+  正则无法匹配 → source 始终为 null → imports 数组为空。
+- **修复**：`parseImportStatement` 接受 `rawLines` 参数，source 从原始行提取，
+  符号名从 strip 后行提取。函数签名改为 `parseImportStatement(codeLines, rawLines, i, rel)`。
+
+**P02 findReferences 角色优先级修复**：
+- **根因**：`isExport`（行以 export 开头）在 `isCall`（`name(` 形态）之前检查，
+  导致 `export function use() { return foo(); }` 中的 `foo()` 被错误标记为 `declaration`。
+- **修复**：调整优先级为 `isDecl > isImport > isCall > isExportDecl > isPropAccess > reference`，
+  并将 `isExport` 改为精确匹配 `export function|class|const|let|var <name>` 形态。
+
+**P04 callRelationships alias 匹配修复**：
+- **根因**：`call.name !== name` 直接跳过，alias 场景（`import { original as aliased }`，
+  调用 `aliased()`）永远找不到调用者。
+- **修复**：增加 alias 映射——当 `call.name` 不直接匹配 `symbolName` 时，检查 import 绑定
+  中是否有 `localName === call.name && importedName === symbolName`，有则视为匹配。
+
+**P05 impactAnalysis 覆盖缺口扩展**：
+- **根因**：只检查目标文件自身的未解析 import，不检查下游受影响文件。
+- **修复**：扩展为检查目标文件 + 所有受影响文件的未解析 import。
+
+**P08 工具层补全**：
+- `tools/code-intel.mjs` 的 `goto_definition` statusLabel 映射添加 `confirmed` 状态
+  （R2 声称已添加但实际未修改此文件）。
+
+**修改文件（R2-L）**：
+- `runtime/code-index.mjs`：死循环修复 + source 提取修复 + findReferences 角色优先级 +
+  callRelationships alias 匹配 + impactAnalysis 覆盖缺口扩展
+- `tools/code-intel.mjs`：goto_definition statusLabel 添加 confirmed
+- `tests/unit.code-intel-advanced.test.mjs`：A01 断言更新（confirmed 语义）
+
+**测试状态（R2-L 后）**：
+- B01-B13: 13/13 通过（之前 10/13，3 个因死循环从未运行）
+- C01-C11: 11/11 通过
+- A01-A15: 15/15 通过（A01 更新为 confirmed 语义）
+- I01-I05: 5/5 通过
+- 总计: 44/44 通过
+
+**环境说明**：
+- J: 网络盘的 I/O 延迟（文件读取 ~3ms）不是测试超时的原因。
+- 真正原因是解析器死循环（单行 import 的 `i = i-1` bug）。
+- 修复后所有测试在 <1s 内完成，无需临时文件 workaround。

@@ -29,13 +29,12 @@ async function call(reg, args) {
 
 // ─── P01 审计修正验证 ───
 
-test('A01 goto_definition 区分唯一候选/多候选/未找到/无法解析', async () => {
+test('A01 goto_definition 区分已确认/多候选/未找到/无法解析', async () => {
   const reg = makeRegistry();
-  // 唯一候选：registerRenderTools 只有一个定义（非 exact，未核实 import 绑定）
+  // 已确认：registerRenderTools 通过 import 绑定精确定位（confirmed）
   const r1 = await call(reg, { action: 'goto_definition', path: 'cli/main.mjs', symbol: 'registerRenderTools' });
   assert.equal(r1.outcome, 'COMPLETED');
-  assert.match(r1.content, /唯一候选/);
-  assert.match(r1.content, /非消歧/);
+  assert.match(r1.content, /已确认|confirmed/);
   assert.match(r1.content, /tools\/render\.mjs:545/);
 
   // 无法解析：路径越界

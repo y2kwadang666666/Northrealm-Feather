@@ -48,6 +48,7 @@ function moduleSourceOf(line) {
 /**
  * 找到多行 import 语句的结束行索引（0-based）。
  * 单行 import（含 ; 或完整语句）返回 i；多行 import 返回闭合行索引。
+ * 位置单调前进（j += 1），EOF 终止，无死循环。
  */
 function parseImportEndLine(codeLines, i) {
   if (codeLines[i].includes(';')) return i;
@@ -57,7 +58,7 @@ function parseImportEndLine(codeLines, i) {
   for (let j = i + 1; j < codeLines.length; j += 1) {
     if (codeLines[j].includes(';') || /['"]\s*$/.test(codeLines[j].trim())) return j;
   }
-  return i; // 安全回退
+  return i; // 安全回退（EOF）
 }
 
 /**
@@ -72,18 +73,28 @@ function parseImportEndLine(codeLines, i) {
  *   - importKind:   'named' | 'default' | 'namespace' | 'side-effect'
  *   - line:         语句起始行号（1-based）
  *   - column:       语句起始列号（1-based）
- * 【实现】逐行累积，用分号或语句结束判断终止；对累积文本做结构化正则解析。
+ * 【实现】逐行累积（位置单调前进 j += 1，EOF 终止，无死循环），
+ *   用分号或语句结束判断终止；对累积文本做结构化正则解析。
+ * 【返回】{ bindings: [...], endLine: number }
+ *   - bindings: 绑定记录数组
+ *   - endLine:  语句结束行索引（0-based），供 parseFile 主循环跳过已消费行
+ * 【关键修复 P01】source 从 rawLines（未 strip 的原始行）提取，
+ *   因为 stripCommentsAndStrings 把字符串内容替换为空格，导致
+ *   from '...' 变成 from <spaces>，正则无法匹配。
+ *   符号名从 codeLines（strip 后）提取，因为符号不在字符串内。
  */
-function parseImportStatement(codeLines, i, rel) {
-  // 累积多行直到语句结束
-  let acc = codeLines[i];
+function parseImportStatement(codeLines, rawLines, i, rel) {
+  // 累积多行直到语句结束（用 codeLines 判断终止，用 rawLines 提取 source）
+  let accCode = codeLines[i];
+  let accRaw = rawLines[i];
   let endLine = i;
   // 判断是否多行：本行包含 import 且未闭合（无 ; 且无闭合引号后的内容）
-  if (!acc.includes(';')) {
+  if (!accCode.includes(';')) {
     // 多行 import：继续累积
     for (let j = i + 1; j < codeLines.length; j += 1) {
       endLine = j;
-      acc += '\n' + codeLines[j];
+      accCode += '\n' + codeLines[j];
+      accRaw += '\n' + rawLines[j];
       if (codeLines[j].includes(';') || /['"]\s*$/.test(codeLines[j])) break;
     }
   }
@@ -91,29 +102,29 @@ function parseImportStatement(codeLines, i, rel) {
   const lineNo = i + 1;
   const column = (codeLines[i].match(/^\s*/) || [''])[0].length + 1;
 
-  // 提取模块来源（from '...' 或直接 import '...'）
-  const fromMatch = acc.match(/\bfrom\s+['"]([^'"]+)['"]/);
-  const directMatch = !fromMatch && acc.match(/^\s*import\s+['"]([^'"]+)['"]/);
+  // 提取模块来源（从 rawLines 提取，因为字符串未被 strip）
+  const fromMatch = accRaw.match(/\bfrom\s+['"]([^'"]+)['"]/);
+  const directMatch = !fromMatch && accRaw.match(/^\s*import\s+['"]([^'"]+)['"]/);
   const source = fromMatch ? fromMatch[1] : (directMatch ? directMatch[1] : null);
-  if (!source) return [];
+  if (!source) return { bindings: [], endLine };
 
-  // 判断 import 类型
-  const sideEffect = /^\s*import\s+['"]/.test(codeLines[i]);
+  // 判断 import 类型（从 rawLines 检查 side-effect）
+  const sideEffect = /^\s*import\s+['"]/.test(rawLines[i]);
   if (sideEffect) {
-    return [{ source, importedName: null, localName: null, importKind: 'side-effect', line: lineNo, column, file: rel }];
+    return { bindings: [{ source, importedName: null, localName: null, importKind: 'side-effect', line: lineNo, column, file: rel }], endLine };
   }
 
-  const results = [];
+  const bindings = [];
 
   // 命名空间导入：import * as ns from '...'
-  const nsMatch = acc.match(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from/);
+  const nsMatch = accCode.match(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from/);
   if (nsMatch) {
-    results.push({ source, importedName: null, localName: nsMatch[1], importKind: 'namespace', line: lineNo, column, file: rel });
+    bindings.push({ source, importedName: null, localName: nsMatch[1], importKind: 'namespace', line: lineNo, column, file: rel });
   }
 
   // 花括号内绑定：import { A, B as C, ... } from '...'
   // 也可能同时有 default：import D, { A, B } from '...'
-  const braceMatch = acc.match(/\{([^}]*)\}/);
+  const braceMatch = accCode.match(/\{([^}]*)\}/);
   if (braceMatch) {
     const inner = braceMatch[1];
     // 按逗号分割（注意处理嵌套逗号不存在于 import 列表的情况）
@@ -123,24 +134,24 @@ function parseImportStatement(codeLines, i, rel) {
       // A as B → importedName=A, localName=B
       const asMatch = trimmed.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
       if (asMatch) {
-        results.push({ source, importedName: asMatch[1], localName: asMatch[2], importKind: 'named', line: lineNo, column, file: rel });
+        bindings.push({ source, importedName: asMatch[1], localName: asMatch[2], importKind: 'named', line: lineNo, column, file: rel });
       } else {
         // 纯名字：A → importedName=A, localName=A
         const nameMatch = trimmed.match(/^([A-Za-z_$][\w$]*)$/);
         if (nameMatch) {
-          results.push({ source, importedName: nameMatch[1], localName: nameMatch[1], importKind: 'named', line: lineNo, column, file: rel });
+          bindings.push({ source, importedName: nameMatch[1], localName: nameMatch[1], importKind: 'named', line: lineNo, column, file: rel });
         }
       }
     }
   }
 
   // 默认导入（可能单独或伴随命名导入）：import D from '...' / import D, { A } from '...'
-  const defaultMatch = acc.match(/^import\s+([A-Za-z_$][\w$]*)\s*(?:,|\s+from)/);
+  const defaultMatch = accCode.match(/^import\s+([A-Za-z_$][\w$]*)\s*(?:,|\s+from)/);
   if (defaultMatch) {
-    results.push({ source, importedName: 'default', localName: defaultMatch[1], importKind: 'default', line: lineNo, column, file: rel });
+    bindings.push({ source, importedName: 'default', localName: defaultMatch[1], importKind: 'default', line: lineNo, column, file: rel });
   }
 
-  return results;
+  return { bindings, endLine };
 }
 
 /** 判断某行是否位于块注释内（简单状态机，逐文件线性扫描）
@@ -210,12 +221,15 @@ export function parseFile(abs, rel) {
 
     // import / export-from 关系（多行感知 + 绑定解析）
     if (/^\s*import\b/.test(code)) {
-      // 多行 import 绑定解析（P01）
-      const bindings = parseImportStatement(codeLines, i, rel);
+      // 多行 import 绑定解析（P01: parseImportStatement 返回 { bindings, endLine }）
+      const { bindings, endLine } = parseImportStatement(codeLines, rawLines, i, rel);
       for (const b of bindings) imports.push(b);
       // 多行 import 时跳过已消费的后续行（避免重复处理）
-      const stmtEnd = parseImportEndLine(codeLines, i);
-      i = stmtEnd - 1; // for 循环 i++ 会跳到下一行
+      // 修复 P01 死循环：只有 endLine > i（多行）时才跳过；
+      // 单行 import（endLine === i）不跳过，由 for 循环 i++ 自然前进。
+      if (endLine > i) {
+        i = endLine - 1; // for 循环 i++ 会跳到 endLine
+      }
     } else if (/^\s*export\b.*\bfrom\s/.test(code)) {
       // export ... from '...' 也是模块依赖
       const src = moduleSourceOf(rawLines[i]);
@@ -543,7 +557,9 @@ export function createCodeIndexer(workspace) {
           const declMatch = line.slice(from + found.index).match(new RegExp(`^${escaped}\\b\\s*\\(`));
           const isCall = Boolean(declMatch);
           const isImport = /^\s*import\b/.test(line);
-          const isExport = /^\s*export\b/.test(line) && !isImport;
+          // 精确判定 export 声明：本行 export 了该符号（不是 export 行中恰好出现该符号）
+          const isExportDecl = /^\s*export\b/.test(line) && !isImport
+            && new RegExp(`^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|class|const|let|var)\\s+${escaped}\\b`).test(line);
           const isDecl = parsed.symbols.some((s) => s.name === name && s.line === i + 1 && Math.abs(s.column - col) <= 2);
           // 属性访问检测：前面有 . 且名字后不是 (
           const beforeChar = from + found.index > 0 ? line[from + found.index - 1] : '';
@@ -552,8 +568,8 @@ export function createCodeIndexer(workspace) {
           let role;
           if (isDecl) role = 'declaration';
           else if (isImport) role = 'import_binding';
-          else if (isExport) role = 'declaration';
           else if (isCall) role = 'direct_call';
+          else if (isExportDecl) role = 'declaration';
           else if (isPropAccess) role = 'property_access';
           else role = 'reference';
           refs.push({ file: rel, line: i + 1, column: col, role });
@@ -738,19 +754,48 @@ export function createCodeIndexer(workspace) {
       return { symbol: name, callers: [], callees: [], accuracy: 'static', unresolved: [], note: 'symbol not found in index' };
     }
 
-    // 2. 找调用者：调用点名匹配 + 绑定验证（P02 纠偏）
+    // 2. 找调用者：调用点名匹配 + 绑定验证（P02 纠偏 + P01 alias 支持）
     const callers = [];
     for (const [rel, { parsed }] of cache) {
       for (const call of (parsed.calls || [])) {
-        if (call.name !== name) continue;
+        // P01 修复：支持 alias 匹配——call.name 可能是 localName（alias），
+        // 需要通过 import 绑定映射回 importedName（原始符号名）。
+        let matchName = call.name;
+        let aliasBinding = null;
+        if (call.name !== name) {
+          // 检查是否有 import 绑定将 call.name 映射到 name
+          for (const imp of (parsed.imports || [])) {
+            if (imp.localName === call.name && imp.importedName === name) {
+              matchName = name;
+              aliasBinding = imp;
+              break;
+            }
+          }
+          if (matchName !== name) continue; // 无匹配且无 alias → 跳过
+        }
         // P02: 验证绑定——调用名必须对应一个已知的绑定/声明
         let confirmed = false;
         let bindingEvidence = null;
         // (a) 本文件声明了同名符号 → 确认（本地调用）
         const localDecl = parsed.symbols.some((s) => s.name === name && s.line !== call.line);
         if (localDecl) { confirmed = true; bindingEvidence = 'local_declaration'; }
-        // (b) 本文件有 import 绑定，localName === name 且 importedName === name（无 alias）
-        //     或 localName === name 且 importedName 是目标文件的导出
+        // (b) P01: alias 绑定已找到，验证目标文件导出了 importedName
+        else if (aliasBinding) {
+          const target = resolveImportFile(rel, aliasBinding.source);
+          if (target) {
+            const targetParsed = cache.get(target)?.parsed;
+            if (targetParsed) {
+              const targetExports = targetParsed.symbols.some(
+                (s) => s.name === name && s.exported,
+              );
+              if (targetExports) {
+                confirmed = true;
+                bindingEvidence = `alias_binding: { ${aliasBinding.importedName} as ${aliasBinding.localName} } from '${aliasBinding.source}'`;
+              }
+            }
+          }
+        }
+        // (c) P02: 非 alias import 绑定（localName === name），验证目标文件导出了 importedName
         else {
           for (const imp of (parsed.imports || [])) {
             if (imp.localName !== name) continue;
@@ -758,7 +803,6 @@ export function createCodeIndexer(workspace) {
             if (!target) continue; // 外部包 → 无法确认
             const targetParsed = cache.get(target)?.parsed;
             if (!targetParsed) continue;
-            // 绑定验证：importedName 必须匹配目标符号（或目标文件导出了 importedName）
             const impName = imp.importedName || name;
             const targetExports = targetParsed.symbols.some(
               (s) => s.name === impName && s.exported,
@@ -929,14 +973,24 @@ export function createCodeIndexer(workspace) {
         }
       }
 
-      // 4. P03: 传播覆盖缺口——如果目标文件有未解析 import，其下游分析不完整
+      // 4. P01: 传播覆盖缺口——检查目标文件和受影响文件的未解析 import
       if (graph.unresolvedImports.length > 0) {
-        const targetHasUnresolved = graph.unresolvedImports.some((u) => u.from === file);
-        if (targetHasUnresolved) {
-          const unCount = graph.unresolvedImports.filter((u) => u.from === file).length;
+        // 4a. 目标文件自身有未解析 import
+        const targetUnresolved = graph.unresolvedImports.filter((u) => u.from === file);
+        if (targetUnresolved.length > 0) {
           unresolved.push({
-            reason: `coverage_gap: ${file} 有 ${unCount} 条未解析 import，其完整下游影响面无法确定`,
+            reason: `coverage_gap: ${file} 有 ${targetUnresolved.length} 条未解析 import，其完整下游影响面无法确定`,
           });
+        }
+        // 4b. P01 修复：受影响文件（下游）有未解析 import → 其依赖关系不完整
+        for (const [rel] of affected) {
+          if (rel === file) continue;
+          const affectedUnresolved = graph.unresolvedImports.filter((u) => u.from === rel);
+          if (affectedUnresolved.length > 0) {
+            unresolved.push({
+              reason: `coverage_gap: ${rel} 有 ${affectedUnresolved.length} 条未解析 import，其对 ${file} 的依赖关系可能不完整`,
+            });
+          }
         }
       }
     }
