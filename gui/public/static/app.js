@@ -1076,9 +1076,32 @@ async function selectSession(id) {
     const data = await r.json();
     if (view !== sessionViewEpoch) return false;
     showEmptyState(data.messages.length === 0);
+    // 【NRF-WO-115 P08】历史恢复：把连续 tool 消息重建为默认折叠组，
+    // assistant 联合报告重建为 dual-report 富结构。两者都只是一层展示重建，
+    // 不改落盘数据；用 sessionViewEpoch 守卫，切换会话后旧数据不继续写入 DOM。
+    let pendingTools = [];
+    const flushTools = () => {
+      if (!pendingTools.length) return;
+      if (view === sessionViewEpoch) chatMessages.appendChild(buildRestoredToolGroup(pendingTools));
+      pendingTools = [];
+    };
     for (const m of data.messages) {
-      addMessage(m.role, m.content, m.intent);
+      if (view !== sessionViewEpoch) return false;
+      if (m.role === 'tool') {
+        pendingTools.push(m);
+        continue;
+      }
+      flushTools();
+      const div = addMessage(m.role, m.content, m.intent);
+      // 联合报告富结构重建：用渲染后的文本判断（已含中文翻译），普通回复原样保留。
+      if (m.role === 'assistant' && div) {
+        const contentEl = div.querySelector('.content');
+        if (contentEl && isDualReportText(contentEl.textContent)) {
+          renderRestoredDualReport(contentEl, contentEl.textContent);
+        }
+      }
     }
+    flushTools();
     if (data.lastTask) {
       const s = data.lastTask.state;
       if (s === 'RUNNING') setTaskStatus(t('running'), 'running');
@@ -3472,6 +3495,107 @@ function addMessage(role, text, intent, toolInfo) {
     void enhanceFileLinksIn(contentSpan);
   }
   return div;
+}
+
+/**
+ * 【NRF-WO-115 P08 历史恢复】把一段连续的 tool 消息重建为默认折叠的工具组。
+ * 【做什么】历史会话回放时，把 role=tool 的消息收进与实时路径相同的 .tool-group DOM 结构。
+ * 【为什么】FEATURES 6357 记录：0.9.0 起历史回放不重建实时工具折叠组，工具记录被摊平成裸消息。
+ * 【如何实现】复用实时路径的 .tool-group/.tool-status CSS 契约与计数语义：
+ *   计数只认 toolCallId 去重（同一调用的多条消息不重复计）；成败只认结构化 outcome/errorCode，
+ *   与实时 toolResultFailed 同契约，不从 content 文本猜测。不修改任何落盘数据。
+ * 【与谁关联】selectSession（历史回放入口）、server.mjs /api/sessions/:id 透传的工具字段、
+ *   style.css 的 .tool-group/.tool-status；不触碰 sendMessage 的实时 addToolMsg 路径。
+ */
+function buildRestoredToolGroup(toolMsgs) {
+  const group = document.createElement('div');
+  group.className = 'tool-group';
+  group.innerHTML = `
+    <div class="tool-group-header"><span class="tool-group-icon">⚙</span><span class="tool-group-label"></span></div>
+    <div class="tool-group-body"></div>`;
+  const header = group.querySelector('.tool-group-header');
+  header.addEventListener('click', (e) => {
+    const g = e.currentTarget.closest('.tool-group');
+    if (g) g.classList.toggle('open');
+  });
+  const body = group.querySelector('.tool-group-body');
+  const seen = new Set();
+  let ok = 0, fail = 0;
+  toolMsgs.forEach((m, idx) => {
+    const key = m.toolCallId || ('__row_' + idx);
+    const out = String(m.outcome || '').toUpperCase();
+    const failed = Boolean(m.errorCode) || (out !== '' && out !== 'COMPLETED');
+    const div = document.createElement('div');
+    div.className = 'msg tool tool-grouped';
+    if (m.toolCallId) div.dataset.toolId = m.toolCallId;
+    const contentSpan = document.createElement('div');
+    contentSpan.className = 'content';
+    const text = String(m.content || '');
+    if (text.startsWith('&#')) contentSpan.innerHTML = text;
+    else contentSpan.textContent = text;
+    div.appendChild(contentSpan);
+    const st = document.createElement('span');
+    st.className = 'tool-status' + (failed ? ' failed' : '');
+    st.textContent = failed ? (lang === 'zh' ? '失败' : 'failed') : (lang === 'zh' ? '成功' : 'ok');
+    div.appendChild(st);
+    body.appendChild(div);
+    // 计数按调用去重：同一 toolCallId 只计一次；无 id 的历史消息按行计。
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (failed) fail += 1; else ok += 1;
+  });
+  const total = seen.size;
+  const label = group.querySelector('.tool-group-label');
+  label.innerHTML = lang === 'zh'
+    ? `工具调用 · ${total}次 · 成功${ok} · <span class="fail">失败${fail}</span>`
+    : `Tool calls · ${total} · ok ${ok} · <span class="fail">failed ${fail}</span>`;
+  return group;
+}
+
+/**
+ * 【NRF-WO-115 P08 历史恢复】判断一段 assistant 文本是否为双 Agent 联合报告。
+ * 【为什么】历史里 finalReport 以纯文本落盘，回放时需在保持原文本的前提下重建三段富结构；
+ *   识别必须严格，避免把普通 assistant 回复误判为报告。
+ * 【如何实现】要求同时出现 P1 段标记与（P2/P3/P4 或最终裁决）标记，与实时分块正则一致。
+ */
+function isDualReportText(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  const hasP1 = /(^|\n\n)P1\s*[（(]/.test(text);
+  const hasMore = /(^|\n\n)(P2|P3|P4)\s*[（(]/.test(text) || /(最终裁决|Final Verdict)/.test(text);
+  return hasP1 && hasMore;
+}
+
+/**
+ * 【NRF-WO-115 P08 历史恢复】在已渲染的 assistant 消息 content 容器内重建 dual-report 富结构。
+ * 【怎么做】复用实时 runChampionTask 的 P1-P4 分块正则与 .dual-report/.dual-part DOM 契约，
+ *   但作为独立函数只服务历史回放，不改动实时渲染函数（保护已验收路径）。
+ * 【与谁关联】selectSession、localizeDualReportText（中文界面先翻译再分块）、enhanceFileLinksIn。
+ */
+function renderRestoredDualReport(contentEl, text) {
+  const parts = String(text || '').split(/\n\n(?=P[1-4]\s*[（(]|=== (?:最终裁决|Final Verdict) ===)/);
+  const wrap = document.createElement('div');
+  wrap.className = 'dual-report';
+  for (const part of parts) {
+    if (!part.trim()) continue;
+    const m = part.match(/^(P[1-4]\s*(?:\([^)]*\)|（[^）]*）))[:：]\n?([\s\S]*)$/);
+    const block = document.createElement('div');
+    block.className = 'dual-part';
+    if (m) {
+      const ti = document.createElement('span');
+      ti.className = 'dual-part-title';
+      ti.textContent = m[1];
+      block.appendChild(ti);
+      block.appendChild(document.createTextNode(m[2]));
+    } else {
+      block.textContent = part;
+    }
+    wrap.appendChild(block);
+  }
+  contentEl.innerHTML = '';
+  contentEl.appendChild(wrap);
+  // 历史回放不自动打开右侧预览，只做可点击链接化（与实时 autoOpenPreview 区分）。
+  void enhanceFileLinksIn(wrap);
+  return wrap;
 }
 
 /**

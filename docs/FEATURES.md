@@ -7132,3 +7132,50 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - 新增 `tests/unit.scoped-doc-gate.test.mjs` **14/14**：U01-U04（路径提取含 files[]/去重/空）、H01-H03（指纹空/顺序无关/变更失效）、G01（首次写入暂缓+规范随配对结果返回+磁盘不变）、G01b（重新发起后放行+真实写入）、G02（batch_edit 双 scope 发现）、G03（规范修改注入新内容、无旧版）、G04（规范删除后放行、无旧规范拦截）、G05（tool.call/tool.result 配对完整、任务 COMPLETED）、G06（普通项目无规范首次写入直接成功）。
 - 保留 WO-114 既有 **30/30**（unit.scoped-project-docs 13 + unit.project-doc 17）不回归。
 - 全部走真实 `runTask → Registry → fs 工具 → Session` 生产路径（D 级），非纯函数替代。
+
+---
+
+## 61. NRF-WO-115 — 历史会话执行过程恢复（P08 缺口修补）
+
+**性质**：在既有能力上做缺口修补，保护 0.95 已建成的实时状态条、Token 统计、dual-report、工具折叠组、会话隔离等全部结构不变。仅补展示层断点，不改事件存储格式、不改协议字段语义。
+
+### 61.1 功能定义
+切换回历史会话 / 浏览器刷新 / GUI 重启后：
+- 历史里的工具调用恢复为**默认折叠的工具组**，显示调用次数、成功/失败计数（按结构化 outcome 统计，不从文本猜）。
+- 历史里的双 Agent 联合报告恢复为 **P1-P4 分段富结构**（`.dual-report`），中文界面下旧英文报告仍显示翻译。
+- 普通 assistant 回复不被误判为报告；普通消息不伪造工具字段。
+- 切换会话过程中旧会话数据不污染新界面（会话代次守卫）。
+
+### 61.2 缺口根因（基于源码重建，非历史报告）
+- FEATURES 6357 记录"历史会话回放不重建实时工具折叠组（0.9.0 既有行为）"；4419 记录"dual-report 富结构刷新后不重建（属后续增强）"。
+- 数据本身**已落盘**：`core/loop.mjs` 把 tool 消息连同 `tool_call_id/_outcome/_name/_errorCode` 写入事件日志；`server.mjs` 把 finalReport 作为 assistant 消息写入。
+- 两个断点：① `gui/server.mjs` 的 session GET / export 映射只透传 role/content/intent/source，**丢了工具结构化字段**；② 前端 `selectSession()` 对历史消息无差别 `addMessage()`，tool 消息摊平为普通气泡、报告显示纯文本。
+
+### 61.3 涉及模块
+- `gui/server.mjs` — `/api/sessions/:id` 与 `/api/sessions/:id/export` 映射：tool 消息新增 toolCallId/toolName/outcome/errorCode 透传（仅加字段）。
+- `gui/public/static/app.js` — 新增 `buildRestoredToolGroup()` / `isDualReportText()` / `renderRestoredDualReport()`；`selectSession()` 连续 tool 消息攒组、报告文本重建富结构，循环内用 `sessionViewEpoch` 守卫。
+- `tests/integration.wo115-history-restore.test.mjs` — 新增，真实落盘 + 真实 GUI HTTP 回归。
+- 本节文档。
+
+### 61.4 实现原理
+- **API 层**：映射函数用 `m.role === 'tool'` 条件扩展，仅当字段存在才透传；非 tool 消息不携带这些字段。字段语义与落盘一致，不改 events.jsonl 格式，旧会话（无这些字段）回退为普通展示。
+- **工具组重建**：`buildRestoredToolGroup()` 复用实时路径的 `.tool-group/.tool-status` CSS 契约；计数按 `toolCallId` 去重（同一调用多条消息不重复计），成败只认 `outcome !== 'COMPLETED'` 或 `errorCode`，与实时 `toolResultFailed` 同契约；默认折叠，点击头部展开。
+- **报告重建**：`isDualReportText()` 要求同时出现 P1 段与（P2/P3/P4 或最终裁决）标记，避免误判普通回复；`renderRestoredDualReport()` 复用实时的 P1-P4 分块正则与 `.dual-report/.dual-part` DOM 契约，作为**独立函数**只服务历史回放，不改动已验收的实时渲染函数。用渲染后的文本判断（已含中文翻译），历史回放只做链接化、不自动打开右侧预览。
+- **会话隔离**：恢复循环内 `if (view !== sessionViewEpoch) return false;`，工具组 flush 前再次校验，切换会话后旧数据不写入 DOM。
+- **保护既有结构**：未改 `core/loop.mjs`、`storage/session.mjs`、`core/events.mjs`；未改 SSE 协议；未改 package.json/lock。
+
+### 61.5 验收证据
+- 定向 `node --test tests/integration.wo115-history-restore.test.mjs` **4/4 PASS**：
+  - H1 真实 createEventStore 落盘带工具字段消息 → 真实 GUI GET `/api/sessions/:id` 完整透传 toolCallId/toolName/outcome/errorCode，普通消息不伪造工具字段。
+  - H2 `/export` 同样透传工具字段。
+  - H3 源码断言 `selectSession` 接线两个恢复函数且循环内有会话代次守卫。
+  - H4 报告识别不误判普通回复（普通文本 false，真实 P1+P2 报告 true）。
+- **真实浏览器 E2E `.workbuddy/wo115/history-restore-e2e.mjs` 4/4 PASS**（Edge headless + CDP，落盘历史会话 → `?session=` 加载 → DOM 断言 + 截图，证据存 `.workbuddy/wo115/shots/`，私有目录不进发行包）：
+  - V1 工具折叠组真实渲染、默认折叠、摘要"工具调用 · 2次 · 成功1 · 失败1"、2 行明细、1 条失败标红。
+  - V2 点击头部可展开，明细可见（截图 V2-history-expanded.png 人工核对通过）。
+  - V3 联合报告重建为 4 段 P1/P2/P3/最终裁决富结构，中文界面标题正确。
+  - V4 `.dual-report` 数量为 1，无重复/误判。
+- `node --check` 两个改动文件语法通过。
+- 未完成项（如实列出，不混入完成项）：
+  - 分角色 Token 富结构（WO-078）在历史回放中仍以报告文本内的既有行展示，未单独重建 token 徽章（历史 finalReport 文本已含该行）。
+  - WO-115 原文 P00/P04/P05/P06/P09/P10 的其余工程项（报告分层、UNVERIFIED 状态、多会话隔离专项、小模型全量验收 20 场景）经 P00 审计判定 0.95 已有等价实现或未构成本次缺口，本轮按"只补缺口"边界未改；如需逐项出具证据需另立工作令。

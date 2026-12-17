@@ -1232,11 +1232,19 @@ const server = http.createServer(async (req, res) => {
       try {
         const opened = store.open(id);
         if (!opened) { json(res, 404, { error: 'session not found' }); return; }
+        // 【NRF-WO-115 P08】工具结构化字段与 session GET 保持一致透传，
+        // 使导出的会话在重新导入后同样能重建历史工具折叠组。
         const messages = opened.messages.map((m) => ({
           role: m.role || 'assistant',
           content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
           ...(m.intent ? { intent: m.intent } : {}),
           ...(m._source ? { source: m._source } : {}),
+          ...(m.role === 'tool' ? {
+            ...(m.tool_call_id ? { toolCallId: m.tool_call_id } : {}),
+            ...(m._name ? { toolName: m._name } : {}),
+            ...(m._outcome ? { outcome: m._outcome } : {}),
+            ...(m._errorCode ? { errorCode: m._errorCode } : {}),
+          } : {}),
         }));
         json(res, 200, {
           format: 'feather-session', version: 1, id: opened.id,
@@ -1268,14 +1276,22 @@ const server = http.createServer(async (req, res) => {
           json(res, 404, { error: 'session not found' });
           return;
         }
- // 提取消息列表（user/assistant/tool 角色）
+        // 提取消息列表（user/assistant/tool 角色）
  // 附带 intent，让历史消息也能显示"问题/约束/改目标"徽章，
  // 而不是只在当前会话的实时交互里可见。
+ // 【NRF-WO-115 P08】历史工具折叠组恢复：透传落盘已有的工具结构化字段，
+ // 供前端 selectSession 把连续 tool 消息重建为默认折叠组。仅加字段，不改存储格式。
         const msgs = opened.messages.map((m) => ({
           role: m.role || 'assistant',
           content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
           ...(m.intent ? { intent: m.intent } : {}),
           ...(m._source ? { source: m._source } : {}),
+          ...(m.role === 'tool' ? {
+            ...(m.tool_call_id ? { toolCallId: m.tool_call_id } : {}),
+            ...(m._name ? { toolName: m._name } : {}),
+            ...(m._outcome ? { outcome: m._outcome } : {}),
+            ...(m._errorCode ? { errorCode: m._errorCode } : {}),
+          } : {}),
         }));
         json(res, 200, {
           id: opened.id,
