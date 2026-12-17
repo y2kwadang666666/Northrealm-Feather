@@ -7242,3 +7242,35 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
     `backup-before-upgrade-<时间戳>/`；缺参数/空目录/同目录 Fail-Closed 非零退出；配置迁移后做 SHA-256 一致性校验。
   - `docs/RELEASE.md` §3/§7.2 同步政策：发行包不携带配置、首次自动创建、Upgrade.cmd 迁移。
 - **证据**：`tests/unit.release-095-fixes.test.mjs` C01（默认配置创建且不覆盖已有）、U01（真实子进程迁移+备份+Fail-Closed）。
+
+---
+
+## 64. 0.95 会话删除修复：DELETE 路由真正删除磁盘会话（2026-12-17）
+
+**性质**：用户实测反馈「对话条无法删除」的根因修复，属 §29 会话管理既有能力补全，不新增协议面。
+
+### 根因（代码取证）
+- `storage/session.mjs` 的 `createSessionStore()` 没有任何删除方法（原返回仅 create/open/list/addMessage/artifactDirOf/findTask/statusOf）。
+- `gui/server.mjs` 原 `DELETE /api/sessions/:id` 只执行 `sessions.delete(id)`——仅删内存 Map；磁盘
+  `data/sessions/<id>/{meta.json,events.jsonl,attachments}` 与 `data/artifacts/<id>` 原样保留。
+- `GET /api/sessions` 走 `store.list()` 直接读磁盘 → 已删会话立即重新出现在列表；刷新页面也仍在。
+- `app.js deleteSession()` 不检查响应状态、无失败提示；删当前会话后未重置标题与状态条。
+
+### 修复
+- `storage/session.mjs` 新增 `remove(id)`：id 必须为单段安全目录名（非空、不含 `/` `\` `..`、非 `.`/`..`），
+  且解析后必须是 `sessionsDir`/`artifactsRoot` 的直接子目录（Fail-Closed）；仅删除
+  `<sessionsDir>/<id>` 与 `<artifactsRoot>/<id>`，并清 `titleCache`/`statusCache`；返回 `{ok, removed}`。
+- `gui/server.mjs` `DELETE /api/sessions/:id`：非法 id → 400；`runningTasks.has(id)` → 409
+  `{ok:false,error:'task running'}`（不删运行中任务）；`store.remove(id)` 删盘并清内存 Map；
+  会话不存在 → 404；成功 → 200 `{ok:true,removed:id}`。
+- `gui/public/static/app.js`：`deleteSession()` 检查 `r.ok`，失败用 `addSystemMessage` 显示可读原因
+  （运行中/错误码）；删除当前会话时清聊天区、`showEmptyState(true)`、标题复位 `newChat`、
+  `setTaskStatus('','')`、`stopLiveStatus()`、`refreshStatusPanel()`；`cleanEmptySessions()` 只统计真正 200 的删除。
+
+### 测试证据
+- `tests/unit.session-delete.test.mjs`（新增）：S01 真实 store 删除磁盘目录+artifacts、list 不再返回、
+  其它会话保留、非法/越界 id Fail-Closed、二次删除 removed=false；S02 真实 GUI HTTP：POST 建两会话 →
+  DELETE 200 → 磁盘目录消失、GET 列表移除、其它会话保留、详情 404、二次 404、越界 id 400/404 且不误删。2/2 PASS。
+- 真实浏览器（Edge headless + CDP，`.workbuddy/release-095/verify-delete-browser.mjs`）：点击会话条删除按钮
+  并接受确认 → 行消失、磁盘目录删除、刷新后不复活、删当前选中会话清空聊天区/标题/状态、console 异常 0。5/5 PASS。
+- 受影响既有回归（hotfix-session-list / hotfix-exceptions / gui-regression / release-095-fixes）合计 18/18 PASS。

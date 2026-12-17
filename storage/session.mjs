@@ -396,6 +396,42 @@ export function createSessionStore(dataDir) {
   }
 
 
+ /**
+ * 【做什么】删除一个会话的磁盘数据：会话目录（meta/events/attachments）与 artifacts 目录。
+ * 【为什么需要】此前 DELETE /api/sessions/:id 只删 GUI 内存 Map，磁盘目录仍在，
+ *   而 list() 直接读 sessionsDir，被删会话立即重新出现在历史列表里（表现为"对话条无法删除"）。
+ * 【如何实现】
+ * - id 必须是单段安全目录名：非空、不含路径分隔符、不为 . / ..，且解析后的目录必须是
+ *   sessionsDir / artifactsRoot 的直接子目录（Fail-Closed：越界 id 一律拒绝，不删任何东西）。
+ * - 仅删除 <sessionsDir>/<id> 与 <artifactsRoot>/<id>；清 titleCache/statusCache 对应项。
+ * - 返回 { ok, removed }：removed 表示该会话目录确实存在并被删除；不存在视为无会话（不报错、不越界）。
+ * 【与谁关联】被 gui/server.mjs 的 DELETE /api/sessions/:id 调用；与 list/open/statusOf 共用目录约定。
+ * 【不可破坏的约定】
+ * - 绝不删除 sessionsDir / artifactsRoot 本身或其它会话目录；不跟符号链接越界（rmSync 只作用于已校验路径）。
+ * - 不改动其它会话的事件日志，不写入替代格式。
+ * @param {string} id
+ * @returns {{ok:boolean, removed:boolean, reason?:string}}
+ */
+  function remove(id) {
+    if (typeof id !== 'string' || !id || id === '.' || id === '..'
+        || /[\\/]/.test(id) || id.includes('..') || id.includes('\0')) {
+      return { ok: false, removed: false, reason: 'invalid session id' };
+    }
+    const sessionsRoot = path.resolve(sessionsDir);
+    const artifactsRootResolved = path.resolve(artifactsRoot);
+    const dir = path.resolve(sessionsRoot, id);
+    const art = path.resolve(artifactsRootResolved, id);
+    if (path.dirname(dir) !== sessionsRoot || path.dirname(art) !== artifactsRootResolved) {
+      return { ok: false, removed: false, reason: 'invalid session id' };
+    }
+    const existed = fs.existsSync(dir);
+    if (existed) fs.rmSync(dir, { recursive: true, force: true });
+    if (fs.existsSync(art)) fs.rmSync(art, { recursive: true, force: true });
+    titleCache.delete(id);
+    statusCache.delete(id);
+    return { ok: true, removed: existed };
+  }
+
  /** 追加一条消息（写事件 + 内存同步） */
   function addMessage(session, message) {
     session.messages.push(message);
@@ -403,5 +439,5 @@ export function createSessionStore(dataDir) {
     return message;
   }
 
-  return { root, sessionsDir, artifactsRoot, create, open, list, addMessage, artifactDirOf, findTask, statusOf };
+  return { root, sessionsDir, artifactsRoot, create, open, list, remove, addMessage, artifactDirOf, findTask, statusOf };
 }

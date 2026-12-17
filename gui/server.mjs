@@ -1389,10 +1389,39 @@ const server = http.createServer(async (req, res) => {
     }
 
  // API: 删除会话
+ // 【修复】此前只 sessions.delete(id) 删内存 Map，磁盘 data/sessions/<id> 未删，
+ //   而 GET /api/sessions 走 store.list() 读磁盘 → 会话立即"复活"，表现为删不掉。
+ // 现在：运行中任务 409 拒绝；store.remove() 删磁盘会话目录与 artifacts（Fail-Closed 校验 id）；
+ //   不存在的会话返回 404；成功后才清内存 Map 并返回 200。
     if (pathname.startsWith('/api/sessions/') && req.method === 'DELETE') {
-      const id = pathname.split('/').pop();
+      const rawId = pathname.split('/').pop() || '';
+      let id = rawId;
+      try { id = decodeURIComponent(rawId); } catch { /* 非法编码按原文交给校验拒绝 */ }
+      if (!id || id === '.' || id === '..' || /[\\/]/.test(id) || id.includes('..') || id.includes('\0')) {
+        json(res, 400, { ok: false, error: 'invalid session id' });
+        return;
+      }
+      if (runningTasks.has(id)) {
+        json(res, 409, { ok: false, error: 'task running', message: 'session has a running task; cancel it before deleting' });
+        return;
+      }
+      let result;
+      try {
+        result = store.remove(id);
+      } catch (e) {
+        json(res, 500, { ok: false, error: e?.message || 'delete failed' });
+        return;
+      }
+      if (!result?.ok) {
+        json(res, 400, { ok: false, error: result?.reason || 'invalid session id' });
+        return;
+      }
       sessions.delete(id);
-      json(res, 200, { ok: true });
+      if (!result.removed) {
+        json(res, 404, { ok: false, error: 'session not found' });
+        return;
+      }
+      json(res, 200, { ok: true, removed: id });
       return;
     }
 

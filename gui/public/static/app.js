@@ -1126,16 +1126,32 @@ async function selectSession(id) {
 async function deleteSession(id) {
   if (!confirm(t('confirmDeleteSession'))) return;
   try {
-    await fetch('/api/sessions/' + id, { method: 'DELETE' });
+    const r = await fetch('/api/sessions/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!r.ok) {
+      // 【修复】此前忽略响应状态：磁盘未删时列表不变、用户只感觉“点了没反应”。
+      let errCode = 'HTTP ' + r.status;
+      try { const j = await r.json(); if (j?.error) errCode = j.error; } catch (_) { /* ignore */ }
+      const msg = errCode === 'task running'
+        ? (lang === 'zh' ? '该会话有任务正在运行，请先停止任务再删除。' : 'This session has a running task. Cancel it before deleting.')
+        : (lang === 'zh' ? `删除会话失败：${errCode}` : `Failed to delete session: ${errCode}`);
+      addSystemMessage('⚠ ' + msg);
+      return;
+    }
     if (currentSessionId === id) {
       currentSessionId = null;
       sessionViewEpoch += 1;
       chatAutoFollow = true;
+      clearSessionPreviewState();
       chatMessages.innerHTML = '';
       showEmptyState(true);
+      // 与 newSession() 一致：当前会话被删后不残留标题/任务状态/统计。
+      sessionTitle.textContent = t('newChat');
+      setTaskStatus('', '');
+      stopLiveStatus();
+      refreshStatusPanel();
       try { localStorage.removeItem('feather-last-session'); } catch (_) { /* ignore */ }
     }
-    loadSessions();
+    await loadSessions();
   } catch (e) {
     console.error('deleteSession:', e);
   }
@@ -3869,7 +3885,10 @@ async function cleanEmptySessions() {
     if (!confirm(msg)) return;
     let cleaned = 0;
     for (const s of empty) {
-      try { await fetch('/api/sessions/' + s.id, { method: 'DELETE' }); cleaned++; } catch { /* 单个失败不阻塞 */ }
+      try {
+        const dr = await fetch('/api/sessions/' + encodeURIComponent(s.id), { method: 'DELETE' });
+        if (dr.ok) cleaned++;
+      } catch { /* 单个失败不阻塞 */ }
     }
     loadSessions();
     loadSettingsForCat('memory');
