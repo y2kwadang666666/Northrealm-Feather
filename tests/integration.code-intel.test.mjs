@@ -20,7 +20,9 @@ test('I01 五个执行入口源码均接线 code_intel', () => {
   assert.match(cli, /registerCodeIntelTools\(registry\)/, 'CLI bootstrap 应注册');
 
   const gui = readSrc('gui/server.mjs');
-  assert.match(gui, /import \{ registerCodeIntelTools \}/, 'GUI 应导入');
+  // 校验"引入了 code-intel 模块"即可；import 的具体符号集合（如同时引入缓存失效函数）不影响接线判定。
+  // 真正保证接线的是下方两个 registry 块都必须调用 registerCodeIntelTools(registry)。
+  assert.match(gui, /import \{[^}]*registerCodeIntelTools[^}]*\} from '\.\.\/tools\/code-intel\.mjs'/, 'GUI 应导入 code-intel 模块');
   const regBlocks = gui.match(/function create(?:Arena)?Registry\([^)]*\)\s*\{[\s\S]*?\n\}/g) || [];
   assert.equal(regBlocks.length, 2, '应有 createRegistry 与 createArenaRegistry 两块');
   for (const block of regBlocks) assert.match(block, /registerCodeIntelTools\(registry\)/, 'GUI 两块 registry 都要注册');
