@@ -396,6 +396,7 @@ $ feather run "Use my_tool to process report.csv"
 動作例：[examples/extensions/file-info.mjs](examples/extensions/file-info.mjs)。
 
 ## ロードマップ
+- **v0.95.0** — エンジニアリングワークフローリリース。コードインテリジェンスを追加：シンボル検索、定義・参照の照会、ファイル横断依存関係分析、静的コールグラフ影響分析。精密編集を追加：テキストの正確な一致、複数箇所の編集、チェックポイント復元付きの複数ファイル一括編集。タスク単位のファイルスナップショットを追加：変更レビューと単一ファイル／タスク単位の復元（GUI と CLI 両対応）。ワークスペースルートおよびサブディレクトリのプロジェクト AGENTS.md 発見を追加（各規約が適用されるファイル範囲にスコープ）。ブラウザ描画とスクリーンショット撮影を改善し、基本的なマルチモーダルツールフィードバックを追加。会話履歴サイドバーのタイトルが大きすぎた問題を修正（サイドバータイトルは 12.5px に、チャットヘッダータイトルは 15.5px を維持）。会話を再オープンまたはリフレッシュしたとき、ツール呼び出しの折りたたみグループとセグメント化されたコラボレーションレポートを復元し、成功／失敗の件数は構造化ツール結果から算出。1223 件の自動化テストが合格。
 - **v0.9.0** — Major release: dual-Agent collaboration (Developer + Reviewer), AI Champion competition with arbitration, free model role assignment, full GUI internationalization (10 languages), model configuration center, file preview (SVG/HTML/PNG/TXT/JSON with source toggle), adaptive load control, dynamic execution budget, project memory, 1004 automated tests.
 
 - **v0.8.2** — ネイティブドキュメント作成基盤の正式リリース：Word（作成/画像/表/章）、Excel（作成/複数シート/数式/条件付き書式/**真に編集可能なネイティブチャート**——棒/折れ線/円）、PowerPoint（作成/レイアウト/画像/基礎ビジュアルデザイン）、Markdown、HTML、複数ソースのドキュメント統合、既存 Word の修正、ドキュメント読み取りと添付ファイル処理、GUI/CLI/サブタスク統一ツール入口。667/669 自動テスト、実 Microsoft Excel 16 で検証済み（5/5 シーン、修復ダイアログなし）。

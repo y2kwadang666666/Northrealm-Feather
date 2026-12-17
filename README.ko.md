@@ -396,6 +396,7 @@ $ feather run "Use my_tool to process report.csv"
 
 
 ## 로드맵
+- **v0.95.0** — 엔지니어링 워크플로 릴리스. 코드 인텔리전스를 추가: 심볼 검색, 정의 및 참조 조회, 크로스파일 의존성 분석, 정적 호출 그래프 영향 분석. 정밀 편집을 추가: 텍스트 정확 매칭, 다중 발생 편집, 체크포인트 복구 지원 다중 파일 일괄 편집. 작업 단위 파일 스냅샷을 추가: 변경 검토와 단일 파일/작업 단위 되돌리기(GUI 및 CLI 모두). 워크스페이스 루트 및 하위 디렉터리의 프로젝트 AGENTS.md 탐지를 추가(각 규정이 적용되는 파일 범위로 스코프). 브라우저 렌더링과 스크린샷 캡처를 개선하고 기본 멀티모달 도구 피드백을 추가. 대화 기록 사이드바 제목이 과대했던 문제를 수정(사이드바 제목은 12.5px으로, 채팅 헤더 제목은 15.5px 유지). 대화를 다시 열거나 새로고침할 때 도구 호출 접힘 그룹과 세그먼트화 된 협업 보고서를 복원하며, 성공/실패 건수는 구조화 도구 결과에서 산출. 자동화 테스트 1223개 통과.
 - **v0.9.0** — Major release: dual-Agent collaboration (Developer + Reviewer), AI Champion competition with arbitration, free model role assignment, full GUI internationalization (10 languages), model configuration center, file preview (SVG/HTML/PNG/TXT/JSON with source toggle), adaptive load control, dynamic execution budget, project memory, 1004 automated tests.
 
 - **v0.8.2** — 네이티브 문서 작성 기반 정식 릴리스: Word(생성/이미지/표/섹션), Excel(생성/여러 시트/수식/조건부 서식/**진짜 편집 가능한 네이티브 차트**——막대/선/파이), PowerPoint(생성/레이아웃/이미지/기초 시각 디자인), Markdown, HTML, 다중 소스 문서 종합, 기존 Word 문서 수정, 문서 읽기 및 첨부 처리, GUI/CLI/서브태스크 통합 도구 진입점. 667/669 자동 테스트, 실 Microsoft Excel 16 검증 완료(5/5 시나리오, 수리 대화상자 없음).
