@@ -7308,3 +7308,42 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
   R03 旧会话可正常打开并显示历史消息；R04 手动收起后调整窗口仍保持收起；R05 手动展开后保持展开；
   R06 控制台异常 0。6/6 PASS。
 - 受影响回归（sidebar-cache / session-delete / hotfix-session-list / hotfix-exceptions / gui-regression）15/15 PASS。
+
+---
+
+## 66. 0.95 设置中心修改模型 KV（Context Window）不生效修复 + 健康探测携带 API Key（2026-12-18）
+
+**性质**：用户实测「配置模型界面修改模型可用 KV 不生效」的规则级修复；同时修复相邻的带 Key 模型健康探测误判（同属模型配置链路）。
+
+### 根因（代码取证）
+1. **KV 字段未回传给编辑器**：`runtime/model-config.mjs::listConfiguredModels()` 只返回
+   name/baseURL/modelId/isActive/provider/capabilities/reasoningEffort，**不含 contextWindow / maxOutputTokens /
+   temperature / timeoutMs**；`GET /api/config` 的 models 直接由它映射。
+   前端 `loadConfig()` → `modelsCache` 缺字段 → `openModelEdit()` 回填 `m.contextWindow || 32768`
+   → 每次打开编辑框 KV 恒显示 32K；保存后重开仍是 32K；再改其它字段保存还会把 KV 覆盖回 32768。
+2. **健康探测无认证**：`probeService()` 请求 `/v1/models` 不带 Authorization；baseURL 规范化把探测地址
+   统一到 `/v1/models` 后，带 API Key 的兼容端点在健康探测时返回 401 → 被判 CONFIG_ERROR/不可用。
+
+### 修复
+- `runtime/model-config.mjs::listConfiguredModels`：补齐 `contextWindow`（默认 32768）、`maxOutputTokens`（4096）、
+  `temperature`（0）、`timeoutMs`（120000），新格式与旧格式分支同口径，与 `extractActiveModel` 一致。
+- `gui/public/static/app.js::openModelEdit`：KV 下拉增加自定义值容错——已保存值不在预设选项时动态 append
+  option（`自定义 (n)` / `Custom (n)`），避免 select.value 赋空导致保存回吐 32768。
+- `runtime/model-health.mjs`：`probeService(baseURL, modelId, apiKey)` 配置 Key 时发送
+  `Authorization: Bearer <key>`（仅内存，不写日志/快照）；`ModelHealthMonitor`/`getHealthMonitor` 透传并同步 apiKey；
+  `gui/server.mjs::syncModelHealthMonitor` 传 `config.apiKey`。
+
+### 测试证据
+- `tests/unit.model-kv.test.mjs`（新增 4 项）：
+  K01 listConfiguredModels 新/旧格式返回 KV/maxOutput/temperature/timeout 与缺省口径；
+  K02 真实 GUI HTTP：save-model 改 KV=131072、maxOutput=8192 → GET /api/config 回读一致、顶层 contextWindow 同步、
+  未提交 apiKey 时原 Key 保留（hasKey=true、密文落盘）；
+  K03 真实运行：save-model KV=131072 → `/api/chat` 的 `context.built` 事件 `budget.window=131072`；
+  再改 KV=65536 → 新会话 `budget.window=65536`（同进程即时生效）；
+  K04 probeService 配置 Key 时 `/v1/models` 带 `Bearer sk-...`，未配置时不带。4/4 PASS。
+- 真实浏览器（Edge headless + CDP，`.workbuddy/release-095/verify-model-kv.mjs`）6/6 PASS：
+  KV01 自定义已存 200000 正确回填（动态 option「自定义 (200000)」）；
+  KV02 改 262144 保存 → API 回读一致；KV03 重开编辑弹窗回填 262144；
+  KV04 只改 Max Output 保存 → KV 仍 262144；KV05 刷新页面后仍 262144；KV06 异常 0。
+- 受影响回归：`unit.apikey-lifecycle`（L7 修复后通过）/ apikey-import / model-resilience / fault-protocol /
+  hotfix-model-status / release-095-fixes / gui-regression / sidebar-cache / session-delete 等合计 46/46 PASS。

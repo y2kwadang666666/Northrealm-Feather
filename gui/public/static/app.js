@@ -4003,7 +4003,19 @@ function openModelEdit(idx) {
     $('#model-edit-modelid').value = m.modelId || '';
     $('#model-edit-key').value = '';
     $('#model-edit-key').placeholder = m.hasKey ? '(has key — leave blank to keep)' : '(optional)';
-    $('#model-edit-ctx').value = m.contextWindow || 32768;
+    // KV（Context Window）回填：已保存值不在预设选项内时动态补一个 option，
+    // 否则 select.value 赋不进去 → 显示/保存回吐默认 32768，用户改的 KV 被悄悄重置。
+    {
+      const sel = $('#model-edit-ctx');
+      const ctxVal = String(m.contextWindow || 32768);
+      if (![...sel.options].some((o) => o.value === ctxVal)) {
+        const opt = document.createElement('option');
+        opt.value = ctxVal;
+        opt.textContent = `${lang === 'zh' ? '自定义' : 'Custom'} (${ctxVal})`;
+        sel.appendChild(opt);
+      }
+      sel.value = ctxVal;
+    }
     $('#model-edit-out').value = m.maxOutputTokens || 4096;
     const caps = m.capabilities || {};
     $('#model-edit-cap-vision').checked = caps.vision === true;

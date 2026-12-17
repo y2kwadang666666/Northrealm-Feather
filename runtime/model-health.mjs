@@ -51,16 +51,22 @@ const IDLE_CHECK_INTERVAL_MS = 60000;
 /**
  * 探测模型服务可用性（低成本，不发生成请求）。
  * 使用 /v1/models 端点，超时 5s。
+ * 【修复】0.95 的 baseURL 规范化把探测地址统一到 /v1/models 后，带 API Key 的兼容端点
+ *   （OpenAI 等）会对无认证的 /models 返回 401 → 被误判 CONFIG_ERROR/不可用。
+ *   现在携带当前活动模型已解密的 apiKey（仅内存，不写日志）；未配置 Key 时不发 Authorization。
  * @param {string} baseURL 模型服务 Base URL（如 http://127.0.0.1:8080/v1）
  * @param {string} modelId 模型 ID（用于日志，不影响探测）
+ * @param {string} [apiKey] 已解密的 API Key（可选）
  * @returns {Promise<{ok: boolean, status?: number, modelId?: string, latencyMs: number, error?: string}>}
  */
-export async function probeService(baseURL, modelId) {
+export async function probeService(baseURL, modelId, apiKey) {
   const t0 = Date.now();
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const res = await fetch(normalizeModelBaseURL(baseURL) + '/models', {
       signal: AbortSignal.timeout(5000),
-      headers: { 'Content-Type': 'application/json' },
+      headers,
     });
     const latencyMs = Date.now() - t0;
     if (res.status === 200) {
@@ -106,12 +112,14 @@ export class ModelHealthMonitor {
  * @param {object} opts
  * @param {string} opts.baseURL
  * @param {string} opts.modelId
+ * @param {string} [opts.apiKey] 已解密 API Key（仅用于探测请求头，不进入快照/日志）
  * @param {(event: {type: string, data: object}) => void} [opts.onStateChange] 状态变化回调
  * @param {AbortSignal} [opts.signal] 取消信号（停止监测）
  */
-  constructor({ baseURL, modelId, onStateChange, signal } = {}) {
+  constructor({ baseURL, modelId, apiKey, onStateChange, signal } = {}) {
     this.baseURL = baseURL;
     this.modelId = modelId;
+    this.apiKey = apiKey || '';
     this.state = ModelServiceState.CHECKING;
     this.lastChange = Date.now();
     this.backoffMs = BACKOFF_INITIAL_MS;
@@ -185,7 +193,7 @@ export class ModelHealthMonitor {
     if (this._stopped) return;
     const prev = this.state;
     this.state = ModelServiceState.CHECKING;
-    const result = await probeService(this.baseURL, this.modelId);
+    const result = await probeService(this.baseURL, this.modelId, this.apiKey);
     if (this._stopped) return;
     if (result.ok) {
       this.state = ModelServiceState.AVAILABLE;
@@ -260,9 +268,10 @@ const _monitors = new Map();
  * @param {string} baseURL
  * @param {string} modelId
  * @param {(event: {type: string, data: object}) => void} [onStateChange]
+ * @param {string} [apiKey] 已解密 API Key（探测请求认证头）
  * @returns {ModelHealthMonitor}
  */
-export function getHealthMonitor(baseURL, modelId, onStateChange) {
+export function getHealthMonitor(baseURL, modelId, onStateChange, apiKey) {
   const key = baseURL.replace(/\/+$/, '');
   let monitor = _monitors.get(key);
   // 已停止或切换了模型 id 的旧监测器不能复用：删除后重建，否则状态会永远停留在旧值/停止态。
@@ -270,17 +279,21 @@ export function getHealthMonitor(baseURL, modelId, onStateChange) {
     const prevCb = monitor.onStateChange;
     monitor.stop();
     _monitors.delete(key);
-    monitor = new ModelHealthMonitor({ baseURL: key, modelId, onStateChange: onStateChange || prevCb });
+    monitor = new ModelHealthMonitor({ baseURL: key, modelId, apiKey, onStateChange: onStateChange || prevCb });
     _monitors.set(key, monitor);
     return monitor;
   }
   if (!monitor) {
-    monitor = new ModelHealthMonitor({ baseURL: key, modelId, onStateChange });
+    monitor = new ModelHealthMonitor({ baseURL: key, modelId, apiKey, onStateChange });
     _monitors.set(key, monitor);
-  } else if (onStateChange) {
+  } else {
+    // 复用同一 baseURL 的监测器：同步最新 apiKey（保存模型后 Key 变更立即用于下次探测）
+    if (apiKey !== undefined) monitor.apiKey = apiKey || '';
+    if (onStateChange) {
  // 多个调用者共享同一监测器时，追加回调
-    const prev = monitor.onStateChange;
-    if (prev !== onStateChange) monitor.onStateChange = (evt) => { prev?.(evt); onStateChange(evt); };
+      const prev = monitor.onStateChange;
+      if (prev !== onStateChange) monitor.onStateChange = (evt) => { prev?.(evt); onStateChange(evt); };
+    }
   }
   return monitor;
 }

@@ -160,7 +160,16 @@ function extractActiveModel(cfg) {
 export function listConfiguredModels(cfg) {
   if (!Array.isArray(cfg.models) || cfg.models.length === 0) {
     if (cfg.baseURL || cfg.model) {
-      return [{ name: 'default', baseURL: cfg.baseURL || '', modelId: cfg.model || '', isActive: true }];
+      return [{
+        name: 'default',
+        baseURL: cfg.baseURL || '',
+        modelId: cfg.model || '',
+        isActive: true,
+        contextWindow: Number(cfg.contextWindow || 32768),
+        maxOutputTokens: Number(cfg.maxOutputTokens || 4096),
+        temperature: Number(cfg.temperature ?? 0),
+        timeoutMs: Number(cfg.requestTimeout || 120000),
+      }];
     }
     return [];
   }
@@ -170,6 +179,13 @@ export function listConfiguredModels(cfg) {
     modelId: m.modelId || m.model || '',
     isActive: (cfg.activeModel && m.name === cfg.activeModel) || (!cfg.activeModel && m.name === cfg.models[0]?.name),
     provider: m.provider || 'openai',
+    // 【修复】设置中心模型编辑回填需要 KV（contextWindow）/maxOutputTokens 等字段；
+    // 此前漏返回 → 编辑弹窗恒回填默认 32K，保存后看起来"修改 KV 不生效"。
+    // 与 extractActiveModel / resolveModelByName 同口径补齐。
+    contextWindow: Number(m.contextWindow || 32768),
+    maxOutputTokens: Number(m.maxOutputTokens || 4096),
+    temperature: Number(m.temperature ?? 0),
+    timeoutMs: Number(m.timeoutMs || 120000),
     // 能力适配：透传能力声明
     capabilities: m.capabilities || {},
     reasoningEffort: m.reasoningEffort || '',

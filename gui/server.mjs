@@ -2527,7 +2527,7 @@ function syncModelHealthMonitor() {
     if (evt.type === 'model.recovered') {
       autoResumeWaitingTasks();
     }
-  });
+  }, config.apiKey || '');
 }
 syncModelHealthMonitor();
 
