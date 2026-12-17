@@ -7274,3 +7274,37 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - 真实浏览器（Edge headless + CDP，`.workbuddy/release-095/verify-delete-browser.mjs`）：点击会话条删除按钮
   并接受确认 → 行消失、磁盘目录删除、刷新后不复活、删当前选中会话清空聊天区/标题/状态、console 异常 0。5/5 PASS。
 - 受影响既有回归（hotfix-session-list / hotfix-exceptions / gui-regression / release-095-fixes）合计 18/18 PASS。
+
+---
+
+## 65. 0.95 覆盖升级后左栏不显示修复：侧栏响应式恢复 + 静态资源无缓存（2026-12-17）
+
+**性质**：用户覆盖更新后反馈「旧对话一打开左面对话条自动不显示，刷新后又有了」的规则级修复，不改会话/事件协议。
+
+### 根因（代码取证）
+1. **侧栏收起后不随视口恢复**：`app.js::initSidebarDefault()` 仅在页面 init 时按
+   `matchMedia('(max-width: 900px)')` 决定是否给 `#sidebar` 加 `.collapsed`；`window.resize`
+   只调用 `applyPanelState()`。页面在窄窗口（含高缩放比/小窗口启动）加载后侧栏被收起，
+   之后拉宽/最大化窗口不会恢复，必须刷新页面才重新走 init。
+2. **覆盖升级可能复用旧缓存资源**：`gui/server.mjs` 的 `/`（index.html）与 `/static/*`
+   响应无 `Cache-Control`/ETag/Last-Modified，且 0.9.1 与 0.95 的 index.html 均引用
+   `/static/app.js?v=4`、`/static/style.css?v=4`（同一缓存键）。覆盖安装后浏览器可能直接
+   命中旧缓存的 HTML/JS/CSS 或新旧混用，刷新后才取到新文件。
+
+### 修复
+- `app.js`：新增 `sidebarUserCollapsed`（null=按视口自动 / true=用户手动收起 / false=用户手动展开）
+  与 `applyResponsiveSidebar()`；`window.resize` 同时调用 `applyPanelState()` 与
+  `applyResponsiveSidebar()`：窄屏自动收成抽屉（用户手动展开除外）、宽屏恢复显示（用户手动收起除外）；
+  `toggleSidebarDrawer()` 与 `#btn-collapse` 点击记录用户意图。
+- `gui/server.mjs`：`/`、`/index.html` 与 `/static/*` 响应增加 `Cache-Control: no-store`。
+- `gui/public/index.html`：资源引用升级为 `?v=5`（立即越过 0.9.1 旧缓存键）。
+
+### 测试证据
+- `tests/unit.sidebar-cache.test.mjs`（新增 3 项）：L01 源码接线（sidebarUserCollapsed/applyResponsiveSidebar/
+  resize 调用/manual 意图保留）；L02 index.html `?v=5`；L03 真实 GUI HTTP：`/`、`/index.html`、
+  `/static/app.js?v=5`、`/static/style.css?v=5` 均 200 且 `Cache-Control: no-store`。3/3 PASS。
+- 真实浏览器（Edge headless + CDP，`.workbuddy/release-095/verify-sidebar-resize.mjs`）：
+  R01 796px 窄窗口加载 → 侧栏自动收起（宽 0）；R02 拉宽到 1366 → 侧栏自动恢复（宽 244、3 条会话可见，无需刷新）；
+  R03 旧会话可正常打开并显示历史消息；R04 手动收起后调整窗口仍保持收起；R05 手动展开后保持展开；
+  R06 控制台异常 0。6/6 PASS。
+- 受影响回归（sidebar-cache / session-delete / hotfix-session-list / hotfix-exceptions / gui-regression）15/15 PASS。

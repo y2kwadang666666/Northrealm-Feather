@@ -277,9 +277,12 @@ const server = http.createServer(async (req, res) => {
     const pathname = url.pathname;
 
  // 静态文件
+ // 【修复】首页与 /static/* 此前不带任何缓存头、也无 ETag/Last-Modified，且 0.9.1 与 0.95 的资源
+ // URL 同为 ?v=4：覆盖升级后浏览器可能直接复用旧缓存的 HTML/JS/CSS 而不回源，
+ // 出现新旧资源混用、刷新后才恢复的异常。本机静态资源极小，统一 no-store 强制每次取最新。
     if (pathname === '/' || pathname === '/index.html') {
       const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(html);
       return;
     }
@@ -298,7 +301,7 @@ const server = http.createServer(async (req, res) => {
       if (fs.existsSync(file) && fs.statSync(file).isFile()) {
         const ext = path.extname(file);
         const types = { '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
-        res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': types[ext] || 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(fs.readFileSync(file));
         return;
       }

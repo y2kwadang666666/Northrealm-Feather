@@ -18,6 +18,7 @@ A staged release that improves everyday engineering workflows and fixes the conv
 - Long session titles in the sidebar now ellipsize instead of being clipped; starting a new chat clears the previous task's status and statistics.
 - Release packages no longer bundle `config/feather.json`: a blank default config is created on first run, and an existing user config is kept. A new `Upgrade.cmd` migrates config, conversations and workspace from an older package folder, with an automatic backup first.
 - Deleting a conversation now removes its stored data on disk as well as from the list, so deleted conversations no longer reappear after a refresh; a running task is refused with a clear message, and deleting the open conversation resets the chat view and status.
+- The sidebar now restores automatically when the window is widened after opening in a narrow window (no refresh needed), while an explicit collapse is still respected; static files and the main page are served with `Cache-Control: no-store` and a versioned asset URL, so overwriting an older install no longer uses stale cached scripts or styles.
 
 Known limitations: language-server semantics are not included (diagnostics fall back to a syntax check), not every file operation is reversible, and shell file recovery is limited to command interception. Skills, MCP integrations, and web search are not included in this release.
 

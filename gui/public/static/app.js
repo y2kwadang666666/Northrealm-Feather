@@ -592,12 +592,31 @@ function initPanelDefault() {
 /**
  * 窄屏（≤900px）默认把侧栏收成抽屉，让对话占据主视野。
  * 宽屏侧栏常驻，不受影响。
+ * 【修复】此前仅在 init 判断一次视口：窄窗口加载/被缩放后把窗口拉宽或最大化，侧栏仍保持收起，
+ * 需刷新页面才恢复（表现为"左面对话条自动不显示，刷新后又有了"）。现在记录用户手动折叠
+ * 意图（sidebarUserCollapsed：null=按视口自动，true=用户手动收起，false=用户手动展开），
+ * 视口变化时由 applyResponsiveSidebar() 按规则恢复/收起，不覆盖用户的手动选择。
  */
+let sidebarUserCollapsed = null;
 function initSidebarDefault() {
   const sb = $('#sidebar');
   if (!sb) return;
+  sidebarUserCollapsed = null;
   const narrow = window.matchMedia('(max-width: 900px)').matches;
   sb.classList.toggle('collapsed', narrow);
+  syncSidebarState();
+}
+
+/** 视口变化时按规则同步侧栏：窄屏自动收成抽屉（用户手动展开除外）；宽屏恢复显示（用户手动收起除外） */
+function applyResponsiveSidebar() {
+  const sb = $('#sidebar');
+  if (!sb) return;
+  const narrow = window.matchMedia('(max-width: 900px)').matches;
+  if (narrow) {
+    if (sidebarUserCollapsed !== false && !sb.classList.contains('collapsed')) sb.classList.add('collapsed');
+  } else if (sidebarUserCollapsed !== true && sb.classList.contains('collapsed')) {
+    sb.classList.remove('collapsed');
+  }
   syncSidebarState();
 }
 
@@ -613,6 +632,7 @@ function toggleSidebarDrawer() {
   const sb = $('#sidebar');
   if (!sb) return;
   sb.classList.toggle('collapsed');
+  sidebarUserCollapsed = sb.classList.contains('collapsed');
   syncSidebarState();
 }
 
@@ -4282,8 +4302,8 @@ function setupEvents() {
  // 窄屏侧栏抽屉（菜单按钮）
   const btnMenu = $('#btn-menu');
   if (btnMenu) btnMenu.onclick = toggleSidebarDrawer;
- // 视口跨断点时重新应用面板状态
-  window.addEventListener('resize', () => applyPanelState());
+ // 视口跨断点时重新应用面板状态与侧栏响应式显示（窄屏加载→拉宽/最大化后自动恢复左栏）
+  window.addEventListener('resize', () => { applyPanelState(); applyResponsiveSidebar(); });
 
  // 文件工作区
  // 右侧预览栏（初始无内容：宽屏常驻空态，窄屏收起）
@@ -4313,6 +4333,7 @@ function setupEvents() {
  // Collapse sidebar
   $('#btn-collapse').onclick = () => {
     $('#sidebar').classList.toggle('collapsed');
+    sidebarUserCollapsed = $('#sidebar').classList.contains('collapsed');
     syncSidebarState();
   };
 
