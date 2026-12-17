@@ -2473,6 +2473,42 @@ function setTaskStatus(text, cls) {
   taskStatus.className = 'task-status ' + (cls || '');
 }
 
+/**
+ * 【做什么】把任务失败原因（done 事件的 stopReason，如 model:MODEL_NOT_FOUND）转成可读提示。
+ * 【为什么】此前任务失败只显示裸 "FAILED"，模型 ID 配错（404 模型不存在）等可直接修复的配置问题
+ *   无从排查；done 事件已下发 stopReason，这里如实展示，不隐藏证据。
+ * 【如何实现】按已知错误码映射中英提示；未识别的 stopReason 原样返回（不丢原因）。
+ * 【与谁关联】runChatTask 的 done / model.error 事件、设置中心测试连接（found 校验）。
+ */
+function describeFailure(stopReason) {
+  const r = String(stopReason || '');
+  const zh = lang === 'zh';
+  if (r.startsWith('model:MODEL_NOT_FOUND')) {
+    return zh
+      ? '模型不存在：请检查设置→模型里的「模型 ID」是否与服务端可用模型列表一致'
+      : 'Model not found: check that the configured model ID exists on the model server';
+  }
+  if (r.startsWith('model:MODEL_AUTH_ERROR')) {
+    return zh ? '模型鉴权失败：请检查 API Key 是否有效' : 'Model auth failed: check whether the API Key is valid';
+  }
+  if (r.startsWith('model:MODEL_BAD_REQUEST')) {
+    return zh ? '模型请求被拒绝（参数或上下文不被接受）' : 'Model rejected the request (parameters or context not accepted)';
+  }
+  if (r.startsWith('model:MODEL_RATE_LIMIT')) {
+    return zh ? '模型请求被限流，请稍后重试' : 'Model rate-limited, try again shortly';
+  }
+  if (r.startsWith('model:MODEL_TIMEOUT')) {
+    return zh ? '模型响应超时' : 'Model response timed out';
+  }
+  if (r.startsWith('model:')) {
+    return (zh ? '模型请求失败：' : 'Model request failed: ') + r.slice(6);
+  }
+  if (r.startsWith('context:')) {
+    return (zh ? '上下文构建失败：' : 'Context build failed: ') + r.slice(8);
+  }
+  return r;
+}
+
 // 聊天区实时执行状态：所有字段来自真实 SSE 事件，不使用定时器伪造 token 或百分比。
 // 【做什么】在对话区显示连接/思考/生成/工具执行/等待恢复等状态、耗时、步数、真实字符数与工具名。
 // 【为什么】长任务中正文可能全部进入工具参数，聊天区长时间空白会让用户误判卡死。
@@ -3220,7 +3256,12 @@ async function runChatTask(message, attachmentIds) {
               stopLiveStatus();
               refreshStatusPanel();
               const st = d.state || 'COMPLETED';
-              setTaskStatus(st === 'COMPLETED' ? t('completed') : st, st === 'COMPLETED' ? 'done' : 'error');
+              const failReason = st === 'COMPLETED' ? '' : describeFailure(d.stopReason);
+              setTaskStatus(st === 'COMPLETED' ? t('completed') : (failReason || st), st === 'COMPLETED' ? 'done' : 'error');
+              // 失败原因同时写进对话区（不依赖底部状态条是否可见），并保留原始 stopReason 供排查
+              if (st === 'FAILED' && failReason) {
+                addSystemMessage(`⚠ ${failReason}${d.stopReason ? ` [${d.stopReason}]` : ''}`);
+              }
               // 边界：思考结束但没有任何正文（模型只吐了 reasoning / 被长度截断）
               if (thinkingBlock) thinkingBlock.classList.remove('live');
               if (assistantDiv && !content) {
@@ -4329,8 +4370,17 @@ function setupEvents() {
       const r = await fetch('/api/config/test', { method: 'POST' });
       const data = await r.json();
       if (data.ok) {
-        result.textContent = `OK (${data.ids.length} models)`;
-        result.className = 'test-result ok';
+        // 【修复】测试连接成功 ≠ 模型可用：/api/config/test 已返回 found（配置的 model ID 是否在服务端
+        // 模型列表里）。此前只看 ok 显示 OK，模型 ID 写错时仍显示正常，真实聊天 404 立即 FAILED。
+        if (data.found === false) {
+          result.textContent = lang === 'zh'
+            ? `已连通，但模型「${data.model}」不在服务端可用列表（${data.ids.length} 个）`
+            : `Connected, but model "${data.model}" is not in the server list (${data.ids.length} available)`;
+          result.className = 'test-result fail';
+        } else {
+          result.textContent = `OK (${data.ids.length} models)`;
+          result.className = 'test-result ok';
+        }
       } else {
         result.textContent = `FAIL: ${data.error}`;
         result.className = 'test-result fail';

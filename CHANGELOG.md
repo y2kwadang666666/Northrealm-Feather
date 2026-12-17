@@ -13,6 +13,7 @@ A staged release that improves everyday engineering workflows and fixes the conv
 - Added project AGENTS.md discovery at the workspace root and in subdirectories, scoped to the files each convention applies to.
 - Improved browser rendering and screenshot capture, and basic multimodal tool feedback.
 - Restored grouped tool calls and the segmented collaboration report when reopening or refreshing a conversation; success/failure counts come from structured tool outcomes.
+- Task failures now show a readable reason (for example model not found, auth failure), and the connection test warns when the configured model ID is not available on the server.
 
 Known limitations: language-server semantics are not included (diagnostics fall back to a syntax check), not every file operation is reversible, and shell file recovery is limited to command interception. Skills, MCP integrations, and web search are not included in this release.
 

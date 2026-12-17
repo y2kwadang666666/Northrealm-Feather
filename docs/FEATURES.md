@@ -7179,3 +7179,24 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 - 未完成项（如实列出，不混入完成项）：
   - 分角色 Token 富结构（WO-078）在历史回放中仍以报告文本内的既有行展示，未单独重建 token 徽章（历史 finalReport 文本已含该行）。
   - WO-115 原文 P00/P04/P05/P06/P09/P10 的其余工程项（报告分层、UNVERIFIED 状态、多会话隔离专项、小模型全量验收 20 场景）经 P00 审计判定 0.95 已有等价实现或未构成本次缺口，本轮按"只补缺口"边界未改；如需逐项出具证据需另立工作令。
+
+---
+
+## 62. 0.95 模型失败原因可读化与测试连接 found 校验（2026-12-17）
+
+**性质**：0.95 发行前缺陷修复（小范围前端展示层 + 测试连接提示），不改后端协议、事件字段与数据格式。
+
+### 真实缺陷
+- 配置的模型 ID 在模型服务端不存在时（例：Ollama 无该模型），真实聊天请求约 55ms 返回 HTTP 404（`MODEL_NOT_FOUND`），任务 `FAILED`；前端任务状态只显示裸 `FAILED`，`done` 事件已下发的 `stopReason`（`model:MODEL_NOT_FOUND`）未展示，用户无从排查。
+- 设置中心「测试连接」只看 `/api/config/test` 返回的 `ok`，忽略同响应中的 `found`（配置的 model ID 是否在服务端 `/models` 列表中）；模型 ID 写错时测试仍显示 `OK`，误导为"配置正常"。
+
+### 修复
+- `gui/public/static/app.js`：
+  - 新增 `describeFailure(stopReason)`：按已知错误码（`MODEL_NOT_FOUND` / `MODEL_AUTH_ERROR` / `MODEL_BAD_REQUEST` / `MODEL_RATE_LIMIT` / `MODEL_TIMEOUT` 等）映射中英可读提示；未知原因原样返回，不隐藏证据。
+  - `done` 事件处理：`state !== 'COMPLETED'` 时用 `describeFailure(d.stopReason)` 显示原因；`FAILED` 时额外 `addSystemMessage` 在对话区给出可读原因与原始 `stopReason`。`COMPLETED` 路径行为不变。
+  - 测试连接：`data.found === false` 时提示「已连通，但模型「X」不在服务端可用列表（N 个）」，不再显示 OK。
+- `tests/unit.gui-failure-reason.test.mjs`（新增 3 项）：F01 源码断言 describeFailure/done 接线；F02 断言 found 校验；F03 真实 GUI HTTP + 假 `/models` 服务，非存在 modelId 返回 `ok=true, found=false`。
+
+### 验收
+- 新测试 3/3 PASS；真实浏览器（Edge headless + CDP）无效模型发送：状态条显示「模型不存在：请检查设置→模型里的「模型 ID」…」，对话区出现 `⚠ 模型不存在… [model:MODEL_NOT_FOUND]`，异常 0；测试连接显示「已连通，但模型「qwen3.5b」不在服务端可用列表（10 个）」。
+- 不回归：正常模型（Ollama qwen3.5:4b）浏览器发送回复正常、已完成、异常 0。
