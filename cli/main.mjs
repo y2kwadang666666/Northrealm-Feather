@@ -42,7 +42,7 @@ import {
 } from '../core/competition.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
 import { resolveHome, homePaths, ensureWritableDirs } from '../runtime/appRoot.mjs';
-import { resolveModelConfig, resolveModelByName, buildModelCapabilityProfile } from '../runtime/model-config.mjs';
+import { resolveModelConfig, resolveModelByName, buildModelCapabilityProfile, ensureDefaultConfig } from '../runtime/model-config.mjs';
 import { planTaskAssignment, decideReviewRisk, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { createI18n, detectLang } from '../core/i18n.mjs';
 import { TaskState } from '../core/contracts.mjs';
@@ -798,6 +798,11 @@ async function main() {
   const argv = process.argv.slice(2);
   const args = parseArgs(argv);
   const cmd = args._[0];
+  // 【首次运行】发行包不携带 config/feather.json：缺失时自动建空白默认配置；已有配置沿用。
+  // 显式 FEATHER_CONFIG 指向自定义路径时尊重该路径，不在默认 home 另建。
+  if (!process.env.FEATHER_CONFIG) {
+    try { ensureDefaultConfig(resolveHome().home); } catch { /* 只读目录等：交由后续配置读取如实报错 */ }
+  }
 
   const cfg = loadConfig(args);
   let lang = cfg.lang;

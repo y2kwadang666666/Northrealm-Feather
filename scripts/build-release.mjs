@@ -7,7 +7,8 @@
  * 1. 只复制运行所需目录（cli/core/models/tools/storage/runtime）→ app/
  * 2. 复制 process.execPath（或 FEATHER_NODE_BIN）→ runtime/node/node.exe，并写 SHA256SUMS
  * 3. 复制 release/ 下的启动脚本与中文提示（.cmd 保持纯 ASCII，避免代码页乱码）
- * 4. 写便携标记、释放初始 config/data/logs/licenses、写 release-manifest.json
+ * 4. 写便携标记、释放空的 config/data/logs/licenses 目录（**不带 config/feather.json**：首次启动自动建默认配置，
+ *    已有配置沿用；旧版本数据用 Upgrade.cmd 迁移）、写 release-manifest.json
  * 5. 自检：内置 node --version；app doctor（PATH 只剩 System32、模型端点指向死端口）
  * 【与谁关联】读取 package.json / release/* / runtime/appRoot.mjs 的便携标记约定；
  * 产物被 scripts/acceptance 的绿色启动用例直接使用。
@@ -210,7 +211,7 @@ step('复制启动脚本与提示');
 // 已移除 Start.cmd（交互式 CLI）：普通用户双击会进入终端 REPL，易困惑；
 // CLI 仍可用内置运行时直接调用 app/cli/main.mjs（见 README 进阶说明）。
 // 新增脚本必须同时加入 release/ 与这里，否则发行包里缺少该组件。
-for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
+for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd', 'Upgrade.cmd']) {
   const src = path.join(repoRoot, 'release', f);
   if (!fs.existsSync(src)) fail(`缺少启动脚本模板: release/${f}`);
   fs.copyFileSync(src, path.join(outDir, f));
@@ -218,11 +219,12 @@ for (const f of ['Start-GUI.cmd', 'Stop-GUI.cmd', 'Doctor.cmd']) {
 copyDir(path.join(repoRoot, 'release', 'messages'), path.join(outDir, 'messages'));
 fs.copyFileSync(path.join(repoRoot, 'release', 'README.txt'), path.join(outDir, 'README.txt'));
 
-// 5. 初始配置 / 数据 / 日志 / 许可证
+// 5. 初始目录 / 许可证
+// 【升级约定】发行包不再携带 config/feather.json：解压覆盖升级不会把用户模型配置冲成空白模板。
+// 首次启动时由 runtime/model-config.mjs 的 ensureDefaultConfig 自动创建空白默认配置；
+// 已有配置一律沿用。旧版本数据迁移用 Upgrade.cmd（app/cli/upgrade.mjs）。
 const cfgDir = path.join(outDir, 'config');
 fs.mkdirSync(cfgDir, { recursive: true });
-fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.example.json'));
-fs.copyFileSync(path.join(repoRoot, 'release', 'config.feather.json'), path.join(cfgDir, 'feather.json'));
 for (const d of ['data', 'logs', 'licenses']) fs.mkdirSync(path.join(outDir, d), { recursive: true });
 
 fs.writeFileSync(
@@ -410,6 +412,13 @@ await check('GUI 绿色启动（模型未配置 + 离线）', async () => {
   });
 });
 
+// 【升级约定】上面的 GUI 自检会启动应用，ensureDefaultConfig 会在 outDir 自动生成
+// config/feather.json；发行包不携带配置（首次启动自动创建、已有配置沿用不覆盖），
+// 因此这里删除自检产生的配置文件，避免打进包里覆盖用户旧配置。
+for (const f of ['feather.json', 'feather.example.json']) {
+  try { fs.rmSync(path.join(outDir, 'config', f), { force: true }); } catch { /* 忽略清理失败 */ }
+}
+
  // 7. 清单
   // 【R8 P2】files/bytes 口径固定：含 manifest 自身，不重复计数。
   // 旧实现：dirStats 在写 manifest 前跑，统计的是"不含 manifest"的文件。
@@ -431,7 +440,7 @@ await check('GUI 绿色启动（模型未配置 + 离线）', async () => {
       sha256: nodeSha,
       license: 'MIT',
     },
-    entry: { gui: 'Start-GUI.cmd', stop: 'Stop-GUI.cmd', doctor: 'Doctor.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
+    entry: { gui: 'Start-GUI.cmd', stop: 'Stop-GUI.cmd', doctor: 'Doctor.cmd', upgrade: 'Upgrade.cmd', app: 'app/cli/main.mjs', guiApp: 'app/gui/server.mjs' },
     homeMarker: 'Northrealm-Feather.portable',
     // 先填基础值（不含自身），写入后校正
     files: baseStats.files,

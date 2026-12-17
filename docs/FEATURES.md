@@ -7200,3 +7200,45 @@ R1 的 `unit.acceptance-r01-r15.test.mjs` 20 项中 R02/R05/R06/R07/R09/R12/R13/
 ### 验收
 - 新测试 3/3 PASS；真实浏览器（Edge headless + CDP）无效模型发送：状态条显示「模型不存在：请检查设置→模型里的「模型 ID」…」，对话区出现 `⚠ 模型不存在… [model:MODEL_NOT_FOUND]`，异常 0；测试连接显示「已连通，但模型「qwen3.5b」不在服务端可用列表（10 个）」。
 - 不回归：正常模型（Ollama qwen3.5:4b）浏览器发送回复正常、已完成、异常 0。
+
+---
+
+## 63. 0.95 追加修复：baseURL 自动补 /v1、长标题省略号、升级工具（2026-12-17）
+
+**性质**：用户在 0.95 实测后提出的问题修复（三条）。
+
+### 63.1 baseURL 缺少 /v1 自动规范化
+- **问题**：`qwen4` 的 baseURL=`http://192.168.1.17:8095`（vLLM 常见写法，不带 /v1）。
+  `gateway` 直接拼 `${baseURL}/chat/completions` → 404 立即 FAILED；`/api/config/test` 拼 `${base}/models`
+  → 404 且旧代码不检查 `resp.ok`，`ids=[]` 被当成功；健康探测 `probeService`/`probeModels` 同理。
+- **规则**（`runtime/model-config.mjs::normalizeModelBaseURL`）：去尾部斜杠；仅当 URL 路径为空或 `/`
+  时补 `/v1`（覆盖 `host:port` 写法）；已有路径（`/v1`、`/api/paas/v4`、`/openrouter.ai/api/v1` 等）原样保留；
+  非法/空 URL 原样返回。
+- **接线**：`models/gateway.mjs` 聊天 URL（非 Ollama 用规范化 base + `/chat/completions`；Ollama 去 /v1 走 `/api/chat`）、
+  `gui/server.mjs` `/api/config/test`（并检查 `resp.ok` 与 `data` 数组，异常返回 `ok:false` 明确原因）与双 Agent 预检、
+  `runtime/model-config.mjs::probeModels`、`runtime/model-health.mjs::probeService`。
+- **证据**：`tests/unit.release-095-fixes.test.mjs` N01-N04（真实 HTTP mock 断言实际请求路径 `/v1/chat/completions`、
+  Ollama 仍 `/api/chat`、GUI `/api/config/test` 无 /v1 baseURL 也 found=true）。
+
+### 63.2 侧栏长会话标题省略号 + 新建对话残留状态
+- **问题**：`.session-title`/`.session-meta` 是 `<span>`(inline)，`text-overflow:ellipsis` 对 inline 不生效，
+  长标题（如 `先看看 ## DeepSeek-V4.1-Flash + Hy4 Flash…`）被侧栏边缘硬裁断无省略号；
+  新建对话是空会话，却仍显示上一会话的「已完成 / 1/20 步 / 请求 1 / 5,058 tok」。
+- **修复**：`gui/public/static/style.css` 给 `.session-title`、`.session-meta` 加 `display:block`；
+  `gui/public/static/app.js::newSession()` 清 `#task-status`、停 live 状态、立即 `refreshStatusPanel()`。
+- **证据**：真实浏览器（Edge headless+CDP）E01：`display:block, scrollWidth 375 > clientWidth 170, textOverflow:ellipsis`；
+  E02/E03：发送完成→新建对话后状态清空、统计显示 `—`。
+
+### 63.3 发行包不带配置 + `Upgrade.cmd` 升级工具
+- **问题**：旧发行包内含空白 `config/feather.json`，解压覆盖升级会把用户模型配置冲成空白，缺迁移工具，
+  模型配置/对话配置丢失。
+- **修复**：
+  - `scripts/build-release.mjs`：不再产 `config/feather.json`（config 空目录）；自检启动 GUI 会自动生成默认配置，
+    构建末尾删除该自检产物，保证 ZIP 不含配置；打包 `release/Upgrade.cmd` 并写入 manifest `entry.upgrade`。
+  - `runtime/model-config.mjs::ensureDefaultConfig` + `DEFAULT_CONFIG`：首次运行（`gui/server.mjs` 启动、`cli/main.mjs`
+    入口）配置缺失时自动创建空白默认配置；已有配置绝不覆盖（`FEATHER_CONFIG` 自定义路径时不另建）。
+  - `cli/upgrade.mjs` + `release/Upgrade.cmd`：`Upgrade.cmd --from "<旧版本解压目录>" [--dry-run]`，
+    迁移 `config/feather.json`、`data/`、`workspace/`；迁移前把目标已有内容备份到
+    `backup-before-upgrade-<时间戳>/`；缺参数/空目录/同目录 Fail-Closed 非零退出；配置迁移后做 SHA-256 一致性校验。
+  - `docs/RELEASE.md` §3/§7.2 同步政策：发行包不携带配置、首次自动创建、Upgrade.cmd 迁移。
+- **证据**：`tests/unit.release-095-fixes.test.mjs` C01（默认配置创建且不覆盖已有）、U01（真实子进程迁移+备份+Fail-Closed）。

@@ -417,6 +417,10 @@ body.resizing *::after { transition: none !important; }
 }
 .session-text { flex: 1; min-width: 0; }
 .session-title {
+  /* 【修复】.session-title 是 <span>（inline）：text-overflow/overflow 对 inline 不生效，
+     长标题（如 "先看看 ## DeepSeek-V4.1-Flash + Hy4 Flash…"）被侧栏边缘硬裁断、没有省略号。
+     display:block 让它成为块级盒，省略号才能生效；在 .session-text（flex 项，min-width:0）内仍受宽约束。 */
+  display: block;
   font-size: var(--fs-sm);
   color: var(--text);
   font-weight: 500;
@@ -425,6 +429,8 @@ body.resizing *::after { transition: none !important; }
 }
 .session-item:not(.active) .session-title { color: var(--text-2); }
 .session-meta {
+  /* 同 .session-title：inline <span> 上 text-overflow 不生效，改 block 才能正确省略。 */
+  display: block;
   font-size: 10.5px;
   color: var(--text-3);
   margin-top: 1px;

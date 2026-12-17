@@ -29,6 +29,7 @@
  */
 
 import { ErrorCode, FeatherError } from '../core/contracts.mjs';
+import { normalizeModelBaseURL } from './model-config.mjs';
 
 // 模型服务状态（与 TaskState 完全分离）
 export const ModelServiceState = Object.freeze({
@@ -57,7 +58,7 @@ const IDLE_CHECK_INTERVAL_MS = 60000;
 export async function probeService(baseURL, modelId) {
   const t0 = Date.now();
   try {
-    const res = await fetch(baseURL.replace(/\/+$/, '') + '/models', {
+    const res = await fetch(normalizeModelBaseURL(baseURL) + '/models', {
       signal: AbortSignal.timeout(5000),
       headers: { 'Content-Type': 'application/json' },
     });

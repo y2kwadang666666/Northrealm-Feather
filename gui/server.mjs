@@ -43,7 +43,7 @@ import { registerRenderTools } from '../tools/render.mjs';
 // code_intel：GUI 普通对话与 Arena 的双 Developer 都注册，代码理解能力在所有执行入口一致可用。
 import { registerCodeIntelTools, invalidateCodeIntelCache } from '../tools/code-intel.mjs';
 import { createWorkspaceGuard } from '../runtime/paths.mjs';
-import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels } from '../runtime/model-config.mjs';
+import { resolveModelConfig, listConfiguredModels, resolveModelByName, buildModelCapabilityProfile, probeModels, normalizeModelBaseURL, ensureDefaultConfig } from '../runtime/model-config.mjs';
 import { planTaskAssignment, decideReviewRisk, buildRunCostRecord, resolveAdaptiveExecution } from '../core/adaptive.mjs';
 import { getHealthMonitor, allMonitorsSnapshot, ModelServiceState } from '../runtime/model-health.mjs';
 import { classifyMessage, MessageKind, findPendingQuestion } from '../runtime/message-intent.mjs';
@@ -96,9 +96,12 @@ function decryptApiKey(stored, credentialWorkspace, cfgWorkspace) {
 
 // 配置
 // P0-1 修复：config 从 const 改为 let，PUT /api/config 切换模型时刷新
-let config = resolveModelConfig({});
 const HOME = resolveHome().home;
 const HP = homePaths(HOME);
+// 【升级/首次运行】发行包不再携带 config/feather.json：缺失时自动建空白默认配置；
+// 已有配置（用户旧的模型配置）一律沿用，不覆盖。
+ensureDefaultConfig(HOME);
+let config = resolveModelConfig({});
 const DATA_DIR = HP.dataDir;
 // 服务端口：优先级 命令行 --port > env FEATHER_GUI_PORT > config.port > 3000。
 // 支持 --port 3001 形式；改动 config.port 需重启生效。
@@ -619,7 +622,7 @@ const server = http.createServer(async (req, res) => {
           try {
             const ctrl = new AbortController();
             const timer = setTimeout(() => ctrl.abort(), 8000);
-            const resp = await fetch(`${base.replace(/\/$/, '')}/models`, { signal: ctrl.signal });
+            const resp = await fetch(`${normalizeModelBaseURL(base)}/models`, { signal: ctrl.signal });
             clearTimeout(timer);
             if (resp.status !== 200) return { ok: false, role: mdl, base, modelId, error: `HTTP ${resp.status}` };
             const j = await resp.json();
@@ -1555,15 +1558,19 @@ const server = http.createServer(async (req, res) => {
  // API: 模型连接测试
     if (pathname === '/api/config/test' && req.method === 'POST') {
       const body = await readBody(req);
-      const base = body.baseURL || config.baseURL;
+      // 【修复】用户只填 host:port（无 /v1）时自动补 /v1；此前拼 `${base}/models` 打到根路径
+      // → vLLM/llama.cpp 返回 404 JSON，旧代码未检查 resp.ok、data 为空被当成功。
+      const base = normalizeModelBaseURL(body.baseURL || config.baseURL);
       const model = body.modelId || config.model;
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 10000);
-        const resp = await fetch(`${base.replace(/\/$/, '')}/models`, { signal: ctrl.signal });
+        const resp = await fetch(`${base}/models`, { signal: ctrl.signal });
         clearTimeout(timer);
+        if (!resp.ok) { json(res, 200, { ok: false, base, model, error: `HTTP ${resp.status}` }); return; }
         const j = await resp.json();
-        const ids = (j.data || []).map((m) => m.id);
+        if (!Array.isArray(j?.data)) { json(res, 200, { ok: false, base, model, error: '模型列表响应缺少 data 字段' }); return; }
+        const ids = j.data.map((m) => m.id);
         json(res, 200, { ok: true, base, model, ids, found: ids.includes(model) });
       } catch (e) {
         json(res, 200, { ok: false, base, model, error: e.message });

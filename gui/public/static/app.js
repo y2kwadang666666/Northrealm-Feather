@@ -1048,6 +1048,11 @@ async function newSession() {
     sessionTitle.textContent = t('newChat');
     highlightSession(data.id);
     rememberSession(data.id);
+    // 【修复】新建对话是空会话：清掉上一会话遗留的任务状态，并立即刷新状态条（否则空状态页面
+    // 仍显示上一会话的「已完成 / 1/20 步 / 请求 1 / 5,058 tok」统计）。
+    setTaskStatus('', '');
+    stopLiveStatus();
+    refreshStatusPanel();
     await loadSessions();
     chatInput.focus();
   } catch (e) {

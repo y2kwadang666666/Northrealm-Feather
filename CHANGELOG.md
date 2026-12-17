@@ -14,6 +14,9 @@ A staged release that improves everyday engineering workflows and fixes the conv
 - Improved browser rendering and screenshot capture, and basic multimodal tool feedback.
 - Restored grouped tool calls and the segmented collaboration report when reopening or refreshing a conversation; success/failure counts come from structured tool outcomes.
 - Task failures now show a readable reason (for example model not found, auth failure), and the connection test warns when the configured model ID is not available on the server.
+- OpenAI-compatible base URLs that omit `/v1` now work automatically: chat requests, model listing, health checks and the connection test normalize `host:port` to `/v1`, while existing custom paths (such as `/api/paas/v4`) are left unchanged.
+- Long session titles in the sidebar now ellipsize instead of being clipped; starting a new chat clears the previous task's status and statistics.
+- Release packages no longer bundle `config/feather.json`: a blank default config is created on first run, and an existing user config is kept. A new `Upgrade.cmd` migrates config, conversations and workspace from an older package folder, with an automatic backup first.
 
 Known limitations: language-server semantics are not included (diagnostics fall back to a syntax check), not every file operation is reversible, and shell file recovery is limited to command interception. Skills, MCP integrations, and web search are not included in this release.
 

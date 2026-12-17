@@ -27,6 +27,36 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { homePaths, resolveHome } from './appRoot.mjs';
 
+/**
+ * 【做什么】首次运行自动生成的空白默认配置（不含任何模型端点，不猜端口）。
+ * 【为什么】发行包不再携带 config/feather.json，避免覆盖升级时把用户的模型配置冲掉；
+ *   全新安装首次使用自动新建这份默认配置。已有配置一律沿用（不覆盖）。
+ */
+export const DEFAULT_CONFIG = Object.freeze({
+  activeModel: '',
+  models: [],
+  maxSteps: 20,
+  port: 3000,
+  language: 'auto',
+  commandPolicy: { mode: 'deny-list', allow: [] },
+});
+
+/**
+ * 【做什么】确保 config/feather.json 存在：缺失才创建空白默认配置；已存在不动。
+ * 【为什么】发行包不携带配置；首次启动/保存模型时必须已有可读写配置文件。
+ * 【如何实现】建 config 目录（缺则建）；仅当 feather.json 不存在时写入 DEFAULT_CONFIG。
+ *   绝不在已存在（哪怕是旧格式/用户改过的）配置上写入或覆盖。
+ * 【与谁关联】gui/server.mjs 启动、cli/main.mjs 启动；build-release 不再产出 config/feather.json。
+ * @returns {{created: boolean, path: string}}
+ */
+export function ensureDefaultConfig(home = resolveHome().home) {
+  const p = homePaths(home);
+  try { fs.mkdirSync(p.configDir, { recursive: true }); } catch { /* 目录不可写时交由后续读写报错 */ }
+  if (fs.existsSync(p.configFile)) return { created: false, path: p.configFile };
+  fs.writeFileSync(p.configFile, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8');
+  return { created: true, path: p.configFile };
+}
+
 // ── API Key 轻量解密（与 gui/server.mjs 的 encryptApiKey 配对） ──────────
 // 格式：enc:<iv-b64>:<ct-b64>:<tag-b64>，密钥派生自配置文件保存时的 workspace 绑定。
 // 兼容旧明文：不以 "enc:" 开头则原样返回。
@@ -402,21 +432,43 @@ export function resolveModelConfig({ cliBase, cliModel, cliName } = {}) {
 }
 
 /**
+ * 【做什么】规范化模型端点 baseURL：用户只填了 host:port（路径为空）时自动补 `/v1`。
+ * 【为什么】vLLM / llama.cpp / OpenAI 兼容服务的 `/chat/completions` 与 `/models` 都在 `/v1` 下；
+ *   用户常填 `http://192.168.1.17:8095`（无 `/v1`），此前 gateway 直接拼 `${base}/chat/completions`
+ *   → 404 立即 FAILED（约 60ms）；`/api/config/test` 同样拼 `${base}/models` → 404 却未检查状态。
+ * 【如何实现】去空白与尾部斜杠；仅当 URL 路径为空或 "/" 时补 `/v1`。
+ *   已有路径（`/v1`、`/api/paas/v4`、`/openai/v1` 等第三方兼容端点）一律原样保留——不猜、不破坏。
+ *   非法/空 URL 原样返回（交给调用方按既有方式报错）。
+ * 【与谁关联】models/gateway.mjs 聊天请求、gui/server.mjs /api/config/test 与双 Agent 预检、
+ *   runtime/model-config.mjs probeModels、runtime/model-health.mjs probeService。
+ */
+export function normalizeModelBaseURL(baseURL) {
+  const raw = String(baseURL ?? '').trim().replace(/\/+$/, '');
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (!u.pathname || u.pathname === '/') return raw + '/v1';
+  } catch { /* 非法 URL 原样返回 */ }
+  return raw;
+}
+
+/**
  * 探测模型端点是否可达（GET /models）。纯探测，不改配置、不重试风暴。
  * @param {string} baseURL
  * @param {number} [timeoutMs=8000]
  * @returns {Promise<{ok:boolean, base:string, ids:string[], error?:string}>}
  */
 export async function probeModels(baseURL, timeoutMs = 8000) {
+  const base = normalizeModelBaseURL(baseURL);
   try {
-    const res = await fetch(`${baseURL.replace(/\/$/, '')}/models`, {
+    const res = await fetch(`${base}/models`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { ok: false, base: baseURL, ids: [], error: `HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, base, ids: [], error: `HTTP ${res.status}` };
     const j = await res.json();
     const ids = Array.isArray(j?.data) ? j.data.map((m) => m?.id).filter(Boolean) : [];
-    return { ok: true, base: baseURL, ids };
+    return { ok: true, base, ids };
   } catch (e) {
-    return { ok: false, base: baseURL, ids: [], error: e?.message || String(e) };
+    return { ok: false, base, ids: [], error: e?.message || String(e) };
   }
 }

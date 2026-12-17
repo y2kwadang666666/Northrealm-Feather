@@ -27,7 +27,9 @@
 - 文件名纯 ASCII：`Northrealm-Feather-<version>-win-x64.zip`。
 - `release-manifest.json` 只允许相对路径，不得出现构建机盘符或用户目录。
 - 包内不得包含：模型文件、API Key、会话数据、测试产物。
-  `config/feather.json` 必须是空白模板（`models: []`）。
+- 发行包**不携带** `config/feather.json`：覆盖解压升级不会把用户的模型配置冲成空白模板。
+  首次启动时由运行时自动创建空白默认配置（`models: []`）；已有配置一律沿用、不覆盖。
+  旧版本的用户配置/会话/工作区迁移使用包根 `Upgrade.cmd --from "<旧版本目录>"`（迁移前自动备份）。
 
 ## 4. README 语言页
 
@@ -64,7 +66,7 @@
 
 ### 7.2 全新解压体验
 - 把候选 ZIP 解压到全新目录，核对解压后文件数/字节数与 manifest 一致。
-- 确认初始 `config/feather.json` 为空白模型配置，`data/` 无用户会话。
+- 确认包内**没有** `config/feather.json`；首次启动后自动生成空白默认配置（`models: []`），`data/` 无用户会话。
 - 通过 `Start-GUI.cmd` 真实启动，在浏览器打开首页并确认版本号、静态资源和空白状态正确。
 - 通过 `Stop-GUI.cmd` 停止服务，确认端口不再监听。
 

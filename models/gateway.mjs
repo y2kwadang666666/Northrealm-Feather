@@ -15,6 +15,7 @@
 
 import { FeatherError, ErrorCode, TokenSource } from '../core/contracts.mjs';
 import { LoadController } from '../runtime/load-control.mjs';
+import { normalizeModelBaseURL } from '../runtime/model-config.mjs';
 
 /** 内部工具定义 → OpenAI tools 载荷 */
 export function toOpenAITools(defs) {
@@ -243,11 +244,14 @@ export async function chatStream({
   // 其他 Provider 走 OpenAI 兼容 /chat/completions（SSE）。
   const isOllama = provider === 'ollama';
   // Ollama 原生 /api/chat 在根路径（不含 /v1），OpenAI 兼容 /chat/completions 在 /v1 下。
-  // baseURL 可能已含 /v1（如 http://127.0.0.1:11434/v1），拼接前先标准化。
-  const baseUrl = baseURL.replace(/\/+$/, '').replace(/\/v1$/, '');
+  // 【修复】用户只填 host:port（如 http://192.168.1.17:8095，无 /v1）时，此前直接拼
+  // `${base}/chat/completions` → 404 立即 FAILED。normalizeModelBaseURL 仅在路径为空时补 /v1，
+  // 已有路径（/v1、/api/paas/v4 等）原样保留；Ollama 分支再去掉 /v1 走原生 /api/chat。
+  const normalizedBase = normalizeModelBaseURL(baseURL);
+  const baseUrl = normalizedBase.replace(/\/v1$/, '');
   const url = isOllama
     ? `${baseUrl}/api/chat`
-    : `${baseURL.replace(/\/+$/, '')}/chat/completions`;
+    : `${normalizedBase}/chat/completions`;
 
   // 协议净化 + 多模态展开（共享逻辑，不分 Ollama/OpenAI）
   // 视觉模型：toApiPayload 临时保留 attachments / _imageAttachments 供 toOpenAIMessages 展开；
